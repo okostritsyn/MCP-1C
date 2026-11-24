@@ -143,8 +143,23 @@ ENABLE_SEARCH_LOGGING = os.getenv("ENABLE_SEARCH_LOGGING", "false").lower() == "
 # Включить кэширование результатов поиска
 ENABLE_SEARCH_CACHE = os.getenv("ENABLE_SEARCH_CACHE", "false").lower() == "true"
 
-# Максимальный размер полного кода модуля для возврата (символов)
-MAX_FULL_CODE_SIZE = int(os.getenv("MAX_FULL_CODE_SIZE", "100000"))
+# Максимальный размер полного кода модуля для возврата (символов).
+# Больше ~60 тыс. символов клиент (Claude Code) не принимает: «exceeds maximum allowed tokens».
+MAX_FULL_CODE_SIZE = int(os.getenv("MAX_FULL_CODE_SIZE", "40000"))
+
+# Максимальный размер ответа любого инструмента (символов); длиннее - обрезается с подсказкой
+MAX_RESPONSE_CHARS = int(os.getenv("MAX_RESPONSE_CHARS", "40000"))
+
+# Сколько секунд держать в памяти кеш имён процедур/объектов для точного поиска
+# (кеш также сбрасывается, если изменилось количество точек в коллекции)
+NAME_INDEX_TTL = int(os.getenv("NAME_INDEX_TTL", "600"))
+
+# Сколько секунд держать в памяти тексты кода для search_code_text (~30 МБ на конфигурацию;
+# кеш сбрасывается и при изменении количества модулей/процедур)
+CODE_CACHE_TTL = int(os.getenv("CODE_CACHE_TTL", "3600"))
+
+# Служебная коллекция: версия конфигурации, дата разбора и загрузки индекса (заполняет loader)
+COLLECTION_META = os.getenv("COLLECTION_META", "1c_meta")
 
 # ========================================
 # Синтакс-помощник 1С

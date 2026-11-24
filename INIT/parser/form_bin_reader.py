@@ -60,6 +60,33 @@ def _find_module(container) -> Optional[bytes]:
     return None
 
 
+def _collect_streams(container, out: dict):
+    """Все записи-не-контейнеры (form, module, ...) с распаковкой вложенных контейнеров."""
+    for name, entry in container.files.items():
+        data = _maybe_inflate(b"".join(entry.data))
+        cls = _nested_container(data)
+        if cls:
+            nested = cls()
+            nested.read(io.BytesIO(data))
+            _collect_streams(nested, out)
+        else:
+            out.setdefault(name, data)
+
+
+def read_form_description(bin_path: Path) -> Optional[str]:
+    """Поток "form" обычной формы (скобочный формат: элементы, реквизиты, типы) или None."""
+    data = Path(bin_path).read_bytes()
+    if not _nested_container(data):
+        return None
+    stream = io.BytesIO(data)
+    container = detect_format(stream, 0)
+    container.read(stream)
+    streams = {}
+    _collect_streams(container, streams)
+    raw = streams.get("form")
+    return raw.decode("utf-8-sig", errors="replace") if raw is not None else None
+
+
 def read_form_module(bin_path: Path) -> Optional[str]:
     """Текст модуля обычной формы из Form.bin или None, если модуля нет.
 

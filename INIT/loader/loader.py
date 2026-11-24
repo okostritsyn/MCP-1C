@@ -54,6 +54,9 @@ from config import (
     COLLECTION_OBJECTS, COLLECTION_MODULES, COLLECTION_CHUNKS, COLLECTION_PROCEDURES,
     CHUNK_SIZE, MIN_LINES_FOR_CHUNKING
 )
+from rag_extras import (
+    ensure_payload_indexes, procedure_embedding_text, read_build_info, write_index_meta, now_utc
+)
 
 # Checkpoint файл
 CHECKPOINT_FILE = Path("temp_extracted/.checkpoint.json")
@@ -1153,7 +1156,27 @@ def create_structure_text(metadata: Dict) -> str:
         dim_type = dim.get('Тип', dim.get('type', ''))
         parts.append(f"Измерение {dim_name} ({dim_syn}): {dim_type}")
     
-    return " | ".join(parts) if parts else "Структура не определена"
+    # Поля и параметры СКД (отчёты, обработки с макетами компоновки)
+    for dcs in metadata.get('СКД', []):
+        names = [f.get('Имя', '') for f in dcs.get('Поля', [])][:60]
+        if names:
+            parts.append(f"Поля СКД {dcs.get('Макет', '')}: " + ", ".join(names))
+        params = [f.get('Имя', '') for f in dcs.get('Параметры', [])][:30]
+        if params:
+            parts.append("Параметры СКД: " + ", ".join(params))
+
+    # D8: без структуры - имя, синоним и комментарий вместо заглушки «Структура не определена»
+    # (заглушка одинакова у всех таких объектов и давала ложные совпадения в RRF)
+    return " | ".join(parts) if parts else _object_identity_text(metadata)
+
+
+def _object_identity_text(metadata: Dict) -> str:
+    obj_type = metadata.get('ТипОбъекта', '')
+    name = metadata.get('ИмяОбъекта', '')
+    synonym = metadata.get('Синоним', '') or name
+    comment = metadata.get('Комментарий', '')
+    text = f"{obj_type} {name}: {synonym}"
+    return f"{text}. {comment}" if comment else text
 
 
 def create_relationships_text(metadata: Dict) -> str:
@@ -1178,7 +1201,15 @@ def create_relationships_text(metadata: Dict) -> str:
     if register_records:
         parts.append("Движения регистров: " + ", ".join(register_records))
     
-    return " | ".join(parts) if parts else "Нет связей"
+
+    # Регламентные задания и подписки: обработчик и источники
+    if metadata.get('Обработчик'):
+        parts.append("Обработчик: " + metadata['Обработчик'])
+    if metadata.get('Источники'):
+        parts.append(f"Подписка на {metadata.get('Событие', 'событие')}: " + ", ".join(metadata['Источники']))
+
+    # D8: без связей - имя и синоним вместо заглушки «Нет связей»
+    return " | ".join(parts) if parts else _object_identity_text(metadata)
 
 
 def extract_all_types(metadata: Dict) -> List[str]:
@@ -1580,7 +1611,8 @@ def process_object_modules(
                     'signature': signature,
                     'comments': '',  # Комментарии уже включены в start_line
                     'full_code': proc_code,
-                    'calls_to': proc.get('calls_to', [])  # Берем из JSON, если есть
+                    'calls_to': proc.get('calls_to', []),  # Берем из JSON, если есть
+                    'sql_calls': proc.get('sql_calls', [])
                 })
             
             # Обрабатываем функции
@@ -1606,7 +1638,8 @@ def process_object_modules(
                     'signature': signature,
                     'comments': '',  # Комментарии уже включены в start_line
                     'full_code': func_code,
-                    'calls_to': func.get('calls_to', [])  # Берем из JSON, если есть
+                    'calls_to': func.get('calls_to', []),  # Берем из JSON, если есть
+                    'sql_calls': func.get('sql_calls', [])
                 })
             
             # Семантическое чанкование с настраиваемыми параметрами
@@ -1801,8 +1834,13 @@ def process_objects_chunk_streaming(
         for mod in mod_data.get('modules', []):
             module_key = f"{obj_key}.{mod['module_name']}"
             module_id = generate_deterministic_id(module_key)
+            if mod.get('skip_vectors'):
+                # Модуль не изменился: точки модуля, чанков и процедур в Qdrant остаются как есть
+                modules_info.append({"type": mod['module_type'], "name": mod['module_name'],
+                                     "module_id": module_id, "lines": mod['lines_count']})
+                continue
             module_content_hash = calculate_module_hash(mod)
-            
+
             # Получаем эмбеддинги чанков
             chunk_indices = chunk_embedding_indices.get(module_key, [])
             chunk_embeddings = [all_embeddings[i] for i in chunk_indices if i is not None]
@@ -1909,6 +1947,7 @@ def process_objects_chunk_streaming(
                         "full_code": proc.get('full_code', ''),
                         "comments": proc.get('comments', ''),
                         "calls_to": proc.get('calls_to', []),
+                        "sql_calls": proc.get('sql_calls', []),
                         "content_hash": procedure_content_hash,
                         "last_updated": current_timestamp
                     }
@@ -1926,6 +1965,8 @@ def process_objects_chunk_streaming(
                     "module_name": mod['module_name'],
                     "file_path": mod['file_path'],
                     "lines_count": mod['lines_count'],
+                    # Полный текст модуля: Перем, код вне процедур, номера строк как в файле (этап C1)
+                    "code": mod['code'],
                     "export_methods": [p['name'] for p in mod['parsed'].get('procedures', []) if p.get('is_export')] + 
                                     [f['name'] for f in mod['parsed'].get('functions', []) if f.get('is_export')],
                     "has_server_code": '&НаСервере' in mod['code'] or '&AtServer' in mod['code'],
@@ -1942,6 +1983,7 @@ def process_objects_chunk_streaming(
                             "start_line": p["start_line"],
                             "end_line": p["end_line"],
                             "calls_to": p.get("calls_to", []),
+                            "sql_calls": p.get("sql_calls", []),
                             "comments": p.get("comments", "")
                         }
                         for p in mod['parsed'].get('procedures', [])
@@ -1956,6 +1998,7 @@ def process_objects_chunk_streaming(
                             "start_line": f["start_line"],
                             "end_line": f["end_line"],
                             "calls_to": f.get("calls_to", []),
+                            "sql_calls": f.get("sql_calls", []),
                             "comments": f.get("comments", "")
                         }
                         for f in mod['parsed'].get('functions', [])
@@ -2027,6 +2070,13 @@ def process_objects_chunk_streaming(
                         "standard_attributes": standard_attributes,
                         "attributes": attributes,
                         "tabular_sections": tabular_sections,
+                        # Этап D: реквизиты форм, СКД, регл. задания и подписки
+                        "form_attributes": metadata.get('РеквизитыФорм', []),
+                        "dcs": metadata.get('СКД', []),
+                        "handler": metadata.get('Обработчик', ''),
+                        "sources": metadata.get('Источники', []),
+                        "event": metadata.get('Событие', ''),
+                        "properties": metadata.get('Свойства', {}),
                         "register_info": {
                             "periodicity": periodicity,
                             "write_mode": write_mode,
@@ -2189,19 +2239,23 @@ def process_objects_chunk_with_embeddings(
     for obj_data in objects_chunk:
         obj_key = f"{obj_data['obj_type']}.{obj_data['obj_name']}"
         mod_data = modules_data.get(obj_key, {})
-        
+
         for mod in mod_data.get('modules', []):
             module_key = f"{obj_key}.{mod['module_name']}"
-            
-            # Сначала собираем эмбеддинги для процедур
+            if mod.get('skip_vectors'):
+                continue  # модуль не изменился (изменились только метаданные объекта)
+
+# Сначала собираем эмбеддинги для процедур
             proc_indices = []
             for proc in mod['parsed'].get('procedures', []):
-                proc_idx = batcher.add(proc.get('full_code', ''), {'type': 'procedure', 'module_key': module_key, 'proc_name': proc['name']})
+                proc_idx = batcher.add(procedure_embedding_text(obj_data['obj_type'], obj_data['obj_name'], mod['module_name'], proc),
+                                       {'type': 'procedure', 'module_key': module_key, 'proc_name': proc['name']})
                 proc_indices.append(proc_idx)
                 procedure_name_to_emb_idx[(module_key, proc['name'])] = proc_idx
             
             for func in mod['parsed'].get('functions', []):
-                func_idx = batcher.add(func.get('full_code', ''), {'type': 'function', 'module_key': module_key, 'func_name': func['name']})
+                func_idx = batcher.add(procedure_embedding_text(obj_data['obj_type'], obj_data['obj_name'], mod['module_name'], func),
+                                       {'type': 'function', 'module_key': module_key, 'func_name': func['name']})
                 proc_indices.append(func_idx)
                 procedure_name_to_emb_idx[(module_key, func['name'])] = func_idx
             
@@ -2281,8 +2335,13 @@ def process_objects_chunk_with_embeddings(
         for mod in mod_data.get('modules', []):
             module_key = f"{obj_key}.{mod['module_name']}"
             module_id = generate_deterministic_id(module_key)
+            if mod.get('skip_vectors'):
+                # Модуль не изменился: точки модуля, чанков и процедур в Qdrant остаются как есть
+                modules_info.append({"type": mod['module_type'], "name": mod['module_name'],
+                                     "module_id": module_id, "lines": mod['lines_count']})
+                continue
             module_content_hash = calculate_module_hash(mod)
-            
+
             # Получаем эмбеддинги чанков
             chunk_indices = chunk_embedding_indices.get(module_key, [])
             chunk_embeddings = [all_embeddings[i] for i in chunk_indices if i is not None]
@@ -2389,6 +2448,7 @@ def process_objects_chunk_with_embeddings(
                         "full_code": proc.get('full_code', ''),
                         "comments": proc.get('comments', ''),
                         "calls_to": proc.get('calls_to', []),
+                        "sql_calls": proc.get('sql_calls', []),
                         "content_hash": procedure_content_hash,
                         "last_updated": current_timestamp
                     }
@@ -2406,6 +2466,8 @@ def process_objects_chunk_with_embeddings(
                     "module_name": mod['module_name'],
                     "file_path": mod['file_path'],
                     "lines_count": mod['lines_count'],
+                    # Полный текст модуля: Перем, код вне процедур, номера строк как в файле (этап C1)
+                    "code": mod['code'],
                     "export_methods": [p['name'] for p in mod['parsed'].get('procedures', []) if p.get('is_export')] + 
                                     [f['name'] for f in mod['parsed'].get('functions', []) if f.get('is_export')],
                     "has_server_code": '&НаСервере' in mod['code'] or '&AtServer' in mod['code'],
@@ -2422,6 +2484,7 @@ def process_objects_chunk_with_embeddings(
                             "start_line": p["start_line"],
                             "end_line": p["end_line"],
                             "calls_to": p.get("calls_to", []),
+                            "sql_calls": p.get("sql_calls", []),
                             "comments": p.get("comments", "")
                         }
                         for p in mod['parsed'].get('procedures', [])
@@ -2436,6 +2499,7 @@ def process_objects_chunk_with_embeddings(
                             "start_line": f["start_line"],
                             "end_line": f["end_line"],
                             "calls_to": f.get("calls_to", []),
+                            "sql_calls": f.get("sql_calls", []),
                             "comments": f.get("comments", "")
                         }
                         for f in mod['parsed'].get('functions', [])
@@ -2507,6 +2571,13 @@ def process_objects_chunk_with_embeddings(
                         "standard_attributes": standard_attributes,
                         "attributes": attributes,
                         "tabular_sections": tabular_sections,
+                        # Этап D: реквизиты форм, СКД, регл. задания и подписки
+                        "form_attributes": metadata.get('РеквизитыФорм', []),
+                        "dcs": metadata.get('СКД', []),
+                        "handler": metadata.get('Обработчик', ''),
+                        "sources": metadata.get('Источники', []),
+                        "event": metadata.get('Событие', ''),
+                        "properties": metadata.get('Свойства', {}),
                         "register_info": {
                             "periodicity": periodicity,
                             "write_mode": write_mode,
@@ -3015,7 +3086,7 @@ def process_uploaded_data(
                     render_changes_report(changes_info, key_prefix="changes_confirmed")
             
             all_objects_data = objects_to_process_all
-            
+
             # КРИТИЧЕСКОЕ ИСПРАВЛЕНИЕ: Фильтруем modules_data - оставляем только изменённые объекты
             filtered_modules_data = {}
             for obj in objects_to_process_all:
@@ -3023,6 +3094,22 @@ def process_uploaded_data(
                 if obj_key in modules_data:
                     filtered_modules_data[obj_key] = modules_data[obj_key]
             modules_data = filtered_modules_data
+
+            # Изменились только метаданные объекта - его неизменённые модули не векторизуем заново
+            # (раньше пересчитывались все модули объекта: часы работы при правке одного реквизита)
+            changed_module_keys = {f"{m['object_type']}.{m['object_name']}.{m['module_name']}"
+                                   for m in changes_info.get('changed_modules', []) if m.get('new_hash') != 'deleted'}
+            new_object_keys = {f"{o['obj_type']}.{o['obj_name']}" for o in changes_info['new_objects']}
+            skipped_modules = 0
+            for obj_key, mod_data in modules_data.items():
+                if obj_key in new_object_keys:
+                    continue
+                for mod in mod_data.get('modules', []):
+                    if f"{obj_key}.{mod['module_name']}" not in changed_module_keys:
+                        mod['skip_vectors'] = True
+                        skipped_modules += 1
+            if skipped_modules:
+                st.info(f"⏭️ Модулей без изменений (векторы не пересчитываются): {skipped_modules}")
             
             # Сохраняем информацию для пропуска обновления объектов
             # (используется в фазе 3 для пропуска создания точек объектов)
@@ -3384,6 +3471,24 @@ def process_uploaded_data(
     if incremental_mode and st.session_state.get('last_changes_info'):
         with st.expander("📋 Отчёт об изменениях этого запуска", expanded=False):
             render_changes_report(st.session_state.last_changes_info, key_prefix="changes_final")
+
+    # Payload-индексы и версия конфигурации в индексе (этап C2, C5)
+    try:
+        ensure_payload_indexes(client, log=logger.info)
+        build_info = read_build_info(temp_dir)
+        meta = write_index_meta(client, {
+            "config_name": build_info.get("config_name"),
+            "config_version": build_info.get("config_version"),
+            "parsed_at": build_info.get("parsed_at"),
+            "archive_md5": archive_hash,
+            "loaded_at": now_utc(),
+            "load_mode": "инкрементальная" if incremental_mode else "полная",
+            "modules_code_md5": build_info.get("modules_code_md5"),
+        })
+        st.success(f"✅ Версия индекса записана: {meta.get('config_name')} {meta.get('config_version') or ''}, "
+                   f"загрузка {meta.get('loaded_at')}")
+    except Exception as e:
+        st.warning(f"⚠️ Не удалось записать индексы/версию индекса: {e}")
 
     # Очистка
     import shutil

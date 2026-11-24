@@ -16,7 +16,9 @@ name: mcp-1c
 
 services:
   qdrant:
-    image: qdrant/qdrant:latest
+    # Версия зафиксирована: обновление образа может изменить формат qdrant_storage и поведение поиска.
+    # Обновлять осознанно, со snapshot коллекций (план доработки 1c-rag, M4).
+    image: qdrant/qdrant:v1.20.0
     container_name: qdrant-1c
     ports:
       - "6333:6333"

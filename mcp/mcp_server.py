@@ -8,14 +8,18 @@ from qdrant_client import QdrantClient
 from qdrant_client.models import Filter, Prefetch, FusionQuery, Fusion, FieldCondition, MatchValue
 from typing import Dict, Any, List, Literal
 from pydantic import BaseModel, Field
+from datetime import datetime, timezone
+import functools
 import logging
+import re
+import time
 
 from config import (
     QDRANT_HOST, QDRANT_PORT, EMBEDDING_SERVICE_URL,
     SERVER_HOST, SERVER_PORT, DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT,
     MIN_SEARCH_LIMIT, SERVER_NAME,
     EMBEDDING_REQUEST_TIMEOUT, HEALTH_CHECK_TIMEOUT,
-    COLLECTION_PROCEDURES, MAX_FULL_CODE_SIZE,
+    COLLECTION_PROCEDURES, MAX_FULL_CODE_SIZE, MAX_RESPONSE_CHARS, NAME_INDEX_TTL, CODE_CACHE_TTL, COLLECTION_META,
     COLLECTION_SYNTAX, COLLECTION_OBJECTS, COLLECTION_MODULES, COLLECTION_CHUNKS
 )
 
@@ -29,13 +33,137 @@ mcp = FastMCP(name=SERVER_NAME)
 qdrant_client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT)
 
 
+# ========================================
+# Ограничение размера ответа инструментов
+# ========================================
+def cap_response(text: str, limit: int = MAX_RESPONSE_CHARS) -> str:
+    """Обрезать ответ инструмента до limit символов с явной подсказкой, как сузить запрос."""
+    if not isinstance(text, str) or len(text) <= limit:
+        return text
+    cut = text.rfind("\n", 0, limit)
+    if cut < limit // 2:
+        cut = limit
+    return (text[:cut]
+            + f"\n\n[ОБРЕЗАНО: показано {cut} из {len(text)} символов. Сузьте запрос: "
+              "фильтры object_type/object_name, меньший limit; для модулей - get_module_outline, "
+              "затем get_module_full_code(procedures=[...]) или from_line/to_line.]")
+
+
+def tool(fn):
+    """Регистрация MCP-инструмента с ограничением размера ответа (MAX_RESPONSE_CHARS)."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        return cap_response(fn(*args, **kwargs))
+    return mcp.tool(wrapper)
+
+
+# ========================================
+# Кеш имён для точного (не векторного) поиска
+# ========================================
+_name_index_cache: Dict[str, Dict[str, Any]] = {}
+
+
+def _scroll_all(collection: str, fields: List[str] | bool, scroll_filter: Filter | None = None,
+                page: int = 1000) -> List[Any]:
+    """Все точки коллекции (fields - список полей payload или True для всего payload)."""
+    points, offset = [], None
+    while True:
+        batch, offset = qdrant_client.scroll(
+            collection_name=collection, scroll_filter=scroll_filter, limit=page,
+            offset=offset, with_payload=fields, with_vectors=False)
+        points.extend(batch)
+        if offset is None:
+            return points
+
+
+def _name_index(collection: str, fields: List[str]) -> List[Dict[str, Any]]:
+    """Payload-поля всех точек коллекции; кешируется на NAME_INDEX_TTL секунд
+    или до изменения количества точек (переиндексация)."""
+    try:
+        count = qdrant_client.get_collection(collection).points_count
+    except Exception:
+        count = None
+    key = f"{collection}|{','.join(sorted(fields))}"
+    cached = _name_index_cache.get(key)
+    if cached and cached["count"] == count and time.time() - cached["time"] < NAME_INDEX_TTL:
+        return cached["items"]
+    items = []
+    for point in _scroll_all(collection, fields):
+        payload = dict(point.payload or {})
+        payload["_id"] = point.id
+        items.append(payload)
+    _name_index_cache[key] = {"count": count, "time": time.time(), "items": items}
+    return items
+
+
+def find_procedures_by_name(name: str, object_type: str | None = None, object_name: str | None = None,
+                            module_name: str | None = None, is_export_only: bool = False,
+                            partial: bool = False) -> List[Dict[str, Any]]:
+    """Процедуры с точным (без учёта регистра) именем; partial=True - имя содержит подстроку.
+    Возвращает элементы кеша: object_type, object_name, module_name, procedure_name, _id."""
+    needle = (name or "").strip().lower()
+    if not needle:
+        return []
+    found = []
+    for p in _name_index(COLLECTION_PROCEDURES,
+                         ["object_type", "object_name", "module_name", "procedure_name", "is_export"]):
+        pname = (p.get("procedure_name") or "").lower()
+        if not (pname == needle or (partial and needle in pname)):
+            continue
+        if object_type and p.get("object_type") != object_type:
+            continue
+        if object_name and p.get("object_name") != object_name:
+            continue
+        if module_name and p.get("module_name") != module_name:
+            continue
+        if is_export_only and not p.get("is_export"):
+            continue
+        found.append(p)
+    # точные совпадения раньше частичных, короткие имена раньше длинных
+    found.sort(key=lambda p: ((p.get("procedure_name") or "").lower() != needle,
+                              len(p.get("procedure_name") or "")))
+    return found
+
+
+def find_objects_by_name(query: str, object_type: str | None = None) -> List[tuple]:
+    """Объекты, у которых имя или синоним совпадает с запросом (без учёта регистра).
+    Возвращает [(ранг, payload-элемент кеша)], ранг: 0 - имя целиком, 1 - синоним целиком,
+    2 - имя/синоним начинается с запроса, 3 - содержит запрос, 4 - содержит все слова запроса."""
+    q = (query or "").strip().lower()
+    if not q:
+        return []
+    words = [w for w in re.split(r"\W+", q) if w]
+    q_compact = re.sub(r"\s+", "", q)
+    hits = []
+    for o in _name_index(COLLECTION_OBJECTS, ["object_type", "object_name", "friendly_name"]):
+        if object_type and o.get("object_type") != object_type:
+            continue
+        name = (o.get("object_name") or "").lower()
+        syn = (o.get("friendly_name") or "").lower()
+        if name == q or name == q_compact:
+            rank = 0
+        elif syn == q:
+            rank = 1
+        elif name.startswith(q_compact) or syn.startswith(q):
+            rank = 2
+        elif q_compact in name or q in syn:
+            rank = 3
+        elif words and all(w in name or w in syn for w in words):
+            rank = 4
+        else:
+            continue
+        hits.append((rank, o))
+    hits.sort(key=lambda h: (h[0], len(h[1].get("object_name") or "")))
+    return hits
+
+
 from tools import bsl_syntax_tools
 from tools import bsl_check_tools
 from tools import metadata_tools
 from tools import standards_tools
 
 # Регистрация инструментов синтакс-помощника через декораторы
-@mcp.tool
+@tool
 def bslsyntax_search_global_function(query: str, limit: int = DEFAULT_SEARCH_LIMIT) -> str:
     """
     Поиск глобальных функций 1С.
@@ -56,7 +184,7 @@ def bslsyntax_search_global_function(query: str, limit: int = DEFAULT_SEARCH_LIM
     """
     return bsl_syntax_tools.search_1c_global_function(query, limit)
 
-@mcp.tool
+@tool
 def bslsyntax_search_method(object_name: str | None = None, method_query: str = "", limit: int = DEFAULT_SEARCH_LIMIT) -> str:
     """
     Поиск методов объектов 1С.
@@ -76,7 +204,7 @@ def bslsyntax_search_method(object_name: str | None = None, method_query: str = 
     """
     return bsl_syntax_tools.search_1c_object_method(object_name, method_query, limit)
 
-@mcp.tool
+@tool
 def bslsyntax_search_property(query: str, object_name: str | None = None, limit: int = DEFAULT_SEARCH_LIMIT) -> str:
     """
     Поиск свойств объектов 1С.
@@ -96,7 +224,7 @@ def bslsyntax_search_property(query: str, object_name: str | None = None, limit:
     """
     return bsl_syntax_tools.search_1c_property(query, object_name, limit)
 
-@mcp.tool
+@tool
 def bslsyntax_get_details(item_name: str, item_type: str = "function") -> str:
     """
     Получить детальную информацию о синтаксисе.
@@ -122,7 +250,7 @@ def bslsyntax_get_details(item_name: str, item_type: str = "function") -> str:
 
 
 # Регистрация инструментов проверки кода (BSL Language Server + стандарты)
-@mcp.tool
+@tool
 def bslcheck_code(code: str) -> str:
     """
     Проверка кода 1С (BSL), переданного текстом. ИСПОЛЬЗУЙ после каждого изменения кода.
@@ -143,7 +271,7 @@ def bslcheck_code(code: str) -> str:
     return bsl_check_tools.bslcheck_code(code)
 
 
-@mcp.tool
+@tool
 def bslcheck_analyze(file_path: str) -> str:
     """
     Проверка .bsl файла из папки проектов (примонтирована в docker-compose.yml как /workspaces).
@@ -159,7 +287,7 @@ def bslcheck_analyze(file_path: str) -> str:
     return bsl_check_tools.bslcheck_analyze(file_path)
 
 
-@mcp.tool
+@tool
 def bslcheck_format(code: str | None = None, file_path: str | None = None) -> str:
     """
     Форматирование кода BSL Language Server (отступы, пробелы, регистр ключевых слов).
@@ -176,7 +304,7 @@ def bslcheck_format(code: str | None = None, file_path: str | None = None) -> st
     return bsl_check_tools.bslcheck_format(code, file_path)
 
 
-@mcp.tool
+@tool
 def get_dev_standards(topic: str | None = None) -> str:
     """
     Стандарты и правила разработки 1С (правила проекта + стандарты команды из папки standards/).
@@ -414,17 +542,35 @@ def get_procedure_by_id(procedure_id: int) -> Dict[str, Any]:
         return None
 
 
-def get_procedure_from_collection(object_type: str, object_name: str, 
-                                  procedure_name: str) -> Dict[str, Any] | None:
-    """Получить процедуру из COLLECTION_PROCEDURES по имени"""
+def get_module_procedures(object_type: str, object_name: str, module_name: str) -> List[Dict[str, Any]]:
+    """Все процедуры/функции одного модуля из COLLECTION_PROCEDURES, по возрастанию start_line."""
     try:
+        points = _scroll_all(COLLECTION_PROCEDURES, True, Filter(must=[
+            FieldCondition(key="object_type", match=MatchValue(value=object_type)),
+            FieldCondition(key="object_name", match=MatchValue(value=object_name)),
+            FieldCondition(key="module_name", match=MatchValue(value=module_name)),
+        ]), page=500)
+        return sorted((p.payload for p in points), key=lambda x: x.get("start_line") or 0)
+    except Exception as e:
+        logger.error(f"Ошибка получения процедур модуля {object_type}.{object_name}.{module_name}: {e}")
+        return []
+
+
+def get_procedure_from_collection(object_type: str, object_name: str,
+                                  procedure_name: str, module_name: str | None = None) -> Dict[str, Any] | None:
+    """Получить процедуру из COLLECTION_PROCEDURES по имени (и модулю, если указан).
+    Без module_name при одинаковых именах в разных модулях объекта вернётся любая из них."""
+    try:
+        conditions = [
+            FieldCondition(key="object_type", match=MatchValue(value=object_type)),
+            FieldCondition(key="object_name", match=MatchValue(value=object_name)),
+            FieldCondition(key="procedure_name", match=MatchValue(value=procedure_name))
+        ]
+        if module_name:
+            conditions.append(FieldCondition(key="module_name", match=MatchValue(value=module_name)))
         results = qdrant_client.scroll(
             collection_name=COLLECTION_PROCEDURES,
-            scroll_filter=Filter(must=[
-                FieldCondition(key="object_type", match=MatchValue(value=object_type)),
-                FieldCondition(key="object_name", match=MatchValue(value=object_name)),
-                FieldCondition(key="procedure_name", match=MatchValue(value=procedure_name))
-            ]),
+            scroll_filter=Filter(must=conditions),
             limit=1,
             with_payload=True,
             with_vectors=False  # Векторы не нужны
@@ -434,7 +580,7 @@ def get_procedure_from_collection(object_type: str, object_name: str,
         logger.error(f"Ошибка получения процедуры {object_type}.{object_name}.{procedure_name}: {e}")
         return None
 
-@mcp.tool
+@tool
 def get_object_metadata(
     object_type: str,
     object_name: str
@@ -811,7 +957,7 @@ def get_modules_by_object(object_type: str, object_name: str) -> List[Dict[str, 
         logger.error(f"Ошибка получения модулей для {object_type}.{object_name}: {e}")
         return []
 
-@mcp.tool
+@tool
 def search_by_structure(
     attribute_name: str | None = None,
     attribute_type: str | None = None,
@@ -1191,7 +1337,7 @@ def search_by_structure(
         import traceback
         return f"❌ Ошибка поиска: {str(e)}\n\n```\n{traceback.format_exc()}\n```"
 
-@mcp.tool
+@tool
 def search_by_relationship(
     relationship_type: Literal["owners", "based_on", "register_records", "any"],
     target_object: str,
@@ -1497,7 +1643,39 @@ def search_by_relationship(
 
 
 # НОВЫЙ ИНСТРУМЕНТ: Диагностика базы данных
-@mcp.tool
+def _index_meta_lines() -> List[str]:
+    """Версия конфигурации и даты из служебной коллекции 1c_meta (этап C5) + покрытие полным текстом."""
+    out = []
+    try:
+        if qdrant_client.collection_exists(COLLECTION_META):
+            points = qdrant_client.retrieve(COLLECTION_META, ids=[1], with_payload=True)
+            meta = points[0].payload if points else {}
+            if meta:
+                out.append(f"  Конфигурация: {meta.get('config_name') or '?'}"
+                           f", версия {meta.get('config_version') or '(не задана в Configuration.xml)'}")
+                for key, label in (("parsed_at", "Разбор выгрузки (парсер)"), ("loaded_at", "Загрузка в индекс"),
+                                   ("code_backfilled_at", "Полный текст модулей добавлен"),
+                                   ("load_mode", "Режим загрузки"), ("archive_md5", "md5 архива парсера"),
+                                   ("modules_code_md5", "Отпечаток кода модулей")):
+                    if meta.get(key):
+                        out.append(f"  {label}: {meta[key]}")
+        else:
+            out.append(f"  ✗ {COLLECTION_META}: версия конфигурации в индексе не записана (нужен новый loader "
+                       "или INIT/loader/backfill_index.py)")
+        if qdrant_client.collection_exists(COLLECTION_MODULES):
+            from qdrant_client.models import IsEmptyCondition, PayloadField
+            total = qdrant_client.count(COLLECTION_MODULES).count
+            empty = qdrant_client.count(COLLECTION_MODULES, count_filter=Filter(
+                must=[IsEmptyCondition(is_empty=PayloadField(key="code"))])).count
+            out.append(f"  Полный текст модулей: {total - empty} из {total}"
+                       + ("" if empty == 0 else " (у остальных Перем и код вне процедур не видны)"))
+    except Exception as e:
+        out.append(f"  Метаданные индекса: ошибка чтения ({e})")
+    out.append("  ℹ️ Сравните с configuration\\Configuration.xml и датой выгрузки.")
+    return out
+
+
+@tool
 def diagnose_database(object_name_pattern: str | None = None) -> str:
     """Диагностика базы данных - проверка наличия данных.
     
@@ -1520,20 +1698,33 @@ def diagnose_database(object_name_pattern: str | None = None) -> str:
                 output.append(f"✓ {coll_name}: {info.points_count} точек")
             else:
                 output.append(f"✗ {coll_name}: НЕ СУЩЕСТВУЕТ")
-        
+
+        # Дата загрузки индекса = максимальный last_updated (пишет лоадер в каждую точку)
+        output.append("\n=== АКТУАЛЬНОСТЬ ИНДЕКСА ===\n")
+        for coll_name in [COLLECTION_OBJECTS, COLLECTION_MODULES, COLLECTION_PROCEDURES]:
+            try:
+                if not qdrant_client.collection_exists(coll_name):
+                    continue
+                stamps = [p.payload.get('last_updated') for p in _scroll_all(coll_name, ['last_updated'])
+                          if p.payload and p.payload.get('last_updated')]
+                if stamps:
+                    newest = datetime.fromtimestamp(max(stamps), tz=timezone.utc)
+                    oldest = datetime.fromtimestamp(min(stamps), tz=timezone.utc)
+                    output.append(f"  {coll_name}: последняя загрузка {newest:%Y-%m-%d %H:%M} UTC"
+                                  + (f" (самая старая точка {oldest:%Y-%m-%d})" if oldest.date() != newest.date() else ""))
+                else:
+                    output.append(f"  {coll_name}: дата загрузки не записана (старый формат лоадера)")
+            except Exception as e:
+                output.append(f"  {coll_name}: не удалось определить дату ({e})")
+        output += _index_meta_lines()
+
         output.append("\n=== СПИСОК ОБЪЕКТОВ ===\n")
-        
-        # Получаем все объекты
-        filter_condition = None
+
         if object_name_pattern:
-            # Используем scroll для поиска по паттерну
-            results = qdrant_client.scroll(
-                collection_name=COLLECTION_OBJECTS,
-                limit=1000,
-                with_payload=True,
-                with_vectors=False
-            )
-            
+            # Все объекты (постранично), фильтр по имени и синониму
+            results = (_scroll_all(COLLECTION_OBJECTS,
+                                   ['object_type', 'object_name', 'friendly_name', 'modules_count']),)
+
             # Фильтруем по паттерну (по имени объекта и по синониму)
             filtered = []
             pattern_lower = object_name_pattern.lower()
@@ -1578,7 +1769,7 @@ def diagnose_database(object_name_pattern: str | None = None) -> str:
         return f"Ошибка диагностики: {str(e)}"
 
 
-@mcp.tool
+@tool
 def search_1c_objects(query: str, object_type: str | None = None, limit: int = DEFAULT_SEARCH_LIMIT) -> str:
     """Поиск объектов конфигурации 1С по именам и описаниям.
 
@@ -1594,17 +1785,36 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
         Для получения полного кода модуля используйте get_module_full_code().
     """
     try:
-        results = search_in_objects(query, object_type, limit)
-        
-        if not results:
+        rank_names = {0: "точное совпадение имени", 1: "точное совпадение синонима",
+                      2: "имя/синоним начинается с запроса", 3: "имя/синоним содержит запрос",
+                      4: "имя/синоним содержит все слова запроса"}
+        # 1. Совпадение по имени/синониму (без учёта регистра)
+        name_hits = []
+        for rank, hit in find_objects_by_name(query, object_type)[:limit]:
+            payload = get_object_by_name(hit['object_type'], hit['object_name'])
+            if payload:
+                name_hits.append((payload, rank_names[rank]))
+
+        # 2. Семантический поиск (RRF по векторам) - добираем до limit, без дублей
+        results = []
+        if len(name_hits) < limit:
+            seen = {(p['object_type'], p['object_name']) for p, _ in name_hits}
+            for r in search_in_objects(query, object_type, limit):
+                key = (r.payload.get('object_type'), r.payload.get('object_name'))
+                if key not in seen:
+                    results.append((r.payload, f"семантика, ранг RRF: {r.score:.3f}"))
+                    seen.add(key)
+        combined = (name_hits + results)[:limit]
+
+        if not combined:
             return f"По запросу '{query}' ничего не найдено.\n\n💡 Попробуйте:\n  1. Использовать diagnose_database('{query}') для проверки наличия объекта\n  2. Изменить запрос (использовать английское или русское название)\n  3. Уменьшить длину запроса"
-        
-        output = [f"Найдено объектов: {len(results)}\n"]
-        
-        for i, result in enumerate(results, 1):
-            payload = result.payload
+
+        output = [f"Найдено объектов: {len(combined)}"
+                  + (f" (по имени/синониму: {len(name_hits)})" if name_hits else "") + "\n"]
+
+        for i, (payload, match_info) in enumerate(combined, 1):
             output.append(f"\n{'=' * 60}")
-            output.append(f"Результат {i} (релевантность: {result.score:.3f})")
+            output.append(f"Результат {i} ({match_info})")
             output.append(f"Объект: {payload['object_type']}.{payload['object_name']}")
             output.append(f"Синоним: {payload.get('friendly_name', '')}")
             
@@ -1620,9 +1830,9 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
                         output.append(f"  - {mod_name} ({mod['lines']} строк)")
         
         output.append(f"\n{'=' * 60}")
-        output.append("💡 Для получения кода модуля используйте:")
-        output.append("   get_module_full_code(object_type, object_name, 'имя_модуля')")
-        first = results[0].payload if results else {}
+        output.append("💡 Список процедур модуля: get_module_outline(object_type, object_name, 'имя_модуля')")
+        output.append("   Код модуля: get_module_full_code(object_type, object_name, 'имя_модуля')")
+        first = combined[0][0] if combined else {}
         first_modules = first.get('modules') or []
         if first_modules:
             first_module = first_modules[0].get('name', first_modules[0].get('type', 'МодульОбъекта'))
@@ -1634,7 +1844,7 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
         return f"Ошибка поиска: {str(e)}\n\n💡 Попробуйте:\n  - diagnose_database() для проверки состояния БД\n  - Проверьте, что эмбеддинг-сервис запущен"
 
 
-@mcp.tool
+@tool
 def search_1c_code(query: str, object_type: str | None = None, object_name: str | None = None, 
                    module_type: str | None = None, limit: int = DEFAULT_SEARCH_LIMIT) -> str:
     """Поиск в коде модулей конфигурации 1С.
@@ -1657,9 +1867,10 @@ def search_1c_code(query: str, object_type: str | None = None, object_name: str 
         if not chunk_results:
             return f"По запросу '{query}' в коде ничего не найдено"
         
-        output = [f"Найдено фрагментов кода: {len(chunk_results)}\n"]
-        
-        for i, result in enumerate(chunk_results[:limit], 1):
+        shown = chunk_results[:limit]
+        output = [f"Найдено фрагментов кода: {len(shown)}\n"]
+
+        for i, result in enumerate(shown, 1):
             payload = result.payload
             
             output.append(f"\n{'=' * 60}")
@@ -1689,13 +1900,16 @@ def search_1c_code(query: str, object_type: str | None = None, object_name: str 
                     export_mark = " [ЭКСПОРТ]" if func.get('is_export') else ""
                     output.append(f"  - {func.get('name', 'Unknown')}{export_mark}")
             
-            code = payload.get('code_chunk', '')
+            # Лоадер пишет текст фрагмента в 'code'; 'code_chunk' - старый формат
+            code = payload.get('code') or payload.get('code_chunk') or ''
             if code:
+                code_lines = code.split('\n')
                 output.append(f"\nКод:")
                 output.append("```bsl")
-                output.append(code[:600])
-                if len(code) > 600:
-                    output.append("...")
+                output.append('\n'.join(code_lines[:40]))
+                if len(code_lines) > 40:
+                    output.append(f"... еще {len(code_lines) - 40} строк (find_procedure_code или "
+                                  f"get_module_full_code с from_line/to_line)")
                 output.append("```")
         
         return "\n".join(output)
@@ -1703,7 +1917,7 @@ def search_1c_code(query: str, object_type: str | None = None, object_name: str 
         return f"Ошибка поиска: {str(e)}"
 
 
-@mcp.tool
+@tool
 def search_1c_procedures(query: str, object_type: str | None = None, object_name: str | None = None,
                         module_type: str | None = None, limit: int = DEFAULT_SEARCH_LIMIT) -> str:
     """Поиск процедур и функций по их названию или назначению.
@@ -1724,12 +1938,29 @@ def search_1c_procedures(query: str, object_type: str | None = None, object_name
         Список модулей с процедурами, их сигнатуры и инструкции для получения кода.
     """
     try:
+        # Точное совпадение имени процедуры - отдельным блоком перед семантикой
+        exact_block = []
+        candidate = query.strip()
+        if candidate and re.fullmatch(r"[\w.]+", candidate):
+            hits = find_procedures_by_name(candidate.split('.')[-1], object_type, object_name,
+                                           module_name=module_type)
+            if hits:
+                exact_block.append(f"🎯 Точное совпадение имени ({len(hits)}):")
+                for h in hits[:20]:
+                    exact_block.append(f"  - {h['object_type']}.{h['object_name']} → {h['module_name']} → "
+                                       f"{h['procedure_name']}")
+                if len(hits) > 20:
+                    exact_block.append(f"  ... и ещё {len(hits) - 20}")
+                exact_block.append("")
+
         module_results = search_in_modules(query, object_type, object_name, module_type, limit * 2)
-        
+
         if not module_results:
+            if exact_block:
+                return "\n".join(exact_block)
             return f"По запросу '{query}' процедуры не найдены"
-        
-        output = [f"Найдено модулей с подходящими процедурами: {len(module_results)}\n"]
+
+        output = exact_block + [f"Найдено модулей с подходящими процедурами: {len(module_results[:limit])}\n"]
         
         for i, result in enumerate(module_results[:limit], 1):
             payload = result.payload
@@ -1768,54 +1999,67 @@ def search_1c_procedures(query: str, object_type: str | None = None, object_name
         return f"Ошибка поиска: {str(e)}"
 
 
-@mcp.tool
-def find_procedure_code(object_type: str, object_name: str, procedure_name: str) -> str:
+@tool
+def find_procedure_code(object_type: str, object_name: str, procedure_name: str,
+                        module_name: str | None = None) -> str:
     """Найти конкретную процедуру/функцию и получить её код.
-    
+
     Это комбинированный инструмент для прямого получения кода процедуры.
     Используйте его когда знаете точное имя процедуры.
+    Сначала ищется точное имя (без учёта регистра); если его нет - имена, содержащие подстроку.
 
     Args:
         object_type: Тип объекта (Справочник, Документ и т.д.)
         object_name: Имя объекта (Номенклатура, ЗаказПокупателя и т.д.)
         procedure_name: Название процедуры/функции (например: ПриЗаписи, ПередЗаписью)
-    
+        module_name: Имя модуля (МодульОбъекта, МодульФормы_ФормаДокумента и т.д.) - если процедура
+            с таким именем есть в нескольких модулях объекта (например, ПриОткрытии в разных формах)
+
     Returns:
         Код найденной процедуры с контекстом.
     """
     try:
         modules = get_modules_by_object(object_type, object_name)
-        
+
         if not modules:
             return f"Объект {object_type}.{object_name} не найден или не имеет модулей"
-        
-        found_items = []
-        
+
+        if module_name:
+            selected = [m for m in modules
+                        if module_name in (m.get('module_name', ''), m.get('module_type', ''))]
+            if not selected:
+                available = ', '.join(m.get('module_name', m.get('module_type', '?')) for m in modules)
+                return f"Модуль '{module_name}' не найден в {object_type}.{object_name}. Доступные модули: {available}"
+            modules = selected
+
+        needle = procedure_name.strip().lower()
+        exact_items, partial_items = [], []
+
         for module in modules:
-            full_code = module.get('full_code', '')
-            procedures = module.get('procedures', [])
-            functions = module.get('functions', [])
-            
-            # Поиск среди процедур
-            for proc in procedures:
-                proc_name = proc.get('name', '')
-                if procedure_name.lower() in proc_name.lower() or proc_name.lower() in procedure_name.lower():
-                    found_items.append({
-                        'module': module,
-                        'item': proc,
-                        'type': 'Процедура'
-                    })
-            
-            # Поиск среди функций
-            for func in functions:
-                func_name = func.get('name', '')
-                if procedure_name.lower() in func_name.lower() or func_name.lower() in procedure_name.lower():
-                    found_items.append({
-                        'module': module,
-                        'item': func,
-                        'type': 'Функция'
-                    })
-        
+            for item_type, items in (('Процедура', module.get('procedures', [])),
+                                     ('Функция', module.get('functions', []))):
+                for proc in items:
+                    proc_name = (proc.get('name') or '').lower()
+                    entry = {'module': module, 'item': proc, 'type': item_type}
+                    if proc_name == needle:
+                        exact_items.append(entry)
+                    elif needle in proc_name or (proc_name and proc_name in needle):
+                        partial_items.append(entry)
+
+        found_items = exact_items or partial_items
+        partial_note = None
+        if not exact_items and len(partial_items) > 3:
+            # Много частичных совпадений - только список, без кода
+            lines = [f"Точного совпадения для '{procedure_name}' нет. Имена, содержащие подстроку "
+                     f"({len(partial_items)}):"]
+            for entry in partial_items[:50]:
+                m_name = entry['module'].get('module_name', entry['module'].get('module_type', '?'))
+                lines.append(f"  - {m_name}: {entry['item'].get('signature') or entry['item'].get('name')}")
+            lines.append("\n💡 Уточните имя процедуры.")
+            return "\n".join(lines)
+        if not exact_items and partial_items:
+            partial_note = f"⚠️ Точного совпадения нет, показаны имена, содержащие '{procedure_name}'."
+
         if not found_items:
             available_procs = []
             for module in modules:
@@ -1835,7 +2079,11 @@ def find_procedure_code(object_type: str, object_name: str, procedure_name: str)
             return "\n".join(output)
         
         output = [f"Найдено: {len(found_items)} совпадений для '{procedure_name}'\n"]
-        
+        if partial_note:
+            output.append(partial_note)
+        if len({id(it['module']) for it in found_items}) > 1 and not module_name:
+            output.append("ℹ️ Имя встречается в нескольких модулях - для одного модуля передайте module_name.")
+
         for i, item in enumerate(found_items, 1):
             module = item['module']
             proc = item['item']
@@ -1853,8 +2101,10 @@ def find_procedure_code(object_type: str, object_name: str, procedure_name: str)
             if proc.get('is_export'):
                 output.append("Экспортная: ДА")
             
-            proc_data = get_procedure_from_collection(object_type, object_name, proc['name'])
-            
+            proc_data = get_procedure_from_collection(
+                object_type, object_name, proc['name'],
+                module.get('module_name') or module.get('module_type'))
+
             if proc_data and proc_data.get('full_code'):
                 proc_code = proc_data['full_code']
                 start_line = proc.get('start_line')
@@ -1876,112 +2126,277 @@ def find_procedure_code(object_type: str, object_name: str, procedure_name: str)
         return f"Ошибка поиска процедуры: {str(e)}"
 
 
-@mcp.tool
-def get_module_full_code(object_type: str, object_name: str, module_name: str,
-                        form_name: str | None = None) -> str:
-    """Получить полный код модуля объекта конфигурации.
+def _resolve_module(object_type: str, object_name: str, module_name: str):
+    """Найти модуль объекта по module_name (или module_type). Возвращает (модуль, текст ошибки)."""
+    modules = get_modules_by_object(object_type, object_name)
+    if not modules:
+        return None, f"Объект {object_type}.{object_name} не найден или не имеет модулей"
+    for module in modules:
+        if module_name in (module.get('module_name', ''), module.get('module_type', '')):
+            return module, None
+    available = ', '.join(m.get('module_name', m.get('module_type', 'Unknown')) for m in modules)
+    return None, f"Модуль '{module_name}' не найден. Доступные модули: {available}"
 
-    Код восстанавливается из процедур в COLLECTION_PROCEDURES.
+
+def _module_items(module: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Процедуры и функции модуля (из payload модуля), по возрастанию start_line."""
+    return sorted((module.get('procedures') or []) + (module.get('functions') or []),
+                  key=lambda x: x.get('start_line') or 0)
+
+
+def _format_outline(object_type: str, object_name: str, module: Dict[str, Any]) -> List[str]:
+    items = _module_items(module)
+    module_display = module.get('module_name', module.get('module_type', 'Unknown'))
+    out = [f"Объект: {object_type}.{object_name}",
+           f"Модуль: {module_display}",
+           f"Строк: {module.get('lines_count', 0)}, процедур: {module.get('procedures_count', 0)}, "
+           f"функций: {module.get('functions_count', 0)}",
+           "",
+           "Строки | Тип | Сигнатура | Вызовов"]
+    for it in items:
+        export_mark = " Экспорт" if it.get('is_export') else ""
+        kind = "Ф" if it.get('type') == 'Функция' else "П"
+        out.append(f"{it.get('start_line')}-{it.get('end_line')} | {kind} | "
+                   f"{it.get('signature') or it.get('name')}{export_mark} | {len(it.get('calls_to') or [])}")
+    if not items:
+        out.append("(процедур и функций нет)")
+    code = module.get('code')
+    if code:
+        outside = _outside_procedures(code.split("\n"), items)
+        decl = [(n, l.strip()) for n, l in outside if re.match(r"\s*(Перем|Var)\b", l, re.I)]
+        body = [(n, l) for n, l in outside if l.strip() and not l.strip().startswith(("//", "&", "#"))
+                and not re.match(r"\s*(Перем|Var)\b", l, re.I)]
+        if decl:
+            out.append("")
+            out.append(f"Переменные модуля ({len(decl)}):")
+            out += [f"{n} | {text[:200]}" for n, text in decl]
+        if body:
+            out.append(f"Код вне процедур (основная программа): {len(body)} строк, "
+                       f"строки {body[0][0]}-{body[-1][0]}")
+    else:
+        out.append("")
+        out.append("ℹ️ Полного текста модуля в индексе нет (Перем и код вне процедур не видны) - нужна переиндексация.")
+    return out
+
+
+def _outside_procedures(lines: List[str], items: List[Dict[str, Any]]) -> List[tuple]:
+    """[(номер строки, текст)] строк модуля вне процедур и функций."""
+    inside = set()
+    for it in items:
+        inside.update(range(it.get('start_line') or 0, (it.get('end_line') or 0) + 1))
+    return [(i, l) for i, l in enumerate(lines, 1) if i not in inside]
+
+
+def _with_leading_comments(lines: List[str], start: int) -> int:
+    """Номер первой строки процедуры вместе с комментарием-шапкой и директивами (&НаСервере) над ней."""
+    i = start - 1
+    while i - 1 >= 0 and lines[i - 1].strip().startswith(("//", "&")):
+        i -= 1
+    return i + 1
+
+
+def _module_text_response(object_type: str, object_name: str, module: Dict[str, Any],
+                          procedures: List[str] | None, from_line: int | None, to_line: int | None) -> str:
+    """get_module_full_code по полному тексту модуля (payload code): номера строк совпадают с файлом."""
+    module_display = module.get('module_name', module.get('module_type', 'Unknown'))
+    lines = module['code'].split("\n")
+    items = _module_items(module)
+    parts, selection, not_found = [], [], []
+    if procedures:
+        if isinstance(procedures, str):
+            procedures = [p.strip() for p in re.split(r"[,;]", procedures) if p.strip()]
+        wanted = {p.strip().lower() for p in procedures}
+        chosen = [it for it in items if (it.get('name') or '').lower() in wanted]
+        found_names = {(it.get('name') or '').lower() for it in chosen}
+        not_found = [p for p in procedures if p.strip().lower() not in found_names]
+        for it in chosen:
+            lo = _with_leading_comments(lines, it.get('start_line') or 1)
+            hi = it.get('end_line') or lo
+            parts.append((lo, hi, "\n".join(lines[lo - 1:hi])))
+        selection.append(f"процедуры: {', '.join(procedures)}")
+    if from_line is not None or to_line is not None:
+        lo = max(1, from_line or 1)
+        hi = min(len(lines), to_line or len(lines))
+        parts.append((lo, hi, "\n".join(lines[lo - 1:hi])))
+        selection.append(f"строки {lo}-{hi}")
+    if not procedures and from_line is None and to_line is None:
+        parts.append((1, len(lines), module['code']))
+
+    out_head = [f"Объект: {object_type}.{object_name}", f"Модуль: {module_display}",
+                f"Строк: {len(lines)} (номера строк совпадают с файлом модуля)"]
+    if not_found:
+        out_head.append(f"⚠️ Нет в модуле: {', '.join(not_found)}")
+    if not parts:
+        return "\n".join(out_head + ["По выборке ничего не найдено.", ""] +
+                         _format_outline(object_type, object_name, module))
+    text = "\n\n".join(f"// [строки {lo}-{hi}]\n{code}" if selection else code for lo, hi, code in parts)
+    if len(text) > MAX_FULL_CODE_SIZE:
+        out = [f"⚠️ Код ({'; '.join(selection) or 'модуль целиком'}) занимает {len(text)} символов - "
+               f"больше лимита ответа {MAX_FULL_CODE_SIZE}.",
+               "Запросите часть: procedures=['Имя', ...] или from_line/to_line (см. строки в оглавлении).", ""]
+        return "\n".join(out + _format_outline(object_type, object_name, module))
+    head = "Код модуля, выборка (" + "; ".join(selection) + ")" if selection else "Полный текст модуля (как в файле):"
+    return "\n".join([head] + out_head + ["", "```bsl", text, "```"])
+
+
+@tool
+def get_module_outline(object_type: str, object_name: str, module_name: str) -> str:
+    """Оглавление модуля: все процедуры и функции с сигнатурами, номерами строк, признаком Экспорт
+    и количеством вызовов. Без кода - компактно даже для модулей на тысячи строк.
+
+    Используйте ПЕРЕД get_module_full_code для больших модулей, затем берите код нужных процедур
+    через get_module_full_code(procedures=[...]) / from_line-to_line или find_procedure_code.
+
+    Args:
+        object_type: Тип объекта (Справочник, Документ, ОбщийМодуль и т.д.)
+        object_name: Имя объекта
+        module_name: Имя модуля (МодульОбъекта, МодульМенеджера, Модуль, МодульФормы_<Форма>)
+
+    Examples:
+        get_module_outline("ОбщийМодуль", "МодульSQL", "Модуль")
+        get_module_outline("Отчет", "КвоДокументовПоПриходуНаПоставщика", "МодульФормы_ФормаОтчета")
+    """
+    try:
+        module, error = _resolve_module(object_type, object_name, module_name)
+        if error:
+            return error
+        out = _format_outline(object_type, object_name, module)
+        out.append("")
+        out.append("💡 Код: get_module_full_code(..., procedures=['Имя1','Имя2']) или from_line/to_line")
+        return "\n".join(out)
+    except Exception as e:
+        return f"Ошибка получения оглавления: {str(e)}"
+
+
+@tool
+def get_module_full_code(object_type: str, object_name: str, module_name: str,
+                         procedures: List[str] | None = None,
+                         from_line: int | None = None, to_line: int | None = None,
+                         form_name: str | None = None) -> str:
+    """Получить код модуля объекта конфигурации - целиком или частично.
+
+    Код собирается из процедур/функций модуля (COLLECTION_PROCEDURES). Код вне процедур
+    (объявления Перем модуля, операторы основной программы) в индексе пока не хранится.
+    Если модуль целиком не помещается в ответ (MAX_FULL_CODE_SIZE), вместо кода возвращается
+    оглавление модуля с подсказкой - запросите нужные процедуры или диапазон строк.
 
     Args:
         object_type: Тип объекта (Справочник, Документ и т.д.)
         object_name: Имя объекта (Номенклатура, ЗаказПокупателя и т.д.)
         module_name: Имя модуля (МодульОбъекта, МодульФормы_ФормаСпискаWEB и т.д.)
+        procedures: Только эти процедуры/функции (имена без учёта регистра)
+        from_line: Начало диапазона строк модуля - берутся процедуры, пересекающие диапазон
+        to_line: Конец диапазона строк модуля
         form_name: [УСТАРЕЛО] Оставлен для обратной совместимости
-    
+
     Returns:
-        Полный код модуля со статистикой.
+        Код модуля (или выбранных процедур) со статистикой.
+
+    Examples:
+        get_module_full_code("Обработка", "ВесовойКонтроль", "МодульОбъекта")
+        get_module_full_code("ОбщийМодуль", "МодульSQL", "Модуль", procedures=["ВыполнитьЗапрос"])
+        get_module_full_code("ОбщийМодуль", "МодульSQL", "Модуль", from_line=2300, to_line=2381)
     """
     try:
-        modules = get_modules_by_object(object_type, object_name)
-        
-        if not modules:
-            return f"Объект {object_type}.{object_name} не найден или не имеет модулей"
-        
-        # Ищем по module_name
-        target_module = None
-        for module in modules:
-            # Проверяем и module_name и module_type для обратной совместимости
-            if (module.get('module_name', '') == module_name or 
-                module.get('module_type', '') == module_name):
-                target_module = module
-                break
-        
-        if not target_module:
-            available = []
-            for m in modules:
-                mod_name = m.get('module_name', m.get('module_type', 'Unknown'))
-                available.append(mod_name)
-            return f"Модуль '{module_name}' не найден. Доступные модули: {', '.join(available)}"
-        
+        target_module, error = _resolve_module(object_type, object_name, module_name)
+        if error:
+            return error
         module_display = target_module.get('module_name', target_module.get('module_type', 'Unknown'))
-        
-        procedures = target_module.get('procedures', [])
-        functions = target_module.get('functions', [])
-        
-        if not procedures and not functions:
+
+        # Полный текст модуля в индексе (этап C1) - отдаём как в файле, с Перем и кодом вне процедур
+        if target_module.get('code'):
+            return _module_text_response(object_type, object_name, target_module, procedures, from_line, to_line)
+
+        all_items = _module_items(target_module)
+        if not all_items:
             return f"Модуль {module_display} не содержит процедур и функций"
-        
-        # Собираем все процедуры и функции, сортируем по start_line
-        all_items = sorted(procedures + functions, key=lambda x: x.get('start_line', 0))
-        
-        # Получаем код каждой процедуры из COLLECTION_PROCEDURES
-        code_parts = []
-        missing_procedures = []
-        
-        for item in all_items:
-            proc_name = item['name']
-            proc_data = get_procedure_from_collection(object_type, object_name, proc_name)
-            
-            if proc_data and proc_data.get('full_code'):
-                code_parts.append(proc_data['full_code'])
+
+        # Выборка процедур
+        selection_desc = None
+        selected = all_items
+        not_found = []
+        if procedures:
+            if isinstance(procedures, str):
+                procedures = [p.strip() for p in re.split(r"[,;]", procedures) if p.strip()]
+            wanted = {p.strip().lower() for p in procedures}
+            selected = [it for it in all_items if (it.get('name') or '').lower() in wanted]
+            found_names = {(it.get('name') or '').lower() for it in selected}
+            not_found = [p for p in procedures if p.strip().lower() not in found_names]
+            selection_desc = f"процедуры: {', '.join(procedures)}"
+        if from_line is not None or to_line is not None:
+            lo = from_line if from_line is not None else 1
+            hi = to_line if to_line is not None else 10 ** 9
+            selected = [it for it in selected
+                        if (it.get('end_line') or 0) >= lo and (it.get('start_line') or 0) <= hi]
+            selection_desc = ((selection_desc + "; ") if selection_desc else "") + f"строки {lo}-{to_line or 'конец'}"
+
+        if not selected:
+            out = [f"По выборке ({selection_desc}) процедуры не найдены."]
+            if not_found:
+                out.append(f"Нет в модуле: {', '.join(not_found)}")
+            out.append("")
+            out += _format_outline(object_type, object_name, target_module)
+            return "\n".join(out)
+
+        # Код одной выборкой по модулю (а не отдельным запросом на каждую процедуру)
+        code_by_key = {}
+        for p in get_module_procedures(object_type, object_name, module_display):
+            name_l = (p.get('procedure_name') or '').lower()
+            code_by_key[(name_l, p.get('start_line'))] = p.get('full_code') or ''
+            code_by_key.setdefault((name_l, None), p.get('full_code') or '')
+
+        code_parts, missing_procedures = [], []
+        for item in selected:
+            name_l = (item.get('name') or '').lower()
+            code = code_by_key.get((name_l, item.get('start_line'))) or code_by_key.get((name_l, None))
+            if code:
+                code_parts.append(f"// [строки {item.get('start_line')}-{item.get('end_line')}]\n{code}")
             else:
-                missing_procedures.append(proc_name)
-                logger.warning(f"Процедура {proc_name} не найдена в COLLECTION_PROCEDURES")
-        
+                missing_procedures.append(item.get('name'))
+
         if not code_parts:
             return f"❌ Не удалось восстановить код модуля {module_display}. Процедуры не найдены в базе."
-        
-        # Объединяем код процедур
+
         full_code = '\n\n'.join(code_parts)
-        
-        # Проверка размера кода и обрезка при необходимости
-        code_truncated = False
+
+        # Слишком большой результат: вместо обрезки - оглавление и подсказка
         if len(full_code) > MAX_FULL_CODE_SIZE:
-            logger.warning(f"Код модуля {object_type}.{object_name}.{module_display} превышает лимит {MAX_FULL_CODE_SIZE} символов. Обрезаем.")
-            full_code = full_code[:MAX_FULL_CODE_SIZE]
-            code_truncated = True
-        
+            out = [f"⚠️ Код ({'выборка' if selection_desc else 'модуль целиком'}) занимает {len(full_code)} символов - "
+                   f"больше лимита ответа {MAX_FULL_CODE_SIZE}.",
+                   "Запросите часть: procedures=['Имя', ...] или from_line/to_line (см. строки в оглавлении).",
+                   ""]
+            out += _format_outline(object_type, object_name, target_module)
+            return "\n".join(out)
+
         output = []
-        output.append(f"Полный код модуля (восстановлен из {len(code_parts)} процедур/функций):")
+        if selection_desc:
+            output.append(f"Код модуля, выборка ({selection_desc}): {len(code_parts)} из {len(all_items)} процедур/функций")
+        else:
+            output.append(f"Полный код модуля (восстановлен из {len(code_parts)} процедур/функций):")
         output.append(f"Объект: {object_type}.{object_name}")
         output.append(f"Модуль: {module_display}")
         output.append(f"Строк кода: {target_module.get('lines_count', 0)}")
         output.append(f"Процедур: {target_module.get('procedures_count', 0)}")
         output.append(f"Функций: {target_module.get('functions_count', 0)}")
-        
+        output.append("ℹ️ Код вне процедур (Перем модуля, основная программа) в индексе не хранится.")
+
+        if not_found:
+            output.append(f"⚠️ Нет в модуле: {', '.join(not_found)}")
         if missing_procedures:
             output.append("")
             output.append(f"⚠️ **ВНИМАНИЕ:** Не найдены {len(missing_procedures)} процедур: {', '.join(missing_procedures[:5])}")
-        
-        if code_truncated:
-            output.append("")
-            output.append(f"⚠️ **ВНИМАНИЕ:** Код обрезан до {MAX_FULL_CODE_SIZE} символов из-за ограничений размера.")
-            output.append(f"   Используйте `find_procedure_code()` для получения конкретных процедур.")
-        
+
         output.append("")
         output.append("```bsl")
         output.append(full_code)
-        if code_truncated:
-            output.append("\n... [КОД ОБРЕЗАН]")
         output.append("```")
-        
+
         return "\n".join(output)
     except Exception as e:
         return f"Ошибка получения кода: {str(e)}"
 
 
-@mcp.tool
+@tool
 def list_metadata_objects(object_type: str | None = None, name_filter: str | None = None, limit: int = 200) -> str:
     """
     Список объектов конфигурации.
@@ -2002,13 +2417,15 @@ def list_metadata_objects(object_type: str | None = None, name_filter: str | Non
     return metadata_tools.list_metadata_objects(object_type, name_filter, limit)
 
 
-@mcp.tool
+@tool
 def find_object_references(object_type: str, object_name: str, include_code: bool = True) -> str:
     """
     Где используется объект конфигурации (для рефакторинга и анализа влияния изменений).
     
     Ищет:
-    - в метаданных: реквизиты/измерения/ресурсы с типом объекта, владельцы, ввод на основании, движения;
+    - в метаданных: реквизиты/измерения/ресурсы с типом объекта, владельцы, ввод на основании, движения,
+      реквизиты форм (управляемых и обычных), поля и параметры СКД, источники подписок на события,
+      обработчики регламентных заданий и подписок (для общего модуля);
     - в коде (include_code=True): процедуры, где есть обращения вида «Справочники.Имя» и «Справочник.Имя»
       (для общего модуля - «ИмяМодуля.»).
     
@@ -2025,7 +2442,7 @@ def find_object_references(object_type: str, object_name: str, include_code: boo
     return metadata_tools.find_object_references(object_type, object_name, include_code)
 
 
-@mcp.tool
+@tool
 def list_object_modules(object_type: str, object_name: str) -> str:
     """Получить список всех модулей объекта конфигурации.
 
@@ -2078,7 +2495,7 @@ def list_object_modules(object_type: str, object_name: str) -> str:
         return f"Ошибка: {str(e)}"
 
 
-@mcp.tool
+@tool
 def search_procedures_direct(
     query: str,
     object_type: str | None = None,
@@ -2116,20 +2533,42 @@ def search_procedures_direct(
         search_procedures_direct("обработка события", is_export_only=True)
     """
     try:
-        results = search_in_procedures(query, object_type, object_name, is_export_only, limit)
-        
-        if not results:
+        # 1. Точное / частичное совпадение имени (запрос похож на идентификатор)
+        name_hits = []
+        candidate = query.strip()
+        if candidate and re.fullmatch(r"[\w.]+", candidate):
+            ident = candidate.split('.')[-1]
+            hits = find_procedures_by_name(ident, object_type, object_name,
+                                           is_export_only=is_export_only, partial=len(ident) >= 4)
+            for hit in hits[:limit]:
+                proc_point = get_procedure_by_id(hit['_id'])
+                if proc_point:
+                    exact = (proc_point.get('procedure_name') or '').lower() == ident.lower()
+                    name_hits.append((proc_point, "точное совпадение имени" if exact else "имя содержит запрос"))
+
+        # 2. Семантический поиск - добираем до limit, без дублей
+        results = []
+        if len(name_hits) < limit:
+            seen = {(p.get('object_type'), p.get('object_name'), p.get('module_name'), p.get('procedure_name'))
+                    for p, _ in name_hits}
+            for r in search_in_procedures(query, object_type, object_name, is_export_only, limit):
+                key = (r.payload.get('object_type'), r.payload.get('object_name'),
+                       r.payload.get('module_name'), r.payload.get('procedure_name'))
+                if key not in seen:
+                    results.append((r.payload, f"релевантность: {getattr(r, 'score', 0):.3f}"))
+                    seen.add(key)
+        combined = (name_hits + results)[:limit]
+
+        if not combined:
             return f"Процедуры по запросу '{query}' не найдены"
-        
+
         output = []
-        output.append(f"🔍 Найдено процедур: {len(results)}\n")
-        
-        for i, result in enumerate(results, 1):
-            payload = result.payload
-            score = getattr(result, 'score', 0)
-            
+        output.append(f"🔍 Найдено процедур: {len(combined)}"
+                      + (f" (по имени: {len(name_hits)})" if name_hits else "") + "\n")
+
+        for i, (payload, match_info) in enumerate(combined, 1):
             output.append(f"{'=' * 70}")
-            output.append(f"Результат {i} (релевантность: {score:.3f})")
+            output.append(f"Результат {i} ({match_info})")
             output.append(f"{'=' * 70}")
             output.append(f"📦 Объект: {payload.get('object_type')}.{payload.get('object_name')}")
             output.append(f"📄 Модуль: {payload.get('module_name', 'Unknown')}")
@@ -2190,135 +2629,604 @@ def search_procedures_direct(
         return f"❌ Ошибка поиска процедур: {str(e)}"
 
 
-@mcp.tool
+# ========================================
+# Граф вызовов (этап B): обратный поиск по всей конфигурации
+# ========================================
+_CALL_FIELDS = ["object_type", "object_name", "module_name", "procedure_name", "procedure_type",
+                "signature", "is_export", "start_line", "end_line", "calls_to"]
+_call_graph_cache: Dict[str, Any] = {}
+
+
+def _proc_key(p: Dict[str, Any]) -> tuple:
+    return (p.get("object_type"), p.get("object_name"), p.get("module_name"), p.get("procedure_name"))
+
+
+def _call_graph() -> Dict[str, Any]:
+    """Индексы для обхода вызовов. calls_to парсера: "Модуль.Метод" (общий модуль, модуль менеджера
+    через Документы.X.Метод) или "Метод" (вызов без точки). Сравнение без учёта регистра."""
+    items = _name_index(COLLECTION_PROCEDURES, _CALL_FIELDS)
+    if _call_graph_cache.get("items") is items:
+        return _call_graph_cache
+    by_call: Dict[str, List[Dict[str, Any]]] = {}      # строка вызова -> кто так вызывает
+    by_obj_proc: Dict[tuple, List[Dict[str, Any]]] = {}  # (объект, процедура) -> процедуры
+    by_module: Dict[tuple, set] = {}                    # (тип, объект, модуль) -> имена процедур
+    globals_: Dict[str, List[Dict[str, Any]]] = {}       # экспортные процедуры модулей приложения (D5)
+    for p in items:
+        if (p.get("object_type") == "Конфигурация" and p.get("is_export")
+                and p.get("module_name") in _GLOBAL_MODULES):
+            globals_.setdefault((p.get("procedure_name") or "").lower(), []).append(p)
+        for call in p.get("calls_to") or []:
+            by_call.setdefault(call.lower(), []).append(p)
+        obj, name = (p.get("object_name") or "").lower(), (p.get("procedure_name") or "").lower()
+        by_obj_proc.setdefault((obj, name), []).append(p)
+        by_module.setdefault((p.get("object_type"), p.get("object_name"), p.get("module_name")), set()).add(name)
+    _call_graph_cache.clear()
+    _call_graph_cache.update({"items": items, "by_call": by_call, "by_obj_proc": by_obj_proc,
+                              "by_module": by_module, "globals": globals_})
+    return _call_graph_cache
+
+
+_MODULE_PRIORITY = {"Модуль": 0, "МодульМенеджера": 1, "МодульОбъекта": 2}
+# Экспортные процедуры этих модулей конфигурации доступны без имени модуля из любого места
+_GLOBAL_MODULES = ("МодульОбычногоПриложения", "МодульУправляемогоПриложения", "МодульВнешнегоСоединения")
+
+
+def _resolve_callees(proc: Dict[str, Any]) -> List[tuple]:
+    """[(строка вызова, [процедуры-цели])] для calls_to процедуры; пустой список целей - не разрешено."""
+    g = _call_graph()
+    own = g["by_module"].get((proc.get("object_type"), proc.get("object_name"), proc.get("module_name")), set())
+    result = []
+    for call in proc.get("calls_to") or []:
+        if "." in call:
+            obj, name = call.split(".", 1)
+            targets = sorted(g["by_obj_proc"].get((obj.lower(), name.lower()), []),
+                             key=lambda t: _MODULE_PRIORITY.get(t.get("module_name"), 3))
+            if targets:  # вызов модуля: сначала общий модуль, затем менеджер
+                best = _MODULE_PRIORITY.get(targets[0].get("module_name"), 3)
+                targets = [t for t in targets if _MODULE_PRIORITY.get(t.get("module_name"), 3) == best]
+        else:
+            same_obj = [t for t in g["by_obj_proc"].get(((proc.get("object_name") or "").lower(), call.lower()), [])
+                        if t.get("object_type") == proc.get("object_type")]
+            if call.lower() in own:
+                targets = [t for t in same_obj if t.get("module_name") == proc.get("module_name")]
+            elif (proc.get("module_name") or "").startswith("МодульФормы"):
+                # модуль обычной формы видит процедуры модуля объекта
+                targets = [t for t in same_obj if t.get("module_name") == "МодульОбъекта"]
+            else:
+                targets = []
+            if not targets:
+                targets = list(g["globals"].get(call.lower(), []))  # глобальный метод модуля приложения
+        result.append((call, targets))
+    return result
+
+
+def _find_callers(target: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Процедуры всей конфигурации, которые вызывают target."""
+    g = _call_graph()
+    obj, name = target.get("object_name") or "", target.get("procedure_name") or ""
+    t_type, t_module = target.get("object_type"), target.get("module_name") or ""
+    callers = {}
+    # 1. Вызов через имя модуля/объекта: ОбщийМодуль.Метод, Документы.X.Метод
+    #    (если метод с таким именем есть в нескольких модулях объекта - адресат общий модуль/менеджер)
+    same_name = g["by_obj_proc"].get((obj.lower(), name.lower()), [])
+    best = min((_MODULE_PRIORITY.get(t.get("module_name"), 3) for t in same_name), default=3)
+    if _MODULE_PRIORITY.get(t_module, 3) == best:
+        for p in g["by_call"].get(f"{obj}.{name}".lower(), []):
+            callers[_proc_key(p)] = p
+    # 2. Вызов без точки внутри того же объекта
+    for p in g["by_call"].get(name.lower(), []):
+        if p.get("object_type") != t_type or p.get("object_name") != obj:
+            continue
+        p_module = p.get("module_name") or ""
+        if p_module == t_module:
+            callers[_proc_key(p)] = p
+        elif (t_module == "МодульОбъекта" and p_module.startswith("МодульФормы")
+              and name.lower() not in g["by_module"].get((t_type, obj, p_module), set())):
+            callers[_proc_key(p)] = p
+    # 3. Экспортная процедура модуля приложения - глобальный метод: вызов без точки из любого модуля,
+    #    в котором нет своей процедуры с таким именем
+    if t_type == "Конфигурация" and target.get("is_export") and t_module in _GLOBAL_MODULES:
+        for p in g["by_call"].get(name.lower(), []):
+            own = g["by_module"].get((p.get("object_type"), p.get("object_name"), p.get("module_name")), set())
+            if name.lower() not in own:
+                callers[_proc_key(p)] = p
+    return sorted(callers.values(), key=lambda p: (p.get("object_type") or "", p.get("object_name") or "",
+                                                   p.get("module_name") or "", p.get("start_line") or 0))
+
+
+def _platform_callers(target: Dict[str, Any]) -> List[str]:
+    """Регламентные задания и подписки на события, у которых обработчик - эта процедура общего модуля."""
+    if target.get("object_type") != "ОбщийМодуль":
+        return []
+    handler = f"ОбщийМодуль.{target.get('object_name')}.{target.get('procedure_name')}".lower()
+    result = []
+    for o in _name_index(COLLECTION_OBJECTS, ["object_type", "object_name", "friendly_name", "handler",
+                                              "event", "sources", "properties"]):
+        if (o.get("handler") or "").lower() != handler:
+            continue
+        if o.get("object_type") == "РегламентноеЗадание":
+            use = (o.get("properties") or {}).get("Использование", "?")
+            result.append(f"⏰ Регламентное задание {o.get('object_name')} ({o.get('friendly_name', '')}), "
+                          f"Использование в метаданных: {use} (расписание хранится в базе)")
+        else:
+            result.append(f"📨 Подписка {o.get('object_name')}: событие {o.get('event', '')}, "
+                          f"источники: {', '.join(o.get('sources') or [])}")
+    return result
+
+
+def _proc_label(p: Dict[str, Any], with_lines: bool = True) -> str:
+    label = f"{p.get('object_type')}.{p.get('object_name')}.{p.get('module_name')}.{p.get('procedure_name')}"
+    if p.get("is_export"):
+        label += " Экспорт"
+    if with_lines:
+        label += f" (стр. {p.get('start_line')}-{p.get('end_line')})"
+    return label
+
+
+def _walk_calls(root: Dict[str, Any], direction: str, depth: int, limit: int,
+                caller_filter: str | None = None) -> List[str]:
+    """Дерево вызовов в глубину depth. Каждый узел раскрывается один раз (повтор помечается ↺)."""
+    lines: List[str] = []
+    seen = {_proc_key(root)}
+    shown = 0
+    arrow = "←" if direction == "callers" else "→"
+
+    def walk(node: Dict[str, Any], level: int):
+        nonlocal shown
+        indent = "   " * level
+        if direction == "callers":
+            children = [(None, c) for c in _find_callers(node)
+                        if level > 1 or not caller_filter
+                        or caller_filter.lower() in f"{c.get('object_type')}.{c.get('object_name')}".lower()]
+        else:
+            children = []
+            for call, targets in _resolve_callees(node):
+                if not targets:
+                    children.append((call, None))
+                for t in targets:
+                    children.append((call, t))
+        if level == 1 and not children:
+            lines.append(f"{indent}(нет)")
+        # при большом числе вызывающих на первом уровне - группировка по модулям
+        if direction == "callers" and level == 1 and len(children) > limit:
+            groups: Dict[str, List[Dict[str, Any]]] = {}
+            for _, c in children:
+                groups.setdefault(f"{c.get('object_type')}.{c.get('object_name')}.{c.get('module_name')}", []).append(c)
+            lines.append(f"{indent}Вызывающих {len(children)} в {len(groups)} модулях (сгруппировано, "
+                         f"глубина не раскрывается; сузьте limit/depth или смотрите модуль):")
+            for mod, procs in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+                names = ", ".join(f"{c.get('procedure_name')}:{c.get('start_line')}" for c in procs)
+                lines.append(f"{indent}{arrow} {mod} [{len(procs)}]: {names}")
+            return
+        for call, child in children:
+            if shown >= limit:
+                lines.append(f"{indent}… ещё есть, увеличьте limit")
+                return
+            shown += 1
+            if child is None:
+                lines.append(f"{indent}{arrow} {call}  (не разрешено: вызов через переменную/другой модуль)")
+                continue
+            key = _proc_key(child)
+            if key in seen:
+                lines.append(f"{indent}{arrow} {_proc_label(child)} ↺")
+                continue
+            seen.add(key)
+            lines.append(f"{indent}{arrow} {_proc_label(child)}")
+            if level < depth:
+                walk(child, level + 1)
+
+    walk(root, 1)
+    return lines
+
+
+# ========================================
+# Точный поиск по тексту кода (этап C3)
+# ========================================
+_code_corpus_cache: Dict[str, Any] = {}
+
+
+def _code_corpus() -> Dict[str, Any]:
+    """Тексты для поиска: полный текст модуля (payload code, этап C1), а для модулей без него -
+    код процедур (full_code совпадает со строками start_line..end_line файла).
+    Элемент: (object_type, object_name, module_name, первая строка, текст, [(start, end, имя)])."""
+    try:
+        counts = (qdrant_client.get_collection(COLLECTION_MODULES).points_count,
+                  qdrant_client.get_collection(COLLECTION_PROCEDURES).points_count)
+    except Exception:
+        counts = None
+    c = _code_corpus_cache
+    if c and c["counts"] == counts and time.time() - c["time"] < CODE_CACHE_TTL:
+        return c
+    entries, with_code = [], set()
+    for m in _scroll_all(COLLECTION_MODULES, ["object_type", "object_name", "module_name", "code",
+                                              "procedures", "functions"], page=100):
+        p = m.payload or {}
+        if not p.get("code"):
+            continue
+        key = (p.get("object_type"), p.get("object_name"), p.get("module_name"))
+        with_code.add(key)
+        items = [(it.get("start_line") or 0, it.get("end_line") or 0, it.get("name"))
+                 for it in _module_items(p)]
+        entries.append(key + (1, p["code"], items))
+    procs_used = 0
+    for pt in _scroll_all(COLLECTION_PROCEDURES, ["object_type", "object_name", "module_name", "procedure_name",
+                                                  "start_line", "end_line", "full_code"], page=500):
+        p = pt.payload or {}
+        key = (p.get("object_type"), p.get("object_name"), p.get("module_name"))
+        if key in with_code or not p.get("full_code"):
+            continue
+        procs_used += 1
+        start = p.get("start_line") or 1
+        entries.append(key + (start, p["full_code"], [(start, p.get("end_line") or start, p.get("procedure_name"))]))
+    if not with_code:
+        source = "код процедур (полного текста модулей в индексе нет: Перем и код вне процедур не ищутся)"
+    elif procs_used:
+        source = f"полный текст {len(with_code)} модулей + код процедур остальных модулей"
+    else:
+        source = f"полный текст {len(with_code)} модулей"
+    c.clear()
+    c.update({"counts": counts, "time": time.time(), "entries": entries, "source": source})
+    return c
+
+
+def _code_search(pattern: "re.Pattern", object_type: str | None = None, object_name: str | None = None,
+                 module_name: str | None = None, extra_words: List[str] | None = None) -> List[Dict[str, Any]]:
+    """Совпадения шаблона по строкам: [{object_type, object_name, module_name, line, text, proc, lines, first}]."""
+    corpus = _code_corpus()
+    hits = []
+    for (otype, oname, mname, first, text, items) in corpus["entries"]:
+        if object_type and otype != object_type:
+            continue
+        if object_name and (oname or "").lower() != object_name.lower():
+            continue
+        if module_name and (mname or "").lower() != module_name.lower():
+            continue
+        matches = list(pattern.finditer(text))
+        if not matches:
+            continue
+        lines = text.split("\n")
+        seen_lines = set()
+        idx, last = 0, 0
+        for m in matches:
+            idx += text.count("\n", last, m.start())
+            last = m.start()
+            if idx in seen_lines:
+                continue
+            seen_lines.add(idx)
+            line_text = lines[idx]
+            if extra_words and not all(w in line_text.lower() for w in extra_words):
+                continue
+            line_no = first + idx
+            proc = next((name for s, e, name in items if s <= line_no <= e), None)
+            hits.append({"object_type": otype, "object_name": oname, "module_name": mname, "line": line_no,
+                         "text": line_text, "proc": proc, "lines": lines, "first": first})
+    hits.sort(key=lambda h: (h["object_type"] or "", h["object_name"] or "", h["module_name"] or "", h["line"]))
+    return hits
+
+
+@tool
+def search_code_text(text: str, object_type: str | None = None, object_name: str | None = None,
+                     module_name: str | None = None, mode: Literal["substring", "words", "regex"] = "substring",
+                     limit: int = 30, context: int = 1) -> str:
+    """Точный поиск по тексту кода всей конфигурации (не семантический) - замена Grep.
+    Без учёта регистра. Ответ: объект, модуль, процедура, номер строки (как в файле), строка ±context.
+
+    mode:
+      "substring" - точная подстрока: 'exec [dbo].[ДвижениеТовара', 'ОтгрузкаСчетовЯщиками';
+      "words"     - строка содержит все слова (в любом порядке): 'принятым товарам';
+      "regex"     - регулярное выражение Python: 'Перем\\s+ОбъектВК'.
+
+    Используйте вместо search_1c_code, когда известна точная строка: имя реквизита, текст сообщения,
+    имя хранимой процедуры SQL, вызов через переменную (.ИмяМетода().
+
+    Args:
+        text: что искать
+        object_type, object_name, module_name: сузить поиск
+        mode: substring | words | regex
+        limit: сколько строк показать (полный счёт и разбивка по модулям - всегда)
+        context: строк контекста до и после (0-3)
+
+    Examples:
+        search_code_text("exec [dbo].[ДвижениеТовара")
+        search_code_text("ОтгрузкаСчетовЯщиками", object_name="ВолныСборки")
+        search_code_text("по принятым товарам", mode="words")
+    """
+    try:
+        if not text or not text.strip():
+            return "❌ Пустой запрос"
+        limit = max(1, min(int(limit or 30), 300))
+        context = max(0, min(int(context or 0), 3))
+        extra = None
+        if mode == "regex":
+            try:
+                pattern = re.compile(text, re.IGNORECASE)
+            except re.error as e:
+                return f"❌ Ошибка в регулярном выражении: {e}"
+        elif mode == "words":
+            words = [w.lower() for w in text.split() if w]
+            pattern = re.compile(re.escape(words[0]), re.IGNORECASE)
+            extra = words[1:]
+        else:
+            pattern = re.compile(re.escape(text), re.IGNORECASE)
+
+        hits = _code_search(pattern, object_type, object_name, module_name, extra)
+        corpus = _code_corpus()
+        scope = ".".join(x for x in (object_type, object_name, module_name) if x) or "вся конфигурация"
+        modules: Dict[str, int] = {}
+        for h in hits:
+            key = f"{h['object_type']}.{h['object_name']}.{h['module_name']}"
+            modules[key] = modules.get(key, 0) + 1
+        out = [f"🔎 «{text}» ({mode}, {scope}): {len(hits)} строк в {len(modules)} модулях"
+               + (f", показано {min(limit, len(hits))}" if len(hits) > limit else ""),
+               f"Источник: {corpus['source']}", ""]
+        if not hits:
+            out.append("Совпадений нет.")
+            return "\n".join(out)
+        current = None
+        for h in hits[:limit]:
+            key = f"{h['object_type']}.{h['object_name']}.{h['module_name']}"
+            if key != current:
+                out.append(f"📄 {key}")
+                current = key
+            idx = h["line"] - h["first"]
+            lo, hi = max(0, idx - context), min(len(h["lines"]) - 1, idx + context)
+            proc = f" [{h['proc']}]" if h["proc"] else ""
+            for i in range(lo, hi + 1):
+                mark = ">" if i == idx else " "
+                label = proc if i == idx else ""
+                out.append(f"  {mark}{h['first'] + i}{label}: {h['lines'][i].rstrip()[:220]}")
+            if context:
+                out.append("")
+        if len(hits) > limit or len(modules) > 1:
+            out.append("")
+            out.append("Совпадений по модулям:")
+            for key, n in sorted(modules.items(), key=lambda kv: -kv[1])[:100]:
+                out.append(f"  {n:4d}  {key}")
+        return "\n".join(out)
+    except Exception as e:
+        logger.exception("search_code_text")
+        return f"❌ Ошибка поиска: {str(e)}"
+
+
+def _text_callers(target: Dict[str, Any], known: List[Dict[str, Any]], limit: int = 40) -> List[Dict[str, Any]]:
+    """Вызовы через переменную (Отчет.Метод(), ЭтотОбъект.Метод()), которых нет в calls_to:
+    поиск '.Имя(' по тексту кода, без строк-комментариев и уже найденных вызывающих."""
+    name = target.get("procedure_name") or ""
+    pattern = re.compile(r"\.\s*" + re.escape(name) + r"\s*\(", re.IGNORECASE)
+    known_ranges = {(p.get("object_type"), p.get("object_name"), p.get("module_name")): [] for p in known}
+    for p in known:
+        known_ranges[(p.get("object_type"), p.get("object_name"), p.get("module_name"))].append(
+            (p.get("start_line") or 0, p.get("end_line") or 0))
+    result = []
+    for h in _code_search(pattern):
+        if h["text"].strip().startswith("//"):
+            continue
+        ranges = known_ranges.get((h["object_type"], h["object_name"], h["module_name"]), [])
+        if any(s <= h["line"] <= e for s, e in ranges):
+            continue
+        result.append(h)
+    return result
+
+
+# ========================================
+# Вызовы SQL из 1С (этап E2)
+# ========================================
+def _sql_call_pattern(name: str) -> "re.Pattern":
+    n = re.escape(name.strip().strip("[]"))
+    return re.compile(rf"\b(?:exec|execute)\s+(?:\[?dbo\]?\s*\.\s*)?\[?{n}\]?(?![\wА-Яа-яЁё])"
+                      rf"|\[?dbo\]?\s*\.\s*\[?{n}\]?\s*\(", re.IGNORECASE)
+
+
+@tool
+def find_sql_usage(name: str | None = None, object_name: str | None = None, limit: int = 60) -> str:
+    """Где в 1С вызываются хранимые процедуры и функции SQL (exec [dbo].[X], EXEC X, dbo.udf_X(...)).
+
+    С name - все места вызова этой процедуры/функции: объект, модуль, процедура 1С, номер строки, строка.
+    Экспортные процедуры общих модулей и менеджеров среди них помечаются как обёртки - для них
+    показывается, сколько у обёртки вызывающих (их список - analyze_procedure_calls(direction="callers")).
+    Без name - сводка: какие объекты SQL вызываются из 1С и из скольких процедур.
+    Текст самой процедуры SQL - в mssql-mcp (OBJECT_DEFINITION), не здесь.
+
+    Args:
+        name: имя хранимой процедуры/функции SQL без схемы (ДвижениеТовара, udf_GetTypeObjects)
+        object_name: только в этом объекте 1С
+        limit: сколько строк (или объектов SQL в сводке) показать
+
+    Examples:
+        find_sql_usage("ДвижениеТовара")
+        find_sql_usage()
+    """
+    try:
+        limit = max(1, min(int(limit or 60), 500))
+        if not name:
+            counts: Dict[str, Dict[str, Any]] = {}
+            for p in _name_index(COLLECTION_PROCEDURES, ["object_type", "object_name", "module_name",
+                                                         "procedure_name", "sql_calls"]):
+                if object_name and (p.get("object_name") or "").lower() != object_name.lower():
+                    continue
+                for call in p.get("sql_calls") or []:
+                    c = counts.setdefault(call.lower(), {"name": call, "procs": 0, "objects": set()})
+                    c["procs"] += 1
+                    c["objects"].add(f"{p.get('object_type')}.{p.get('object_name')}")
+            if not counts:
+                return ("Сводка недоступна: в индексе нет поля sql_calls (нужна переиндексация новым парсером). "
+                        "Места вызова конкретной процедуры: find_sql_usage(\"Имя\").")
+            rows = sorted(counts.values(), key=lambda c: -c["procs"])
+            out = [f"Объекты SQL, вызываемые из 1С: {len(rows)}" + (f" (в {object_name})" if object_name else ""),
+                   "", "Процедур 1С | Объектов 1С | Объект SQL"]
+            out += [f"{c['procs']:11d} | {len(c['objects']):11d} | {c['name']}" for c in rows[:limit]]
+            if len(rows) > limit:
+                out.append(f"… ещё {len(rows) - limit}, увеличьте limit")
+            out.append("")
+            out.append("💡 Места вызова: find_sql_usage(\"Имя\"); текст процедуры SQL - mssql-mcp.")
+            return "\n".join(out)
+
+        pattern = _sql_call_pattern(name)
+        hits = [h for h in _code_search(pattern, object_name=object_name)
+                if not h["text"].strip().startswith("//")]
+        corpus = _code_corpus()
+        if not hits:
+            return (f"Вызовов SQL «{name}» в коде 1С не найдено (источник: {corpus['source']}).\n"
+                    "Проверьте имя; динамический SQL (exec(@sql), имя в переменной) так не находится.")
+        g = _call_graph()
+        by_key = {_proc_key(p): p for p in g["items"]}
+        groups: Dict[tuple, List[Dict[str, Any]]] = {}
+        for h in hits:
+            groups.setdefault((h["object_type"], h["object_name"], h["module_name"], h["proc"]), []).append(h)
+        out = [f"🗄️ Вызовы SQL «{name}»: {len(hits)} строк в {len(groups)} процедурах 1С",
+               f"Источник: {corpus['source']}", ""]
+        wrappers = []
+        shown = 0
+        for key, lines in sorted(groups.items(), key=lambda kv: tuple(x or "" for x in kv[0])):
+            proc = by_key.get(key)
+            label = f"{key[0]}.{key[1]}.{key[2]}" + (f".{key[3]}" if key[3] else " (вне процедур)")
+            mark = ""
+            if proc and proc.get("is_export") and key[0] == "ОбщийМодуль" or (
+                    proc and proc.get("is_export") and key[2] == "МодульМенеджера"):
+                callers = _find_callers(proc)
+                mark = f"  ← обёртка, вызывающих: {len(callers)}"
+                wrappers.append((label, len(callers)))
+            out.append(f"📄 {label}{mark}")
+            for h in lines:
+                if shown >= limit:
+                    break
+                out.append(f"   {h['line']}: {h['text'].strip()[:200]}")
+                shown += 1
+            if shown >= limit:
+                out.append(f"… показано {limit} строк, увеличьте limit")
+                break
+        if wrappers:
+            out.append("")
+            out.append("Обёртки (экспортные процедуры, через которые SQL вызывается косвенно):")
+            out += [f"   {w} - вызывающих {n}: analyze_procedure_calls(..., direction=\"callers\")" for w, n in wrappers]
+        out.append("")
+        out.append("💡 Текст процедуры SQL: mssql-mcp, OBJECT_DEFINITION(OBJECT_ID('dbo." + name + "')).")
+        return "\n".join(out)
+    except Exception as e:
+        logger.exception("find_sql_usage")
+        return f"❌ Ошибка поиска вызовов SQL: {str(e)}"
+
+
+@tool
 def analyze_procedure_calls(
     object_type: str,
     object_name: str,
-    procedure_name: str
+    procedure_name: str,
+    module_name: str | None = None,
+    direction: Literal["callers", "callees", "both"] = "both",
+    depth: int = 1,
+    limit: int = 100,
+    caller_filter: str | None = None
 ) -> str:
     """
-    Анализ зависимостей процедуры - что вызывает и кто вызывает.
-    
-    **ВОЗМОЖНОСТИ:**
-    - 🔗 Какие процедуры/функции вызывает эта процедура
-    - 🔙 Какие процедуры вызывают эту (reverse lookup)
-    - 📊 Граф зависимостей внутри объекта
-    
-    **Полезно для:**
-    - Рефакторинга (понять влияние изменений)
-    - Документирования кода
-    - Понимания логики работы
-    - Поиска циклических зависимостей
-    
+    Граф вызовов процедуры по ВСЕЙ конфигурации: кто её вызывает и что вызывает она.
+
+    Вызывающие ищутся во всех объектах: ОбщийМодуль.Метод(), Документы.X.Метод() (модуль менеджера),
+    вызов без точки внутри объекта (модуль обычной формы -> модуль объекта).
+    Не видны вызовы через переменные (ДокОбъект.Метод()), Выполнить(), ОписаниеОповещения,
+    подписки и регламентные задания - их проверяйте поиском по тексту.
+
     Args:
-        object_type: Тип объекта (Справочник, Документ и т.д.)
+        object_type: Тип объекта (ОбщийМодуль, Обработка, Документ...)
         object_name: Имя объекта
-        procedure_name: Имя процедуры для анализа
-    
-    Returns:
-        Детальный анализ зависимостей процедуры
-    
+        procedure_name: Имя процедуры (без учёта регистра)
+        module_name: Модуль, если процедура с таким именем есть в нескольких модулях объекта
+        direction: "callers" - кто вызывает, "callees" - что вызывает, "both" - оба списка
+        depth: глубина цепочки 1-3 (callers на глубину 2 - вызывающие вызывающих)
+        limit: максимум узлов в каждом дереве; при большем числе вызывающих - группировка по модулям
+        caller_filter: только вызывающие, у которых "Тип.Объект" содержит подстроку (напр. "РазмещениеПеремещения")
+
     Examples:
-        analyze_procedure_calls("Справочник", "ЕУЗ", "ПриЗаписи")
-        analyze_procedure_calls("Документ", "ЗаказПокупателя", "ПроверитьРеквизиты")
+        analyze_procedure_calls("ОбщийМодуль", "МодульSQL", "ВыполнитьЗапрос", direction="callers")
+        analyze_procedure_calls("Отчет", "ОтчетПоПотребности", "СформироватьИсточникДанных_v2_Box",
+                                direction="callers", depth=3)
     """
     try:
-        # Найти саму процедуру
-        filter_conditions = [
-            FieldCondition(key="object_type", match=MatchValue(value=object_type)),
-            FieldCondition(key="object_name", match=MatchValue(value=object_name)),
-            FieldCondition(key="procedure_name", match=MatchValue(value=procedure_name))
-        ]
-        
-        results = qdrant_client.scroll(
-            collection_name=COLLECTION_PROCEDURES,
-            scroll_filter=Filter(must=filter_conditions),
-            limit=1,
-            with_payload=True
-        )
-        
-        if not results[0]:
-            return f"❌ Процедура '{procedure_name}' не найдена в {object_type}.{object_name}"
-        
-        target_proc = results[0][0].payload
-        
-        output = []
-        output.append(f"🔍 Анализ зависимостей процедуры")
-        output.append(f"{'=' * 70}")
-        output.append(f"📦 Объект: {object_type}.{object_name}")
-        output.append(f"🔧 Процедура: {procedure_name}")
-        output.append(f"📝 Сигнатура: {target_proc.get('signature', '')}")
-        output.append(f"📍 Строки: {target_proc.get('start_line')}-{target_proc.get('end_line')}")
-        output.append("")
-        
-        # ЧТО ВЫЗЫВАЕТ ЭТА ПРОЦЕДУРА
-        calls_to = target_proc.get('calls_to', [])
-        output.append(f"🔗 Эта процедура вызывает ({len(calls_to)}):")
-        if calls_to:
-            for call in calls_to:
-                output.append(f"   → {call}")
-        else:
-            output.append("   (нет вызовов других процедур)")
-        output.append("")
-        
-        # КТО ВЫЗЫВАЕТ ЭТУ ПРОЦЕДУРУ (reverse lookup)
-        # Ищем процедуры того же объекта, где в calls_to есть наша процедура
-        all_procedures = qdrant_client.scroll(
-            collection_name=COLLECTION_PROCEDURES,
-            scroll_filter=Filter(must=[
-                FieldCondition(key="object_type", match=MatchValue(value=object_type)),
-                FieldCondition(key="object_name", match=MatchValue(value=object_name))
-            ]),
-            limit=100,
-            with_payload=True
-        )
-        
-        callers = []
-        for proc_result in all_procedures[0]:
-            proc = proc_result.payload
-            if procedure_name in proc.get('calls_to', []):
-                callers.append({
-                    'name': proc.get('procedure_name'),
-                    'signature': proc.get('signature', ''),
-                    'is_export': proc.get('is_export', False)
-                })
-        
-        output.append(f"🔙 Эту процедуру вызывают ({len(callers)}):")
-        if callers:
-            for caller in callers:
-                export_mark = " 🌐" if caller['is_export'] else ""
-                output.append(f"   ← {caller['name']}{export_mark}")
-                output.append(f"      {caller['signature']}")
-        else:
-            output.append("   (нет обратных вызовов / процедура не используется)")
-        output.append("")
-        
-        # СТАТИСТИКА
-        output.append("📊 Статистика:")
-        output.append(f"   Прямых вызовов: {len(calls_to)}")
-        output.append(f"   Обратных вызовов: {len(callers)}")
-        output.append(f"   Экспортная: {'Да' if target_proc.get('is_export') else 'Нет'}")
-        
-        if len(callers) == 0 and not target_proc.get('is_export'):
+        depth = max(1, min(int(depth or 1), 3))
+        limit = max(1, min(int(limit or 100), 500))
+        found = find_procedures_by_name(procedure_name, object_type=object_type, object_name=object_name,
+                                        module_name=module_name)
+        if not found:
+            return f"❌ Процедура '{procedure_name}' не найдена в {object_type}.{object_name}" + \
+                   (f".{module_name}" if module_name else "")
+        if len({f.get("module_name") for f in found}) > 1 and not module_name:
+            modules_list = ", ".join(sorted({f.get("module_name", "?") for f in found}))
+            return (f"Процедура '{procedure_name}' есть в нескольких модулях {object_type}.{object_name}: "
+                    f"{modules_list}.\n💡 Повторите с module_name.")
+        g = _call_graph()
+        key = _proc_key(found[0])
+        target = next((p for p in g["items"] if _proc_key(p) == key), None)
+        if target is None:
+            return f"❌ Процедура '{procedure_name}' не найдена в индексе вызовов"
+
+        output = [f"🔍 Граф вызовов: {_proc_label(target)}",
+                  f"📝 {target.get('signature', '')}", ""]
+        callers_count = None
+        if direction in ("callees", "both"):
+            output.append(f"🔗 Вызывает ({len(target.get('calls_to') or [])} вызовов, глубина {depth}):")
+            output += _walk_calls(target, "callees", depth, limit)
             output.append("")
-            module_name = target_proc.get('module_name', '') or ''
-            if procedure_name in PLATFORM_EVENT_HANDLERS:
-                output.append("ℹ️ Обработчик события объекта - вызывается платформой, прямых вызовов в коде нет.")
-            elif module_name.startswith(("МодульФормы", "МодульКоманды")):
-                output.append("ℹ️ Процедура модуля формы/команды: обработчики событий формы, элементов и команд")
-                output.append("   привязываются в описании формы (Form.xml) и вызываются платформой.")
+        if direction in ("callers", "both"):
+            direct = _find_callers(target)
+            callers_count = len(direct)
+            filt = ""
+            if caller_filter:
+                callers_count = sum(caller_filter.lower() in f"{c.get('object_type')}.{c.get('object_name')}".lower()
+                                    for c in direct)
+                filt = f", фильтр «{caller_filter}»; всего по конфигурации {len(direct)}"
+            shown_direct = callers_count
+            platform = _platform_callers(target)
+            if platform:
+                output.append(f"⚙️ Вызывает платформа ({len(platform)}):")
+                output += [f"   ← {line}" for line in platform]
+                output.append("")
+                callers_count += len(platform)
+            output.append(f"🔙 Вызывают ({shown_direct} напрямую, глубина {depth}{filt}):")
+            output += _walk_calls(target, "callers", depth, limit, caller_filter)
+            output.append("")
+            if target.get("object_type") != "ОбщийМодуль":
+                text_hits = _text_callers(target, direct)
+                if caller_filter:
+                    text_hits = [h for h in text_hits
+                                 if caller_filter.lower() in f"{h['object_type']}.{h['object_name']}".lower()]
+                if text_hits:
+                    callers_count += len(text_hits)
+                    output.append(f"🔎 Возможные вызовы через переменную (по тексту '.{target.get('procedure_name')}(', "
+                                  f"{len(text_hits)}; проверьте тип переменной - метод с таким именем может быть у другого объекта):")
+                    for h in text_hits[:limit]:
+                        proc = f".{h['proc']}" if h["proc"] else ""
+                        output.append(f"   ← {h['object_type']}.{h['object_name']}.{h['module_name']}{proc} "
+                                      f"стр. {h['line']}: {h['text'].strip()[:160]}")
+                    if len(text_hits) > limit:
+                        output.append(f"   … ещё {len(text_hits) - limit}, увеличьте limit или задайте caller_filter")
+                    output.append("")
+
+        if callers_count == 0:
+            module = target.get("module_name") or ""
+            name = target.get("procedure_name")
+            if name in PLATFORM_EVENT_HANDLERS:
+                output.append("ℹ️ Обработчик события объекта - вызывается платформой.")
+            elif target.get("object_type") == "WebСервис":
+                output.append("ℹ️ Модуль web-сервиса: операции вызываются платформой по запросу к сервису.")
+            elif module.startswith(("МодульСеанса", "МодульОбычногоПриложения", "МодульУправляемогоПриложения")):
+                output.append("ℹ️ Модуль конфигурации: обработчики событий (УстановкаПараметровСеанса, "
+                              "ПриНачалеРаботыСистемы...) вызываются платформой.")
+            elif module.startswith(("МодульФормы", "МодульКоманды")):
+                output.append("ℹ️ Процедура модуля формы: обработчики событий формы и элементов вызываются платформой "
+                              "(для обычной формы - /form-bin, для управляемой - Form.xml).")
             else:
-                output.append("⚠️ Прямых вызовов не найдено. Перед удалением проверьте вызовы, которые не видны")
-                output.append("   по коду: ОписаниеОповещения(\"Имя\", ...), подписки на события,")
-                output.append("   регламентные задания, Выполнить()/ВычислитьВБезопасномРежиме().")
-        
+                output.append("⚠️ Вызовов по коду не найдено. Проверьте то, что граф не видит: вызов через переменную "
+                              "(Объект.Метод()), ОписаниеОповещения(\"Имя\"), подписки, регламентные задания, "
+                              "Выполнить() - search_code_text.")
+        output.append("ℹ️ Граф строится по calls_to парсера; вызовы через переменную ищутся по тексту только на первом уровне.")
         return "\n".join(output)
-        
+
     except Exception as e:
+        logger.exception("analyze_procedure_calls")
         return f"❌ Ошибка анализа: {str(e)}"
 
 
-@mcp.tool
+@tool
 def find_similar_procedures(
     object_type: str,
     object_name: str,

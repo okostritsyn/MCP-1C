@@ -1,0 +1,340 @@
+# -*- coding: utf-8 -*-
+"""Дополнительный разбор выгрузки для индекса 1c-rag (этапы D и E плана доработки):
+
+  * D2 - реквизиты форм: управляемые (Form.xml) и обычные (поток "form" в Form.bin, типы - по TypeId);
+  * D3 - схемы компоновки данных: поля, параметры, тексты запросов;
+  * D4 - регламентные задания и подписки на события;
+  * D7 - объявление процедуры/функции на нескольких строках;
+  * E1 - вызовы хранимых процедур и функций SQL из кода (exec [dbo].[X], dbo.udf_X(...)).
+"""
+import re
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
+
+NS_V8 = "http://v8.1c.ru/8.1/data/core"
+NS_MD = "http://v8.1c.ru/8.3/MDClasses"
+NS_XR = "http://v8.1c.ru/8.3/xcf/readable"
+NS_LF = "http://v8.1c.ru/8.3/xcf/logform"
+NS_DCS = "http://v8.1c.ru/8.1/data-composition-system/schema"
+
+# ---------------------------------------------------------------- типы
+# Виды типов, которые встречаются в источниках подписок и типах полей (кроме *Ref - они в REF_KIND_MAP парсера)
+OBJECT_KIND_MAP = {
+    "CatalogObject": "Справочник", "DocumentObject": "Документ",
+    "ChartOfCharacteristicTypesObject": "ПланВидовХарактеристик", "DataProcessorObject": "Обработка",
+    "ReportObject": "Отчет", "InformationRegisterRecordSet": "РегистрСведений",
+    "AccumulationRegisterRecordSet": "РегистрНакопления", "InformationRegisterRecordManager": "РегистрСведений",
+    "ConstantValueManager": "Константа", "CatalogManager": "Справочник", "DocumentManager": "Документ",
+}
+
+_PREFIX_RE = re.compile(r"^[A-Za-z][\w]*:(?=[A-Za-z]+\.)")
+
+
+def strip_type_prefix(raw: str) -> str:
+    """d5p1:CatalogRef.X / cfg:CatalogRef.X -> CatalogRef.X (xs:/v8: не трогаем)."""
+    raw = (raw or "").strip()
+    if raw.startswith(("xs:", "v8:", "v8ui:")):
+        return raw
+    return _PREFIX_RE.sub("", raw)
+
+
+def normalize_any_type(raw: str, normalize: Callable[[str], str]) -> str:
+    t = strip_type_prefix(raw)
+    m = re.match(r"^([A-Za-z]+)\.(.+)$", t)
+    if m and m.group(1) in OBJECT_KIND_MAP:
+        return f"{OBJECT_KIND_MAP[m.group(1)]}.{m.group(2)}"
+    return normalize(t)
+
+
+def build_type_id_map(config_dir: Path, normalize: Callable[[str], str]) -> Dict[str, str]:
+    """TypeId ссылочных типов (GeneratedType category="Ref") -> "Справочник.X".
+    По этим GUID обычная форма хранит типы своих реквизитов."""
+    result = {}
+    pattern = re.compile(r'<xr:GeneratedType name="([^"]+)" category="Ref">\s*<xr:TypeId>([0-9a-f-]{36})</xr:TypeId>')
+    for xml_file in Path(config_dir).glob("*/*.xml"):
+        try:
+            text = xml_file.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            continue
+        for name, guid in pattern.findall(text):
+            result[guid.lower()] = normalize(name)
+    return result
+
+
+# ---------------------------------------------------------------- D2: реквизиты форм
+_PATTERN_RE = re.compile(r'\{"Pattern",((?:\s*\{[^{}]*\}\s*,?)+)\}')
+_GUID_RE = re.compile(r'\{"#",\s*([0-9a-fA-F-]{36})\s*\}')
+_QUOTED_RE = re.compile(r'"([A-Za-zА-Яа-яЁё_][\wА-Яа-яЁё]*)"')
+
+
+def ordinary_form_references(form_text: str, type_map: Dict[str, str]) -> List[Dict[str, str]]:
+    """Реквизиты/поля обычной формы со ссылочными типами конфигурации: [{name, type}].
+    Имя - последняя непустая строка в кавычках перед описанием типа (имя реквизита или элемента)."""
+    result, seen = [], set()
+    for m in _PATTERN_RE.finditer(form_text or ""):
+        types = [type_map[g.lower()] for g in _GUID_RE.findall(m.group(1)) if g.lower() in type_map]
+        if not types:
+            continue
+        before = form_text[max(0, m.start() - 400):m.start()]
+        names = [q for q in _QUOTED_RE.findall(before) if q not in ("Pattern", "ru", "en", "uk")]
+        name = names[-1] if names else "?"
+        key = (name, ", ".join(types))
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append({"name": name, "type": ", ".join(types)})
+    return result
+
+
+def managed_form_attributes(form_xml: Path, normalize: Callable[[str], str]) -> List[Dict[str, str]]:
+    """Реквизиты управляемой формы и колонки реквизитов-таблиц со ссылочными типами: [{name, type}]."""
+    try:
+        root = ET.parse(form_xml).getroot()
+    except (ET.ParseError, OSError):
+        return []
+    result = []
+    attrs = root.find(f"{{{NS_LF}}}Attributes")
+    if attrs is None:
+        return result
+
+    def types_of(el) -> List[str]:
+        type_el = el.find(f"{{{NS_LF}}}Type")
+        if type_el is None:
+            return []
+        return [normalize_any_type(t.text, normalize) for t in type_el.iter(f"{{{NS_V8}}}Type") if t.text]
+
+    for attr in attrs.findall(f"{{{NS_LF}}}Attribute"):
+        name = attr.get("name", "")
+        refs = [t for t in types_of(attr) if "." in t]
+        if refs:
+            result.append({"name": name, "type": ", ".join(refs)})
+        for col in attr.iter(f"{{{NS_LF}}}Column"):
+            refs = [t for t in types_of(col) if "." in t]
+            if refs:
+                result.append({"name": f"{name}.{col.get('name', '')}", "type": ", ".join(refs)})
+    return result
+
+
+# ---------------------------------------------------------------- D3: СКД
+def template_type(template_xml: Path) -> str:
+    """TemplateType из <Макет>.xml (DataCompositionSchema, TextDocument, SpreadsheetDocument...)."""
+    try:
+        text = template_xml.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return ""
+    m = re.search(r"<TemplateType>([^<]+)</TemplateType>", text)
+    return m.group(1).strip() if m else ""
+
+
+def parse_dcs(template_xml: Path, normalize: Callable[[str], str]) -> Optional[Dict]:
+    """Поля (с типами), параметры и тексты запросов схемы компоновки данных."""
+    try:
+        root = ET.parse(template_xml).getroot()
+    except (ET.ParseError, OSError):
+        return None
+    q = lambda tag: f"{{{NS_DCS}}}{tag}"
+
+    def value_types(el) -> List[str]:
+        vt = el.find(q("valueType"))
+        if vt is None:
+            return []
+        return [normalize_any_type(t.text, normalize) for t in vt.iter(f"{{{NS_V8}}}Type") if t.text]
+
+    fields, queries, seen = [], [], set()
+    for ds in root.iter(q("dataSet")):
+        ds_name = (ds.findtext(q("name")) or "").strip()
+        query = ds.findtext(q("query"))
+        if query and query.strip():
+            queries.append((ds_name, query.replace("\r\n", "\n").replace("\r", "\n")))
+        for f in ds.findall(q("field")):
+            path = (f.findtext(q("dataPath")) or f.findtext(q("field")) or "").strip()
+            types = value_types(f)
+            if path and types and path not in seen:
+                seen.add(path)
+                fields.append({"name": path, "type": ", ".join(types)})
+    params = []
+    for p in root.findall(q("parameter")):
+        name = (p.findtext(q("name")) or "").strip()
+        types = value_types(p)
+        if name:
+            params.append({"name": name, "type": ", ".join(types) if types else ""})
+    return {"fields": fields, "parameters": params, "queries": queries}
+
+
+def dcs_queries_module(queries: List[Tuple[str, str]]) -> str:
+    """Тексты запросов наборов данных одним «модулем» (для точного поиска по тексту)."""
+    parts = []
+    for name, text in queries:
+        parts.append(f"// Набор данных: {name}\n{text}")
+    return "\n\n".join(parts)
+
+
+# ---------------------------------------------------------------- D4: регламентные задания и подписки
+EVENT_MAP = {
+    "BeforeWrite": "ПередЗаписью", "OnWrite": "ПриЗаписи", "BeforeDelete": "ПередУдалением",
+    "Posting": "ОбработкаПроведения", "UndoPosting": "ОбработкаУдаленияПроведения",
+    "Filling": "ОбработкаЗаполнения", "OnCopy": "ПриКопировании", "FillCheckProcessing": "ОбработкаПроверкиЗаполнения",
+    "OnReadAtServer": "ПриЧтенииНаСервере", "OnSetNewNumber": "ПриУстановкеНовогоНомера",
+    "OnSetNewCode": "ПриУстановкеНовогоКода", "ChoiceDataGetProcessing": "ОбработкаПолученияДанныхВыбора",
+    "FormGetProcessing": "ОбработкаПолученияФормы", "PresentationGetProcessing": "ОбработкаПолученияПредставления",
+}
+
+
+def method_to_ru(method: str) -> str:
+    """CommonModule.X.Proc -> ОбщийМодуль.X.Proc"""
+    method = (method or "").strip()
+    return re.sub(r"^CommonModule\.", "ОбщийМодуль.", method)
+
+
+def _props(xml_file: Path, tag: str):
+    root = ET.parse(xml_file).getroot()
+    el = root.find(f"{{{NS_MD}}}{tag}")
+    return None if el is None else el.find(f"{{{NS_MD}}}Properties")
+
+
+def _text(props, tag: str) -> str:
+    el = props.find(f"{{{NS_MD}}}{tag}")
+    return (el.text or "").strip() if el is not None and el.text else ""
+
+
+def _synonym(props) -> str:
+    syn = props.find(f"{{{NS_MD}}}Synonym")
+    if syn is None:
+        return ""
+    for item in syn.findall(f"{{{NS_V8}}}item"):
+        if item.findtext(f"{{{NS_V8}}}lang") == "ru":
+            return item.findtext(f"{{{NS_V8}}}content") or ""
+    return syn.findtext(f".//{{{NS_V8}}}content") or ""
+
+
+def parse_scheduled_job(xml_file: Path) -> Dict:
+    props = _props(xml_file, "ScheduledJob")
+    if props is None:
+        return {}
+    yes = lambda v: "Да" if v.lower() == "true" else "Нет"
+    handler = method_to_ru(_text(props, "MethodName"))
+    return {
+        "name": _text(props, "Name"), "synonym": _synonym(props), "comment": _text(props, "Comment"),
+        "handler": handler,
+        "properties": {"Метод": handler, "Использование": yes(_text(props, "Use")),
+                       "Предопределенное": yes(_text(props, "Predefined")), "Ключ": _text(props, "Key"),
+                       "Наименование": _text(props, "Description"),
+                       "КоличествоПовторовПриАварийномЗавершении": _text(props, "RestartCountOnFailure"),
+                       "ИнтервалПовтораПриАварийномЗавершении": _text(props, "RestartIntervalOnFailure")},
+    }
+
+
+def parse_event_subscription(xml_file: Path, normalize: Callable[[str], str]) -> Dict:
+    props = _props(xml_file, "EventSubscription")
+    if props is None:
+        return {}
+    src = props.find(f"{{{NS_MD}}}Source")
+    sources = [normalize_any_type(t.text, normalize) for t in (src.iter(f"{{{NS_V8}}}Type") if src is not None else [])
+               if t.text]
+    event = _text(props, "Event")
+    handler = method_to_ru(_text(props, "Handler"))
+    return {
+        "name": _text(props, "Name"), "synonym": _synonym(props), "comment": _text(props, "Comment"),
+        "handler": handler, "sources": sources, "event": EVENT_MAP.get(event, event),
+        "properties": {"Событие": EVENT_MAP.get(event, event), "Обработчик": handler,
+                       "Источники": ", ".join(sources)},
+    }
+
+
+# ---------------------------------------------------------------- D7: объявление процедуры
+DECL_START_RE = re.compile(
+    r"^\s*(?:(?:Асинх|Async)\s+)?(Процедура|Функция|Procedure|Function)\s+([\wА-Яа-яЁё]+)\s*\(", re.IGNORECASE)
+END_RE = re.compile(r"^\s*(КонецПроцедуры|КонецФункции|EndProcedure|EndFunction)(?![\wА-Яа-яЁё])", re.IGNORECASE)
+
+
+def parse_declaration(lines: List[str], i: int, max_lines: int = 30) -> Optional[Dict]:
+    """Объявление, начинающееся в строке i (0-based): сигнатура может занимать несколько строк.
+    Возвращает {name, is_function, params, is_export, last} (last - индекс строки с закрывающей скобкой)."""
+    m = DECL_START_RE.match(lines[i])
+    if not m:
+        return None
+    is_function = m.group(1).lower() in ("функция", "function")
+    text = lines[i][m.end():]
+    depth, j, buf, in_str = 1, i, [], False
+    pos = 0
+    while True:
+        while pos < len(text):
+            ch = text[pos]
+            if ch == '"':
+                in_str = not in_str
+            elif not in_str:
+                if ch == "/" and text[pos:pos + 2] == "//":
+                    break
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        params_str = "".join(buf)
+                        tail = text[pos + 1:].split("//", 1)[0]
+                        is_export = bool(re.match(r"\s*(Экспорт|Export)\b", tail, re.IGNORECASE))
+                        if not is_export and not tail.strip() and j + 1 < len(lines):
+                            # «Экспорт» на следующей строке
+                            is_export = bool(re.match(r"\s*(Экспорт|Export)\b", lines[j + 1], re.IGNORECASE))
+                        params = [p.strip().split("=")[0].strip() for p in _split_params(params_str)]
+                        return {"name": m.group(2), "is_function": is_function,
+                                "params": [p for p in params if p], "is_export": is_export, "last": j}
+            buf.append(ch)
+            pos += 1
+        j += 1
+        if j >= len(lines) or j - i > max_lines:
+            return None
+        buf.append(" ")
+        text, pos, in_str = lines[j], 0, False
+
+
+def _split_params(s: str) -> List[str]:
+    """Разделить параметры по запятым вне строк и скобок."""
+    parts, depth, cur, in_str = [], 0, [], False
+    for ch in s:
+        if ch == '"':
+            in_str = not in_str
+        elif not in_str:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            elif ch == "," and depth == 0:
+                parts.append("".join(cur))
+                cur = []
+                continue
+        cur.append(ch)
+    if "".join(cur).strip():
+        parts.append("".join(cur))
+    return parts
+
+
+# ---------------------------------------------------------------- E1: вызовы SQL
+_SQL_EXEC_RE = re.compile(r"\b(?:exec|execute)\s+(?:\[?dbo\]?\s*\.\s*)?\[?([A-Za-zА-Яа-яЁё_][\wА-Яа-яЁё]*)\]?",
+                          re.IGNORECASE)
+_SQL_FUNC_RE = re.compile(r"\[?dbo\]?\s*\.\s*\[?([A-Za-zА-Яа-яЁё_][\wА-Яа-яЁё]*)\]?\s*\(", re.IGNORECASE)
+_SQL_SKIP = {"sp_executesql", "dbo", "as", "sp_getapplock", "sp_releaseapplock"}
+
+
+def extract_sql_calls(code: str) -> List[str]:
+    """Хранимые процедуры (exec [dbo].[X]) и функции (dbo.X(...)) SQL, вызываемые из кода процедуры.
+    Ищется и в строковых литералах (тексты запросов), строки-комментарии 1С пропускаются."""
+    found = set()
+    for line in (code or "").split("\n"):
+        s = line.strip()
+        if s.startswith("//"):
+            continue
+        for m in _SQL_EXEC_RE.finditer(line):
+            name = m.group(1)
+            if name.lower() not in _SQL_SKIP and not name.startswith("@"):
+                found.add(name)
+        for m in _SQL_FUNC_RE.finditer(line):
+            # INSERT INTO dbo.T (колонки) / UPDATE dbo.T - таблица, а не функция
+            before = line[max(0, m.start() - 12):m.start()].lower()
+            if re.search(r"\b(into|update)\s*$", before):
+                continue
+            name = m.group(1)
+            if name.lower() not in _SQL_SKIP:
+                found.add(name)
+    return sorted(found)

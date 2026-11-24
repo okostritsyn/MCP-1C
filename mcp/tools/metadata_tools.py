@@ -153,9 +153,32 @@ def _metadata_references(object_type: str, object_name: str) -> List[Dict[str, s
     full_name = f"{object_type}.{object_name}"
     refs = []
 
-    fields = ["object_type", "object_name", "attributes", "tabular_sections", "register_info", "relationships"]
+    fields = ["object_type", "object_name", "attributes", "tabular_sections", "register_info", "relationships",
+              "form_attributes", "dcs", "sources", "event", "handler"]
     for obj in _scroll(COLLECTION_OBJECTS, None, fields, page_size=200):
         source = f"{obj.get('object_type', '')}.{obj.get('object_name', '')}"
+
+        # Подписка на событие с источником - сам объект (D4); обработчик - процедура общего модуля
+        if full_name in (obj.get("sources") or []):
+            refs.append({"source": source, "where": f"Подписка на событие {obj.get('event', '')} "
+                                                    f"→ {obj.get('handler', '')}"})
+        if object_type == "ОбщийМодуль" and (obj.get("handler") or "").startswith(f"ОбщийМодуль.{object_name}."):
+            refs.append({"source": source, "where": f"Обработчик {obj.get('handler')}"})
+
+        # Формы и СКД объекта ссылаются на него самого постоянно - их тоже показываем (D2, D3)
+        for item in obj.get("form_attributes") or []:
+            if full_name in _split_types(_field(item, "Тип", "type")):
+                refs.append({"source": source, "where": f"Форма {_field(item, 'Форма', 'form')} → "
+                                                        f"реквизит/поле {_field(item, 'Имя', 'name')}"})
+        for dcs in obj.get("dcs") or []:
+            template = _field(dcs, "Макет", "template")
+            for item in _field(dcs, "Поля", "fields", []) or []:
+                if full_name in _split_types(_field(item, "Тип", "type")):
+                    refs.append({"source": source, "where": f"СКД {template} → поле {_field(item, 'Имя', 'name')}"})
+            for item in _field(dcs, "Параметры", "parameters", []) or []:
+                if full_name in _split_types(_field(item, "Тип", "type")):
+                    refs.append({"source": source, "where": f"СКД {template} → параметр {_field(item, 'Имя', 'name')}"})
+
         if source == full_name:
             continue
 

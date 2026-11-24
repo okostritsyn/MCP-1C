@@ -10,8 +10,8 @@ if errorlevel 1 (
     exit /b 1
 )
 
-rem Папки парсера монтируются в контейнер parser-1c
-if not exist "parser\in_conf" mkdir "parser\in_conf"
+rem Вход парсера - projects\1c (общая с MCP-сервером), результат - parser\out_conf
+if not exist "..\projects\1c" mkdir "..\projects\1c"
 if not exist "parser\out_conf" mkdir "parser\out_conf"
 
 set QDRANT_RUNNING=
@@ -30,7 +30,7 @@ if "%BASE_OK%"=="0" (
     docker compose up --build -d --remove-orphans parser
     if errorlevel 1 exit /b 1
     echo.
-    echo - Parser: http://localhost:8504   ^(in_conf: parser\in_conf, результат: parser\out_conf^)
+    echo - Parser: http://localhost:8504   ^(вход: projects\1c, результат: parser\out_conf^)
     exit /b 0
 )
 
@@ -51,7 +51,7 @@ echo - Embedding Service ^(базовый^):   http://localhost:5000  ^(обра
 echo - Qdrant ^(базовый^):              http://localhost:6333/dashboard
 echo.
 echo Порядок работы:
-echo 1. Положите выгрузку конфигурации ^(ZIP или папку^) в parser\in_conf
+echo 1. Распакуйте выгрузку конфигурации в ..\projects\1c\^<Имя^> ^(папка с Configuration.xml^)
 echo 2. Parser ^(8504^) - разбор и объединение с расширениями, результат в parser\out_conf
 echo 3. Loader ^(8501^) - загрузка parser\out_conf\parsed_^<имя^>\merged.zip в Qdrant
 echo 4. Syntax Loader ^(8502^) - загрузка синтакс-помощника ^(syntax_loader\structure.json^)

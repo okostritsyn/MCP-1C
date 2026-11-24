@@ -197,6 +197,20 @@ BSL_COMMAND_TIMEOUT = int(os.getenv("BSL_COMMAND_TIMEOUT", "120"))  # 2 мину
 WORKSPACES_MOUNT_PATHS = os.getenv("WORKSPACES_MOUNT_PATHS", "")
 
 # ========================================
+# Віддача файлів вивантаження (/config/...)
+# ========================================
+# Папка, змонтована з CONFIG_ROOT (docker-compose.yml): у ній папка(и) вивантаження з Configuration.xml
+CONFIG_FILES_ROOT = os.getenv("CONFIG_FILES_ROOT", "/workspaces")
+# Ім'я папки конфігурації всередині CONFIG_FILES_ROOT; порожньо - перша папка з Configuration.xml
+CONFIG_NAME = os.getenv("CONFIG_NAME", "")
+# Токен для /config/... (заголовок X-Files-Token або Authorization: Bearer). Порожньо - без перевірки
+FILES_TOKEN = os.getenv("FILES_TOKEN", "")
+# Куди кешувати архів усієї конфігурації (перебудовується, коли змінюється відбиток файлів)
+CONFIG_ZIP_CACHE_DIR = os.getenv("CONFIG_ZIP_CACHE_DIR", "/tmp/config-zip")
+# Скільки секунд тримати список файлів, перш ніж знову обійти папку
+CONFIG_MANIFEST_TTL = int(os.getenv("CONFIG_MANIFEST_TTL", "30"))
+
+# ========================================
 # Стандарты разработки (инструмент get_dev_standards)
 # ========================================
 # Правила проекта (лежат в папке standards/, в выдаче идут первыми)

@@ -1,7 +1,9 @@
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_http_headers
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, FileResponse, Response
+from starlette.concurrency import run_in_threadpool
+import hmac
 import json
 import requests
 from qdrant_client import QdrantClient
@@ -20,7 +22,7 @@ from config import (
     MIN_SEARCH_LIMIT, SERVER_NAME,
     EMBEDDING_REQUEST_TIMEOUT, HEALTH_CHECK_TIMEOUT,
     COLLECTION_PROCEDURES, MAX_FULL_CODE_SIZE, MAX_RESPONSE_CHARS, NAME_INDEX_TTL, CODE_CACHE_TTL, COLLECTION_META,
-    COLLECTION_SYNTAX, COLLECTION_OBJECTS, COLLECTION_MODULES, COLLECTION_CHUNKS
+    COLLECTION_SYNTAX, COLLECTION_OBJECTS, COLLECTION_MODULES, COLLECTION_CHUNKS, FILES_TOKEN
 )
 
 # Настройка логирования
@@ -161,6 +163,7 @@ from tools import bsl_syntax_tools
 from tools import bsl_check_tools
 from tools import metadata_tools
 from tools import standards_tools
+from tools import config_files
 
 # Регистрация инструментов синтакс-помощника через декораторы
 @tool
@@ -3363,6 +3366,81 @@ def find_similar_procedures(
         
     except Exception as e:
         return f"❌ Ошибка поиска похожих процедур: {str(e)}"
+
+
+# ========================================
+# Файли вивантаження конфігурації (/config/...) - для скриптів скілів, повз контекст моделі
+# ========================================
+def _config_auth_error(request: Request) -> JSONResponse | None:
+    if not FILES_TOKEN:
+        return None
+    auth = request.headers.get("authorization", "")
+    token = request.headers.get("x-files-token") or (auth[7:] if auth.lower().startswith("bearer ") else "")
+    if hmac.compare_digest(token, FILES_TOKEN):
+        return None
+    return JSONResponse({"error": "Потрібен токен: заголовок X-Files-Token"}, status_code=401)
+
+
+def _config_error(e: Exception) -> JSONResponse:
+    if isinstance(e, config_files.ConfigFilesError):
+        return JSONResponse({"error": e.message}, status_code=e.status)
+    logger.exception("Помилка /config")
+    return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@mcp.custom_route("/config/manifest", methods=["GET"])
+async def config_manifest(request: Request) -> Response:
+    """Список файлів і відбиток вивантаження. ?summary=1 - лише відбиток; ?object=Тип.Ім'я або ?prefix=шлях."""
+    if (err := _config_auth_error(request)):
+        return err
+    q = request.query_params
+    try:
+        data = await run_in_threadpool(config_files.manifest_json, q.get("prefix"), q.get("object"),
+                                       q.get("summary") in ("1", "true"))
+        return JSONResponse(data)
+    except Exception as e:
+        return _config_error(e)
+
+
+@mcp.custom_route("/config/file/{path:path}", methods=["GET"])
+async def config_file(request: Request) -> Response:
+    """Один файл вивантаження як є (bsl, xml, bin, txt) - потоком з диска."""
+    if (err := _config_auth_error(request)):
+        return err
+    try:
+        p = config_files.safe_path(request.path_params["path"])
+        if not p.is_file():
+            return JSONResponse({"error": f"Файл не знайдено: {request.path_params['path']}"}, status_code=404)
+        fp = (await run_in_threadpool(config_files.fingerprint))[1]
+        return FileResponse(p, headers={"X-Config-Fingerprint": fp})
+    except Exception as e:
+        return _config_error(e)
+
+
+@mcp.custom_route("/config/zip", methods=["GET"])
+async def config_zip(request: Request) -> Response:
+    """ZIP частини вивантаження: ?object=Справочник.Номенклатура (папка + <Ім'я>.xml), ?path=Catalogs/Номенклатура
+    або без параметрів - уся конфігурація (кешований архів). Шляхи в архіві - від кореня вивантаження."""
+    if (err := _config_auth_error(request)):
+        return err
+    q = request.query_params
+    try:
+        fp = (await run_in_threadpool(config_files.fingerprint))[1]
+        headers = {"X-Config-Fingerprint": fp}
+        if q.get("object") or q.get("path"):
+            if q.get("object"):
+                label, paths = config_files.object_paths(q["object"])
+            else:
+                label, paths = q["path"], [q["path"]]
+                if not config_files.safe_path(q["path"]).exists():
+                    return JSONResponse({"error": f"Не знайдено: {q['path']}"}, status_code=404)
+            data = await run_in_threadpool(config_files.zip_bytes, paths)
+            headers["Content-Disposition"] = "attachment; filename=part.zip"
+            return Response(data, media_type="application/zip", headers=headers)
+        target = await run_in_threadpool(config_files.full_zip_path)
+        return FileResponse(target, media_type="application/zip", filename=target.name, headers=headers)
+    except Exception as e:
+        return _config_error(e)
 
 
 @mcp.custom_route("/", methods=["GET"])

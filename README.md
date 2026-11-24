@@ -77,7 +77,8 @@ qdrant-1c  (./qdrant_storage) ◄──────────── сеть m
 | [INIT/](INIT/README.md) | Контейнеры загрузки данных: parser, loader, syntax-loader |
 | `qdrant_storage/` | Данные Qdrant (переносимы между машинами) |
 | [standards/](standards/) | Стандарты команды для `get_dev_standards` |
-| [projects/1c/](projects/1c/) | Папка с `.bsl`-файлами для `bslcheck_analyze` / `bslcheck_format` (монтируется как `/workspaces`) |
+| [projects/1c/](projects/1c/) | **Единая папка выгрузок конфигурации**: `projects/1c/<Имя>/Configuration.xml`. Её разбирает парсер (INIT, как `in_conf`), из неё MCP-сервер отдаёт файлы (`/config/...`) и проверяет `.bsl` (`/workspaces`) |
+| [tools/config-fetch.ps1](tools/config-fetch.ps1) | Скрипт для скилов: забирает файлы выгрузки с MCP-сервера в локальный кеш и печатает путь |
 | [standards/1C_DEVELOPMENT_RULES.md](standards/1C_DEVELOPMENT_RULES.md) | Правила разработки (отдаются через `get_dev_standards`, идут первыми). Лежат в `standards/`, отдельно не монтируются |
 | `docker-compose.yml`, `docker-compose.gpu.yml` | Базовый набор и GPU-оверлей для embedding-service |
 | `start.bat`/`stop.bat` (`start.sh`/`stop.sh`) | Запуск базового набора / остановка всего, включая INIT |
@@ -97,8 +98,10 @@ qdrant-1c  (./qdrant_storage) ◄──────────── сеть m
 
 1. **MCP SQL** — заполните `mssql-mcp/.env` (хост, база, SQL-логин с правами `db_datareader`),
    см. [mssql-mcp/README.md](mssql-mcp/README.md).
-2. **Папка проектов для проверки BSL** (опционально) — в `docker-compose.yml`, сервис `mcp-server`,
-   замените `./projects/1c:/workspaces:ro` на свой путь, например `d:/Projects/1C:/workspaces:ro`.
+2. **Выгрузка конфигурации** — распакуйте «Выгрузить конфигурацию в файлы» в `projects/1c/<Имя>/`
+   (в корне папки — `Configuration.xml`). Другая папка — абсолютный путь в `CONFIG_ROOT`
+   (переменная окружения или одинаково в `.env` и `INIT/.env`), например `CONFIG_ROOT=D:/1C/Dumps`.
+   Несколько конфигураций в одной папке — `CONFIG_NAME=<Имя>` в `.env` (иначе берётся первая).
 
 ### Запуск
 
@@ -216,7 +219,7 @@ claude mcp add --transport http --scope user mssql http://localhost:9001/mcp
 ### MCP 1C — проверка кода и стандарты
 
 - **`bslcheck_code`** - Проверка кода (текстом): BSL Language Server + проверки по стандартам
-- **`bslcheck_analyze`** - То же для `.bsl` файла из `projects/1c` (`/workspaces`), файл не изменяется
+- **`bslcheck_analyze`** - То же для `.bsl` файла из `projects/1c` (`/workspaces`), например `./projects/1c/WMS/CommonModules/X/Ext/Module.bsl`; файл не изменяется
 - **`bslcheck_format`** - Форматирование кода, результат возвращается текстом
 - **`get_dev_standards`** - Стандарты разработки: [1C_DEVELOPMENT_RULES.md](standards/1C_DEVELOPMENT_RULES.md) + [standards/](standards/)
 - MCP-ресурс `standards://<файл>` и MCP-промпт `develop_1c`
@@ -224,6 +227,32 @@ claude mcp add --transport http --scope user mssql http://localhost:9001/mcp
 ### MCP 1C — синтакс-помощник
 
 - **`bslsyntax_search_global_function`**, **`bslsyntax_search_method`**, **`bslsyntax_search_property`**, **`bslsyntax_get_details`**
+
+### Файлы выгрузки для скилов (HTTP, мимо контекста модели)
+
+Если скилу нужен сам файл (XML формы, `Form.bin`, роль, макет MXL, вся конфигурация для `load-config`),
+он забирает его скриптом, а не через MCP-инструмент: содержимое не попадает в контекст модели.
+
+| Маршрут | Что отдаёт |
+|---|---|
+| `GET /config/manifest?summary=1` | имя конфигурации и отпечаток (sha1 `ConfigDumpInfo.xml`) |
+| `GET /config/manifest?object=Справочник.Номенклатура` | список файлов объекта (или `?prefix=Catalogs/Номенклатура`) |
+| `GET /config/file/<путь>` | один файл как есть, например `/config/file/Catalogs/Адреса/Ext/ObjectModule.bsl` |
+| `GET /config/zip?object=Справочник.Номенклатура` | ZIP объекта: папка + `<Имя>.xml` (`?path=...` — любая папка) |
+| `GET /config/zip` | ZIP всей конфигурации (строится один раз на отпечаток, ~20 с; дальше — готовый файл) |
+
+Пути в архивах — от корня выгрузки, поэтому распакованный кеш можно передавать скриптам как `-ConfigPath`:
+
+```powershell
+$cfg = powershell -NoProfile -File tools\config-fetch.ps1 -Object "Справочник.Номенклатура,Документ.Счет"
+powershell -NoProfile -File tools\config-fetch.ps1 -Path "Catalogs/Адреса/Forms/ФормаСписка/Ext/Form.bin"
+powershell -NoProfile -File tools\config-fetch.ps1 -All
+```
+
+Кеш — `%LOCALAPPDATA%\1c-config-cache\<Имя>`, очищается при смене отпечатка на сервере.
+Адрес сервера — `RAG_FILES_URL` (по умолчанию `http://localhost:9000`). Если сервер доступен из сети,
+задайте `FILES_TOKEN` в `.env`: тогда `/config/...` требует заголовок `X-Files-Token`
+(скрипт берёт его из `RAG_FILES_TOKEN`).
 
 ### MCP SQL
 

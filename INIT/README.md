@@ -18,7 +18,7 @@ MCP-1C/ (базовый набор, ..\start.bat)          MCP-1C/INIT/ (это�
 ────────────────────────────────────           ───────────────────────────────────────────
 qdrant-1c          127.0.0.1:6333  ◄─── запись ── loader          :8501
 embedding-service  127.0.0.1:5000  ◄─ векторы ─── syntax-loader   :8502
-  CPU: ../embeddings/Dockerfile                   parser          :8504  (in_conf → out_conf)
+  CPU: ../embeddings/Dockerfile                   parser          :8504  (projects/1c → out_conf)
   GPU: ../embeddings/Dockerfile.gpu (при NVIDIA GPU)
 mcp-server-1c :9000, mssql-mcp :9001
                  └──────────── общая сеть mcp-1c-network ───────────┘
@@ -37,7 +37,7 @@ mcp-server-1c :9000, mssql-mcp :9001
 
 | Каталог / файл | Назначение |
 |---|---|
-| [parser/](parser/) | Разбор выгрузки конфигурации и объединение с расширениями (Streamlit UI, контейнер `parser-1c`). Входные выгрузки — `parser/in_conf/`, результат — `parser/out_conf/`. Код встроен в образ — после правок `.py` нужна пересборка. 📖 [README](parser/README.md) |
+| [parser/](parser/) | Разбор выгрузки конфигурации и объединение с расширениями (Streamlit UI, контейнер `parser-1c`). Входные выгрузки — `../projects/1c/` (общая с MCP-сервером), результат — `parser/out_conf/`. Код встроен в образ — после правок `.py` нужна пересборка. 📖 [README](parser/README.md) |
 | [loader/](loader/) | Загрузка конфигурации в Qdrant (коллекции `1c_objects_meta`, `1c_modules_full`, `1c_code_chunks`, `1c_procedures`). Код монтируется томом. 📖 [README](loader/README.md) |
 | [syntax_loader/](syntax_loader/) | Загрузка синтакс-помощника (`1c_syntax_help`), готовый `structure.json` в комплекте. Код монтируется томом. 📖 [README](syntax_loader/README.md) |
 | `docker-compose.yml` | parser, loader, syntax-loader (сеть `mcp-1c-network` — внешняя, из базового набора) |
@@ -82,8 +82,10 @@ docker compose up -d --build parser    # только parser
 ### 3. Разбор конфигурации (parser)
 
 1. Выгрузите конфигурацию (и расширения) в файлы: Конфигуратор → «Выгрузить конфигурацию в файлы».
-2. Положите ZIP или папку в `parser/in_conf/` (расширения — туда же). В контейнере это
-   `/data/in_conf` (только чтение); новые файлы появляются в UI без перезапуска.
+2. Распакуйте выгрузку в `../projects/1c/<Имя>/` (расширения — туда же, отдельными папками).
+   Это единая папка выгрузок: её же MCP-сервер отдаёт скилам (`/config/...`). В контейнере парсера это
+   `/data/in_conf` (только чтение); в UI выгрузка видна как «📁 <Имя>», новые папки появляются без перезапуска.
+   ZIP-архивы в этой папке тоже работают. Другая папка — `CONFIG_ROOT` (см. [README](../README.md#настройка)).
 3. Откройте http://localhost:8504, выберите основную конфигурацию и расширения, нажмите «Начать парсинг».
 4. Результат — в `parser/out_conf/parsed_<имя>/` (в контейнере `/data/out_conf`).
 

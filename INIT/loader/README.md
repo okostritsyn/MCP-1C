@@ -170,6 +170,9 @@ MIN_LINES_FOR_CHUNKING=800     # Минимум строк модуля для �
 loader/
 ├── README.md              # Этот файл
 ├── loader.py              # Основной скрипт загрузчика
+├── loader_cli.py          # Загрузка из командной строки (без Streamlit)
+├── backfill_index.py      # Дополнение индекса без пересчёта векторов
+├── rag_extras.py          # Payload-индексы, текст эмбеддинга процедуры, коллекция 1c_meta
 ├── config.py              # Конфигурация
 ├── requirements.txt        # Зависимости Python
 ├── Dockerfile             # Docker образ
@@ -246,6 +249,39 @@ parsed_config.zip
 - Ускорение в 10-20 раз для небольших изменений
 - Экономия ресурсов GPU/CPU
 - Быстрое обновление индекса
+
+---
+
+## 💻 Загрузка из командной строки
+
+`loader_cli.py` — та же загрузка (`process_uploaded_data` из `loader.py`), но без веб-интерфейса:
+
+```bash
+python loader_cli.py <архив или папка парсера> [--incremental] [--yes] [--sync-payload] [--resume]
+docker exec loader-1c python loader_cli.py /data/out_conf/<архив>.zip --incremental --yes
+```
+
+| Флаг | Что делает |
+|---|---|
+| `--incremental` | Обновить только изменённые объекты/модули (по `content_hash`); без флага — полная перезагрузка |
+| `--yes` | Подтвердить обновление; без него инкрементальный режим только показывает статистику изменений |
+| `--sync-payload` | Перед загрузкой обновить payload модулей и процедур с неизменённым кодом (`calls_to`, `sql_calls`, параметры) без пересчёта векторов |
+| `--resume` | Продолжить с checkpoint прерванной загрузки |
+
+### Дополнение индекса без пересчёта векторов
+
+```bash
+python backfill_index.py <parsed WMS.zip> [--configuration-xml <путь к Configuration.xml>] [--dry-run]
+docker exec loader-1c python backfill_index.py /data/out_conf/<архив>.zip
+```
+
+Добавляет в уже загруженный индекс:
+- полный текст модуля в payload `1c_modules_full` (`code`) — только если код совпадает с проиндексированным (по `content_hash`);
+- keyword payload-индексы (`object_type`, `object_name`, `module_name`, `procedure_name`, `calls_to`);
+- служебную точку `1c_meta`: имя и версия конфигурации, md5 архива, отпечаток кода, даты.
+
+Новый текст эмбеддинга процедур (полный путь процедуры + до `PROC_EMBED_MAX_CHARS` = 1600 символов кода) и
+префиксы модели e5 (`use_prompts: true`) применяются **только при полной переиндексации**.
 
 ---
 

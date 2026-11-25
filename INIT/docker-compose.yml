@@ -23,11 +23,10 @@ services:
     ports:
       - "8504:8504"
     volumes:
-      # Вхідні вивантаження - та сама папка, з якої MCP-сервер віддає файли (/config/...).
-      # Розпакована конфігурація: <CONFIG_ROOT>/<Ім'я>/Configuration.xml. Типово ../projects/1c;
-      # інша папка - абсолютний шлях у CONFIG_ROOT (змінна оточення, або однаково в .env і INIT\.env).
-      # ZIP-архіви тут теж працюють
-      - ${CONFIG_ROOT:-../projects/1c}:/data/in_conf:ro
+      # Вхідні вивантаження
+      # Розпакована конфігурація: <CONFIG_ROOT>/<Ім'я>/Configuration.xml.
+      # Без CONFIG_ROOT (docker compose up напряму) - ./parser/in_conf (шлях відносно папки INIT)
+      - ${CONFIG_ROOT:-./parser/in_conf}:/data/in_conf:ro
       # Результат розбору: out_conf/parsed_<ім'я>/merged.zip -> завантажити в Loader
       - ./parser/out_conf:/data/out_conf
     restart: unless-stopped

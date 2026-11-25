@@ -31,8 +31,8 @@ embeddings/models/
 mcp/bsl_syntax_check/*.jar
 
 # Проекты 1С для проверки BSL (сохраняем только структуру папки)
-projects/1c/*
-!projects/1c/.gitkeep
+projects/*
+!projects/.gitkeep
 
 
 # Архивы

@@ -282,7 +282,7 @@ def bslcheck_analyze(file_path: str) -> str:
     То же, что bslcheck_code, но код читается из файла. Файл не изменяется.
 
     Args:
-        file_path: Путь к .bsl файлу (например: /workspaces/МойПроект/Module.bsl или ./projects/1c/МойПроект/Module.bsl)
+        file_path: Путь к .bsl файлу (например: /workspaces/МойПроект/Module.bsl или ./projects/МойПроект/Module.bsl)
 
     Returns:
         Список замечаний BSL Language Server и проверок по стандартам

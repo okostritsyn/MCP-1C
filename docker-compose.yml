@@ -96,8 +96,8 @@ services:
       # Код береться з образу (без ./mcp:/app), монтуються лише дані
       - ./standards:/standards:ro
       # Єдина папка вивантажень конфігурації: її ж бачить парсер (INIT) як in_conf.
-      # CONFIG_ROOT у .env - абсолютний шлях, якщо вивантаження лежить не в ./projects/1c
-      - ${CONFIG_ROOT:-./projects/1c}:/workspaces:ro
+      # CONFIG_ROOT у .env - абсолютний шлях, якщо вивантаження лежить не в ./projects
+      - ${CONFIG_ROOT:-./projects}:/workspaces:ro
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/health"]
       interval: 30s

@@ -64,7 +64,7 @@ def _convert_host_path_to_container(host_path: str) -> str:
 
     Примеры:
         YOUR_PATH/Проект/file.bsl -> /workspaces/Проект/file.bsl
-        ./projects/1c/Проект/file.bsl -> /workspaces/Проект/file.bsl
+        ./projects/Проект/file.bsl -> /workspaces/Проект/file.bsl
         /workspaces/Проект/file.bsl -> /workspaces/Проект/file.bsl (уже контейнерный путь)
 
     Примечание: Пути монтирования настраиваются через переменную окружения
@@ -98,7 +98,6 @@ def _convert_host_path_to_container(host_path: str) -> str:
     # Если переменная не задана, пробуем определить автоматически
     if not mount_mappings:
         common_mounts = [
-            ("./projects/1c", "/workspaces"),
             ("./projects", "/workspaces"),
         ]
         for host_prefix, container_prefix in common_mounts:

@@ -14,8 +14,15 @@ else
     COMPOSE="docker-compose"
 fi
 
-# Вход парсера - projects/1c (общая с MCP-сервером), результат - parser/out_conf
-mkdir -p ../projects/1c parser/out_conf
+# Вход парсера: ../projects (общая с MCP-сервером); нет папки или доступа к ней - parser/in_conf.
+# Результат - parser/out_conf. CONFIG_ROOT читает docker-compose.yml (путь относительно INIT).
+if [ -d ../projects ] && [ -r ../projects ] && [ -x ../projects ]; then
+    export CONFIG_ROOT=../projects
+else
+    mkdir -p parser/in_conf
+    export CONFIG_ROOT=./parser/in_conf
+fi
+mkdir -p parser/out_conf
 
 QDRANT_RUNNING=$(docker inspect -f '{{.State.Running}}' qdrant-1c 2>/dev/null)
 EMBEDDING_RUNNING=$(docker inspect -f '{{.State.Running}}' embedding-service 2>/dev/null)
@@ -26,7 +33,7 @@ if [ "$QDRANT_RUNNING" != "true" ] || [ "$EMBEDDING_RUNNING" != "true" ]; then
     echo ""
     $COMPOSE up --build -d --remove-orphans parser || exit 1
     echo ""
-    echo "- Parser: http://localhost:8504   (вход: projects/1c, результат: parser/out_conf)"
+    echo "- Parser: http://localhost:8504   (вход: $CONFIG_ROOT/<Имя>, результат: parser/out_conf)"
     exit 0
 fi
 
@@ -44,7 +51,7 @@ echo "- Embedding Service (базовый):   http://localhost:5000  (образ
 echo "- Qdrant (базовый):              http://localhost:6333/dashboard"
 echo ""
 echo "Порядок работы:"
-echo "1. Распакуйте выгрузку конфигурации в ../projects/1c/<Имя> (папка с Configuration.xml)"
+echo "1. Распакуйте выгрузку конфигурации в $CONFIG_ROOT/<Имя> (папка с Configuration.xml)"
 echo "2. Parser (8504) - разбор и объединение с расширениями, результат в parser/out_conf"
 echo "3. Loader (8501) - загрузка parser/out_conf/parsed_<имя>/merged.zip в Qdrant"
 echo "4. Syntax Loader (8502) - загрузка синтакс-помощника (syntax_loader/structure.json)"

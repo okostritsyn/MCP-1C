@@ -77,7 +77,7 @@ qdrant-1c  (./qdrant_storage) ◄──────────── сеть m
 | [INIT/](INIT/README.md) | Контейнеры загрузки данных: parser, loader, syntax-loader |
 | `qdrant_storage/` | Данные Qdrant (переносимы между машинами) |
 | [standards/](standards/) | Стандарты команды для `get_dev_standards` |
-| [projects/1c/](projects/1c/) | **Единая папка выгрузок конфигурации**: `projects/1c/<Имя>/Configuration.xml`. Её разбирает парсер (INIT, как `in_conf`), из неё MCP-сервер отдаёт файлы (`/config/...`) и проверяет `.bsl` (`/workspaces`) |
+| [projects/](projects/) | **Единая папка выгрузок конфигурации**: `projects/<Имя>/Configuration.xml`. Её разбирает парсер (INIT, как `in_conf`), из неё MCP-сервер отдаёт файлы (`/config/...`) и проверяет `.bsl` (`/workspaces`) |
 | [tools/config-fetch.ps1](tools/config-fetch.ps1) | Скрипт для скилов: забирает файлы выгрузки с MCP-сервера в локальный кеш и печатает путь |
 | [standards/1C_DEVELOPMENT_RULES.md](standards/1C_DEVELOPMENT_RULES.md) | Правила разработки (отдаются через `get_dev_standards`, идут первыми). Лежат в `standards/`, отдельно не монтируются |
 | `docker-compose.yml`, `docker-compose.gpu.yml` | Базовый набор и GPU-оверлей для embedding-service |
@@ -98,7 +98,7 @@ qdrant-1c  (./qdrant_storage) ◄──────────── сеть m
 
 1. **MCP SQL** — заполните `mssql-mcp/.env` (хост, база, SQL-логин с правами `db_datareader`),
    см. [mssql-mcp/README.md](mssql-mcp/README.md).
-2. **Выгрузка конфигурации** — распакуйте «Выгрузить конфигурацию в файлы» в `projects/1c/<Имя>/`
+2. **Выгрузка конфигурации** — распакуйте «Выгрузить конфигурацию в файлы» в `projects/<Имя>/`
    (в корне папки — `Configuration.xml`). Другая папка — абсолютный путь в `CONFIG_ROOT`
    (переменная окружения или одинаково в `.env` и `INIT/.env`), например `CONFIG_ROOT=D:/1C/Dumps`.
    Несколько конфигураций в одной папке — `CONFIG_NAME=<Имя>` в `.env` (иначе берётся первая).
@@ -219,7 +219,7 @@ claude mcp add --transport http --scope user mssql http://localhost:9001/mcp
 ### MCP 1C — проверка кода и стандарты
 
 - **`bslcheck_code`** - Проверка кода (текстом): BSL Language Server + проверки по стандартам
-- **`bslcheck_analyze`** - То же для `.bsl` файла из `projects/1c` (`/workspaces`), например `./projects/1c/WMS/CommonModules/X/Ext/Module.bsl`; файл не изменяется
+- **`bslcheck_analyze`** - То же для `.bsl` файла из `projects` (`/workspaces`), например `./projects/WMS/CommonModules/X/Ext/Module.bsl`; файл не изменяется
 - **`bslcheck_format`** - Форматирование кода, результат возвращается текстом
 - **`get_dev_standards`** - Стандарты разработки: [1C_DEVELOPMENT_RULES.md](standards/1C_DEVELOPMENT_RULES.md) + [standards/](standards/)
 - MCP-ресурс `standards://<файл>` и MCP-промпт `develop_1c`

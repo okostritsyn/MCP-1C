@@ -192,7 +192,7 @@ BSL_COMMAND_TIMEOUT = int(os.getenv("BSL_COMMAND_TIMEOUT", "120"))  # 2 мину
 # ========================================
 # Пути монтирования проектов 1С (из docker-compose.yml)
 # Формат: "host_path1:container_path1,host_path2:container_path2"
-# Пример: "./projects/1c:/workspaces,d:/Projects:/workspaces"
+# Пример: "./projects:/workspaces,d:/Projects:/workspaces"
 # Если не задано, будет использоваться автоматическое определение
 WORKSPACES_MOUNT_PATHS = os.getenv("WORKSPACES_MOUNT_PATHS", "")
 

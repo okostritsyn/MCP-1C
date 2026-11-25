@@ -5,3 +5,5 @@ __pycache__/
 syntax_md/
 Dockerfile
 .dockerignore
+shcntx_ru/
+structure.json

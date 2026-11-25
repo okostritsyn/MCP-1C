@@ -654,7 +654,33 @@ def get_object_metadata(
         
         if friendly_name or comment:
             output.append("")
-        
+
+        # ====================================================================
+        # ПОДПИСКИ НА СОБЫТИЯ И РЕГЛАМЕНТНЫЕ ЗАДАНИЯ
+        # ====================================================================
+        event = obj.get('event', '')
+        sources = obj.get('sources') or []
+        handler = obj.get('handler', '')
+        properties = obj.get('properties') or {}
+
+        if event or sources or handler or properties:
+            output.append("## ⚡ Параметры")
+            output.append("")
+            if event:
+                output.append(f"**Событие:** {event}")
+            if handler:
+                output.append(f"**Обработчик:** {handler}")
+            if sources:
+                output.append(f"**Источники ({len(sources)}):**")
+                for src in sources:
+                    output.append(f"- {src}")
+            shown = {"Событие", "Обработчик", "Источники", "Метод"}
+            for key, value in properties.items():
+                if key in shown or value in ("", None):
+                    continue
+                output.append(f"**{key}:** {value}")
+            output.append("")
+
         # ====================================================================
         # СВЯЗИ
         # ====================================================================
@@ -2097,6 +2123,10 @@ def find_procedure_code(object_type: str, object_name: str, procedure_name: str,
             output.append(f"Результат {i}")
             output.append(f"Объект: {object_type}.{object_name}")
             output.append(f"Модуль: {module_display}")
+            file_line = config_files.module_file_line(object_type, object_name, module.get('module_name') or '',
+                                                      proc.get('start_line'), proc.get('end_line'))
+            if file_line:
+                output.append(file_line)
             output.append(f"Тип: {item['type']}")
             output.append(f"Название: {proc.get('name')}")
             output.append(f"Сигнатура: {proc.get('signature')}")
@@ -2153,9 +2183,11 @@ def _format_outline(object_type: str, object_name: str, module: Dict[str, Any]) 
     out = [f"Объект: {object_type}.{object_name}",
            f"Модуль: {module_display}",
            f"Строк: {module.get('lines_count', 0)}, процедур: {module.get('procedures_count', 0)}, "
-           f"функций: {module.get('functions_count', 0)}",
-           "",
-           "Строки | Тип | Сигнатура | Вызовов"]
+           f"функций: {module.get('functions_count', 0)}"]
+    file_line = config_files.module_file_line(object_type, object_name, module.get('module_name') or '')
+    if file_line:
+        out.insert(2, file_line)
+    out += ["", "Строки | Тип | Сигнатура | Вызовов"]
     for it in items:
         export_mark = " Экспорт" if it.get('is_export') else ""
         kind = "Ф" if it.get('type') == 'Функция' else "П"
@@ -2227,6 +2259,9 @@ def _module_text_response(object_type: str, object_name: str, module: Dict[str, 
 
     out_head = [f"Объект: {object_type}.{object_name}", f"Модуль: {module_display}",
                 f"Строк: {len(lines)} (номера строк совпадают с файлом модуля)"]
+    file_line = config_files.module_file_line(object_type, object_name, module.get('module_name') or '')
+    if file_line:
+        out_head.insert(2, file_line)
     if not_found:
         out_head.append(f"⚠️ Нет в модуле: {', '.join(not_found)}")
     if not parts:
@@ -2969,7 +3004,8 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
         for h in hits[:limit]:
             key = f"{h['object_type']}.{h['object_name']}.{h['module_name']}"
             if key != current:
-                out.append(f"📄 {key}")
+                rel, note = config_files.module_file(h['object_type'], h['object_name'], h['module_name'] or '')
+                out.append(f"📄 {key}" + (f"  →  {rel}" if rel else "") + (f" ({note})" if note else ""))
                 current = key
             idx = h["line"] - h["first"]
             lo, hi = max(0, idx - context), min(len(h["lines"]) - 1, idx + context)

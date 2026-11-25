@@ -26,7 +26,14 @@ OBJECT_KIND_MAP = {
     "ReportObject": "Отчет", "InformationRegisterRecordSet": "РегистрСведений",
     "AccumulationRegisterRecordSet": "РегистрНакопления", "InformationRegisterRecordManager": "РегистрСведений",
     "ConstantValueManager": "Константа", "CatalogManager": "Справочник", "DocumentManager": "Документ",
+    "ExchangePlanObject": "ПланОбмена", "ChartOfAccountsObject": "ПланСчетов",
+    "ChartOfCalculationTypesObject": "ПланВидовРасчета", "BusinessProcessObject": "БизнесПроцесс",
+    "TaskObject": "Задача", "AccountingRegisterRecordSet": "РегистрБухгалтерии",
+    "CalculationRegisterRecordSet": "РегистрРасчета",
 }
+
+# Суффикс источника подписки, заданного набором типов (<v8:TypeSet>cfg:DocumentObject</v8:TypeSet>)
+ALL_OF_KIND = " (все)"
 
 _PREFIX_RE = re.compile(r"^[A-Za-z][\w]*:(?=[A-Za-z]+\.)")
 
@@ -230,8 +237,21 @@ def parse_event_subscription(xml_file: Path, normalize: Callable[[str], str]) ->
     if props is None:
         return {}
     src = props.find(f"{{{NS_MD}}}Source")
-    sources = [normalize_any_type(t.text, normalize) for t in (src.iter(f"{{{NS_V8}}}Type") if src is not None else [])
-               if t.text]
+    sources = []
+    if src is not None:
+        for t in src:
+            raw = (t.text or "").strip()
+            if not raw:
+                continue
+            if t.tag == f"{{{NS_V8}}}TypeSet":
+                # Набор типов: cfg:DocumentObject - все документы; cfg:DefinedType.X - определяемый тип
+                kind = strip_type_prefix(raw).split(":", 1)[-1]
+                if "." not in kind and kind in OBJECT_KIND_MAP:
+                    sources.append(OBJECT_KIND_MAP[kind] + ALL_OF_KIND)
+                else:
+                    sources.append(normalize_any_type(raw, normalize))
+            elif t.tag == f"{{{NS_V8}}}Type":
+                sources.append(normalize_any_type(raw, normalize))
     event = _text(props, "Event")
     handler = method_to_ru(_text(props, "Handler"))
     return {

@@ -159,7 +159,8 @@ def _metadata_references(object_type: str, object_name: str) -> List[Dict[str, s
         source = f"{obj.get('object_type', '')}.{obj.get('object_name', '')}"
 
         # Подписка на событие с источником - сам объект (D4); обработчик - процедура общего модуля
-        if full_name in (obj.get("sources") or []):
+        sources = obj.get("sources") or []
+        if full_name in sources or f"{object_type} (все)" in sources:
             refs.append({"source": source, "where": f"Подписка на событие {obj.get('event', '')} "
                                                     f"→ {obj.get('handler', '')}"})
         if object_type == "ОбщийМодуль" and (obj.get("handler") or "").startswith(f"ОбщийМодуль.{object_name}."):

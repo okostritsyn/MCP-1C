@@ -131,6 +131,87 @@ def object_paths(obj: str) -> Tuple[str, List[str]]:
     return f"{type_name}.{actual}", paths
 
 
+# ---------------------------------------------------------------- модуль індексу -> файл вивантаження
+# Парсер перейменовує модулі (МодульФормы_X.bsl тощо) і не зберігає вихідний шлях - відновлюємо за module_name.
+_MODULE_FILES = {
+    "МодульОбъекта": "Ext/ObjectModule.bsl",
+    "МодульМенеджера": "Ext/ManagerModule.bsl",
+    "МодульМенеджераЗначения": "Ext/ValueManagerModule.bsl",
+    "МодульНабораЗаписей": "Ext/RecordSetModule.bsl",
+    "Модуль": "Ext/Module.bsl",
+}
+_CONFIG_MODULE_FILES = {
+    "МодульСеанса": "Ext/SessionModule.bsl",
+    "МодульОбычногоПриложения": "Ext/OrdinaryApplicationModule.bsl",
+    "МодульУправляемогоПриложения": "Ext/ManagedApplicationModule.bsl",
+    "МодульВнешнегоСоединения": "Ext/ExternalConnectionModule.bsl",
+}
+_module_file_cache: Dict[str, Any] = {}
+
+
+def _module_candidates(object_type: str, object_name: str, module_name: str) -> List[Tuple[str, str]]:
+    """[(відносний шлях, примітка)] - кандидати в порядку перевірки."""
+    if object_type == "Конфигурация":
+        rel = _CONFIG_MODULE_FILES.get(module_name)
+        return [(rel, "")] if rel else []
+    folder = TYPE_FOLDERS.get(object_type)
+    if not folder:
+        return []
+    base = f"{folder}/{object_name}"
+    if module_name in _MODULE_FILES:
+        return [(f"{base}/{_MODULE_FILES[module_name]}", "")]
+    bin_note = "обычная форма: код внутри Form.bin, текст модуля - get_module_full_code"
+    if module_name == "МодульФормы":  # загальна форма
+        return [(f"{base}/Ext/Form/Module.bsl", ""), (f"{base}/Ext/Form.bin", bin_note)]
+    kind, _, sub = module_name.partition("_")
+    if kind == "МодульФормы" and sub:
+        return [(f"{base}/Forms/{sub}/Ext/Form/Module.bsl", ""), (f"{base}/Forms/{sub}/Ext/Form.bin", bin_note)]
+    if kind == "МодульКоманды" and sub:
+        return [(f"{base}/Commands/{sub}/Ext/CommandModule.bsl", ""), (f"{base}/Ext/CommandModule.bsl", "")]
+    if kind == "Макет" and sub:
+        return [(f"{base}/Templates/{sub}/Ext/Template.txt", "")]
+    if kind == "СКД" and sub:
+        return [(f"{base}/Templates/{sub}/Ext/Template.xml",
+                 "тексты запросов СКД собраны из XML - номера строк к файлу не относятся")]
+    return []
+
+
+def module_file(object_type: str, object_name: str, module_name: str) -> Tuple[Optional[str], str]:
+    """Шлях модуля індексу у вивантаженні (як у /config/file/...) і примітка; (None, "") - не знайдено.
+    Кеш скидається при зміні відбитка вивантаження."""
+    try:
+        fp = fingerprint()[1]
+    except ConfigFilesError:
+        return None, ""
+    if _module_file_cache.get("fp") != fp:
+        _module_file_cache.clear()
+        _module_file_cache["fp"] = fp
+    key = f"{object_type}\0{object_name}\0{module_name}"
+    if key not in _module_file_cache:
+        found: Tuple[Optional[str], str] = (None, "")
+        for rel, note in _module_candidates(object_type or "", object_name or "", module_name or ""):
+            try:
+                if safe_path(rel).is_file():
+                    found = (rel, note)
+                    break
+            except ConfigFilesError:
+                break
+        _module_file_cache[key] = found
+    return _module_file_cache[key]
+
+
+def module_file_line(object_type: str, object_name: str, module_name: str,
+                     start: Optional[int] = None, end: Optional[int] = None) -> str:
+    """Рядок відповіді «Файл: Documents/X/Ext/ObjectModule.bsl, рядки 10-50» або "" (вивантаження недоступне)."""
+    rel, note = module_file(object_type, object_name, module_name)
+    if not rel:
+        return ""
+    if note:
+        return f"Файл: {rel} ({note})"
+    lines = f", строки {start}-{end}" if start and end else (f", строка {start}" if start else "")
+    return f"Файл: {rel}{lines}"
+
+
 # ---------------------------------------------------------------- відбиток і manifest
 # На Windows-томі в Docker кожна файлова операція коштує ~5 мс: обхід 2833 файлів - 15 с.
 # Тому відбиток рахується з ConfigDumpInfo.xml (1С переписує його при кожному вивантаженні, у ньому

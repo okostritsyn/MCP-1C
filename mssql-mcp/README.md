@@ -1,11 +1,9 @@
 # mssql-mcp in Docker
 
-[mssql-mcp-server](https://github.com/JexinSam/mssql_mcp_server) 1.0.0 running as an
-HTTP MCP server, next to the existing `1c-rag` server (`http://localhost:9000/mcp`).
+[mssql-mcp-server](https://github.com/JexinSam/mssql_mcp_server) 1.0.0 running as an HTTP MCP server.
 
 | | |
 |---|---|
-| Endpoint | `http://localhost:9001/mcp` (bound to 127.0.0.1 only) |
 | Tools | `list_tables`, `query_sql` (SELECT only); `execute_sql` only when `MCP_READ_ONLY=false` |
 | Auth to SQL Server | SQL login + password (Windows auth is not possible from a Linux container) |
 

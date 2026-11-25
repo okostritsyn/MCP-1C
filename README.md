@@ -249,7 +249,9 @@ powershell -NoProfile -File tools\config-fetch.ps1 -Path "Catalogs/Адреса/
 powershell -NoProfile -File tools\config-fetch.ps1 -All
 ```
 
-Кеш — `%LOCALAPPDATA%\1c-config-cache\<Имя>`, очищается при смене отпечатка на сервере.
+Кеш — папка `cache\<Имя>` в корне проекта, из которого запущен скрипт (ближайшая вверх папка с `.git` или
+`.claude`, иначе текущий каталог); очищается при смене отпечатка на сервере. В `cache\` скрипт кладёт
+`.gitignore` с `*`, поэтому кеш не попадает в git. Другая папка — `-CacheRoot` или переменная `RAG_FILES_CACHE`.
 Адрес сервера — `RAG_FILES_URL` (по умолчанию `http://localhost:9000`). Если сервер доступен из сети,
 задайте `FILES_TOKEN` в `.env`: тогда `/config/...` требует заголовок `X-Files-Token`
 (скрипт берёт его из `RAG_FILES_TOKEN`).

@@ -8,6 +8,10 @@
   корінь кешу можна одразу передавати скриптам як -ConfigPath. Кеш очищується, коли на сервері змінюється
   відбиток вивантаження (GET /config/manifest?summary=1).
 
+  Кеш лежить у папці cache всередині проекту: <корінь проекту>\cache\<Ім'я конфігурації>.
+  Корінь проекту - найближча від поточного каталогу вгору папка з .git або .claude (інакше поточний каталог).
+  У cache створюється .gitignore з "*", тож кеш не потрапляє в git. Інша папка - -CacheRoot або RAG_FILES_CACHE.
+
   Виводить один рядок:
     -Object / -All  -> корінь кешу (для -ConfigPath)
     -Path           -> повний шлях до файлу в кеші
@@ -32,9 +36,25 @@ param(
     [switch]$All,
     [string]$Server = $(if ($env:RAG_FILES_URL) { $env:RAG_FILES_URL } else { 'http://localhost:9000' }),
     [string]$Token = $env:RAG_FILES_TOKEN,
-    [string]$CacheRoot = $(Join-Path $env:LOCALAPPDATA '1c-config-cache'),
+    [string]$CacheRoot = $env:RAG_FILES_CACHE,
     [switch]$Refresh
 )
+
+# Корінь проекту: найближча вгору папка з .git або .claude, інакше поточний каталог
+function Get-ProjectRoot {
+    $start = (Get-Location).ProviderPath
+    $dir = $start
+    while ($dir) {
+        if ((Test-Path -LiteralPath (Join-Path $dir '.git')) -or (Test-Path -LiteralPath (Join-Path $dir '.claude'))) {
+            return $dir
+        }
+        $parent = Split-Path $dir -Parent
+        if (-not $parent -or $parent -eq $dir) { break }
+        $dir = $parent
+    }
+    return $start
+}
+if (-not $CacheRoot) { $CacheRoot = Join-Path (Get-ProjectRoot) 'cache' }
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -59,17 +79,23 @@ function Invoke-Get([string]$url, [string]$outFile) {
         }
     } catch {
         $msg = $_.Exception.Message
-        # Тіло відповіді з {"error": ...}; PS 5.1 декодує його не як UTF-8 - перекодовуємо
+        # Тіло відповіді з {"error": ...}. Зазвичай PS 5.1 уже декодує його як UTF-8 (кирилиця - символи > 0xFF);
+        # якщо ж текст прочитано як Latin-1 (UTF-8 байти розсипались на символи 0x80-0xFF) - перекодовуємо.
+        # Перекодовувати правильний текст не можна: символи > 0xFF у Latin-1 стають '?'.
         if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
             try {
                 $raw = $_.ErrorDetails.Message
-                $fixed = [Text.Encoding]::UTF8.GetString([Text.Encoding]::GetEncoding(28591).GetBytes($raw))
-                foreach ($txt in @($fixed, $raw)) {
+                $candidates = @($raw)
+                if (-not ($raw.ToCharArray() | Where-Object { [int]$_ -gt 0xFF } | Select-Object -First 1)) {
+                    $candidates = @([Text.Encoding]::UTF8.GetString([Text.Encoding]::GetEncoding(28591).GetBytes($raw)), $raw)
+                }
+                foreach ($txt in $candidates) {
                     try { $body = $txt | ConvertFrom-Json; if ($body.error) { $msg = $body.error; break } } catch {}
                 }
             } catch {}
         }
-        [Console]::Error.WriteLine("config-fetch: $msg ($url)")
+        # stderr - у UTF-8 (OutputEncoding вище), як і stdout
+        [Console]::Error.WriteLine("config-fetch: $msg ($([uri]::UnescapeDataString($url)))")
         exit 1
     }
 }
@@ -89,6 +115,10 @@ function Expand-Zip([string]$zipFile, [string]$dest) {
 
 # --- Версія вивантаження на сервері і кеш під неї
 $m = Invoke-Get "$Server/config/manifest?summary=1"
+# Кеш не потрапляє в git проекту, навіть якщо в його .gitignore немає cache/
+New-Item -ItemType Directory -Force -Path $CacheRoot | Out-Null
+$ignore = Join-Path $CacheRoot '.gitignore'
+if (-not (Test-Path -LiteralPath $ignore)) { Set-Content -LiteralPath $ignore -Value '*' -Encoding ASCII }
 $cache = Join-Path $CacheRoot $m.config
 $marks = Join-Path $cache '.fetched'
 $fpFile = Join-Path $cache '.fingerprint'

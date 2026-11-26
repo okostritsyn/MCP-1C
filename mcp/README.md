@@ -199,10 +199,10 @@ search_procedures_direct("обработка события", is_export_only=Tru
 **Примеры:**
 ```
 find_procedure_code("Справочник", "Номенклатура", "ПриЗаписи")
-get_module_outline("ОбщийМодуль", "МодульSQL", "Модуль")
+get_module_outline("ОбщийМодуль", "ОбщегоНазначения", "Модуль")
 get_module_full_code("Справочник", "Номенклатура", "МодульОбъекта")
-get_module_full_code("ОбщийМодуль", "МодульSQL", "Модуль", procedures=["ВыполнитьЗапрос"])
-search_code_text("exec [dbo].[ДвижениеТовара")
+get_module_full_code("ОбщийМодуль", "ОбщегоНазначения", "Модуль", procedures=["ЗначениеРеквизитаОбъекта"])
+search_code_text("exec [dbo].[ИмяПроцедуры")
 search_code_text("принятым товарам", mode="words")
 list_object_modules("Документ", "ЗаказПокупателя")
 ```
@@ -229,8 +229,8 @@ list_object_modules("Документ", "ЗаказПокупателя")
 **Примеры:**
 ```
 analyze_procedure_calls("Справочник", "Номенклатура", "ПриЗаписи")
-analyze_procedure_calls("ОбщийМодуль", "МодульSQL", "ВыполнитьЗапрос", direction="callers", depth=2)
-find_sql_usage("ДвижениеТовара")
+analyze_procedure_calls("ОбщийМодуль", "ОбщегоНазначения", "ЗначениеРеквизитаОбъекта", direction="callers", depth=2)
+find_sql_usage("ИмяПроцедуры")
 find_sql_usage()
 find_similar_procedures("Документ", "ЗаказПокупателя", "ПриЗаписи", limit=5)
 ```

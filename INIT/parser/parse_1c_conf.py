@@ -105,8 +105,47 @@ class Config1CParser:
         'CommonForms': 'ОбщаяФорма',
         'ScheduledJobs': 'РегламентноеЗадание',
         'EventSubscriptions': 'ПодпискаНаСобытие',
-        'WebServices': 'WebСервис'
+        'WebServices': 'WebСервис',
+        # Остальные виды верхнего уровня (метаданные, модули и формы - где они есть)
+        'ChartsOfAccounts': 'ПланСчетов',
+        'ChartsOfCalculationTypes': 'ПланВидовРасчета',
+        'ExchangePlans': 'ПланОбмена',
+        'AccountingRegisters': 'РегистрБухгалтерии',
+        'CalculationRegisters': 'РегистрРасчета',
+        'BusinessProcesses': 'БизнесПроцесс',
+        'Tasks': 'Задача',
+        'DocumentJournals': 'ЖурналДокументов',
+        'Sequences': 'Последовательность',
+        'DocumentNumerators': 'НумераторДокументов',
+        'FilterCriteria': 'КритерийОтбора',
+        'SettingsStorages': 'ХранилищеНастроек',
+        'HTTPServices': 'HTTPСервис',
+        'IntegrationServices': 'СервисИнтеграции',
+        'WSReferences': 'WSСсылка',
+        'XDTOPackages': 'ПакетXDTO',
+        'ExternalDataSources': 'ВнешнийИсточникДанных',
+        'Bots': 'Бот',
+        'WebSocketClients': 'WebSocketКлиент',
+        'CommonCommands': 'ОбщаяКоманда',
+        'CommandGroups': 'ГруппаКоманд',
+        'CommonTemplates': 'ОбщийМакет',
+        'CommonAttributes': 'ОбщийРеквизит',
+        'SessionParameters': 'ПараметрСеанса',
+        'FunctionalOptions': 'ФункциональнаяОпция',
+        'FunctionalOptionsParameters': 'ПараметрФункциональныхОпций',
+        'DefinedTypes': 'ОпределяемыйТип',
+        'Subsystems': 'Подсистема',
+        'Roles': 'Роль',
+        'CommonPictures': 'ОбщаяКартинка',
+        'Interfaces': 'Интерфейс',
+        'Styles': 'Стиль',
+        'StyleItems': 'ЭлементСтиля',
+        'Languages': 'Язык',
+        'PaletteColors': 'ЦветПалитры',
     }
+
+    # Папки выгрузки, которые не являются видами метаданных (не попадают в предупреждение)
+    SERVICE_DIRS = {'Ext', 'ConfigDumpInfo'}
 
     # Модули конфигурации (Ext/*.bsl в корне выгрузки) -> имя модуля в индексе
     CONFIG_MODULES = {
@@ -156,12 +195,18 @@ class Config1CParser:
             return "CommonModule"
         if eng_type == "WebServices":
             return "WebServiceModule"
+        if file_name == "Module.bsl" and eng_type in ("HTTPServices", "IntegrationServices", "Bots",
+                                                      "WebSocketClients"):
+            return {"HTTPServices": "HTTPServiceModule", "IntegrationServices": "IntegrationServiceModule",
+                    "Bots": "BotModule", "WebSocketClients": "WebSocketClientModule"}[eng_type]
         if "RecordSetModule.bsl" in file_name:
             # Модуль набора записей для регистров (находится в папке Ext)
             return "RecordSetModule"
-        if "Form" in str(file_path.parent):
+        # file_path, а не file_name: для Form.bin путь виртуальный (.../Ext/Form/Module.bsl)
+        if file_path.parent.name == "Form" and file_path.name == "Module.bsl":
             return "FormModule.Ext"
-        return "Unknown"
+        # Неизвестный модуль: тип по имени файла (а не «Unknown»), чтобы он не сливался с другими
+        return Path(file_name).stem
 
     def _iter_module_files(self, obj_dir: Path, eng_type: str):
         """Модули объекта: файлы *.bsl и модули обычных форм из Ext/Form.bin.
@@ -404,6 +449,11 @@ class Config1CParser:
                                            modules=modules))
             print(f"  ✓ Модули конфигурации: {', '.join(self.CONFIG_MODULES[f.name] for f, _ in config_modules)}")
 
+        unknown_dirs = sorted(d.name for d in self.config_dir.iterdir()
+                              if d.is_dir() and d.name not in self.OBJECT_TYPES and d.name not in self.SERVICE_DIRS)
+        if unknown_dirs:
+            print(f"⚠️ Папки выгрузки неизвестного вида пропущены: {', '.join(unknown_dirs)}")
+
         print(f"✅ Всего объектов: {len(self.objects)}")
         self.save_results()
 
@@ -541,22 +591,24 @@ class Config1CParser:
                 return parse_scheduled_job(xml_file)
             elif local_tag == 'EventSubscription':
                 return parse_event_subscription(xml_file, self.normalize_type)
+            elif local_tag in ('ChartOfAccounts', 'ChartOfCalculationTypes', 'ExchangePlan',
+                               'BusinessProcess', 'Task'):
+                # Реквизиты и табличные части - как у документа; плюс признаки учёта, реквизиты адресации
+                result = self._parse_document_xml(first_child, ns)
+                result["attributes"] += self._child_fields(first_child, ns, self.EXTRA_FIELD_KINDS)
+                result["properties"] = self._kind_properties(first_child, ns)
+                if local_tag == 'ExchangePlan':
+                    content = self._exchange_plan_content(xml_file)
+                    if content:
+                        result["properties"]["Состав"] = content
+                return result
+            elif local_tag in ('AccountingRegister', 'CalculationRegister'):
+                result = self._parse_accumulation_register_xml(first_child, ns)
+                result["properties"] = self._kind_properties(first_child, ns)
+                return result
 
-
-            # По-умолчанию — общая минимальная структура
-            return {
-                "name": self._find_text(first_child, 'md:Properties/md:Name', ns),
-                "synonym": self._find_v8_content(first_child, 'md:Properties/md:Synonym', ns),
-                "comment": self._find_text(first_child, 'md:Properties/md:Comment', ns),
-                "standard_attributes": [],
-                "attributes": [],
-                "tabular_sections": [],
-                "periodicity": "",
-                "write_mode": "",
-                "register_type": "",
-                "resources": [],
-                "dimensions": []
-            }
+            # Остальные виды: имя, синоним, значимые свойства и подчинённые поля, если есть
+            return self._parse_generic_xml(first_child, ns, local_tag)
 
         except Exception as e:
             print(f"⚠️ Ошибка парсинга XML {xml_file}: {e}")
@@ -1288,6 +1340,191 @@ class Config1CParser:
             "properties": properties
         }
 
+    # Подчинённые поля прочих видов: ChildObjects/<тег> -> пометка в описании поля
+    EXTRA_FIELD_KINDS = {
+        "AccountingFlag": "признак учета",
+        "ExtDimensionAccountingFlag": "признак учета субконто",
+        "AddressingAttribute": "реквизит адресации",
+    }
+
+    # Значимые свойства видов метаданных без отдельного разборщика: тег -> имя в выгрузке
+    KIND_PROPERTY_NAMES = {
+        "ChartOfAccounts": "План счетов",
+        "ChartOfCalculationTypes": "План видов расчета",
+        "Correspondence": "Корреспонденция",
+        "ExtDimensionTypes": "Виды субконто",
+        "MaxExtDimensionCount": "Макс. количество субконто",
+        "Periodicity": "Периодичность",
+        "ActionPeriod": "Период действия",
+        "BasePeriod": "Базовый период",
+        "Schedule": "График",
+        "DependenceOnCalculationTypes": "Зависимость от видов расчета",
+        "BaseCalculationTypes": "Базовые виды расчета",
+        "ActionPeriodUse": "Использует период действия",
+        "Task": "Задача",
+        "Addressing": "Адресация",
+        "MainAddressingAttribute": "Основной реквизит адресации",
+        "CurrentPerformer": "Текущий исполнитель",
+        "DistributedInfoBase": "Распределенная информационная база",
+        "RegisteredDocuments": "Регистрируемые документы",
+        "Documents": "Документы",
+        "RegisterRecords": "Движения",
+        "MoveBoundaryOnPosting": "Перемещение границы при проведении",
+        "Type": "Тип",
+        "Content": "Состав",
+        "Location": "Хранение",
+        "Use": "Использование",
+        "Group": "Группа",
+        "CommandParameterType": "Тип параметра команды",
+        "ParameterUseMode": "Режим использования параметра",
+        "ModifiesData": "Изменяет данные",
+        "TemplateType": "Тип макета",
+        "RootURL": "Корневой URL",
+        "Namespace": "Пространство имен",
+        "XDTOPackages": "Пакеты XDTO",
+        "AutoUse": "Автоиспользование",
+        "DataSeparation": "Разделение данных",
+        "Explanation": "Пояснение",
+        "Category": "Категория",
+        "IncludeInCommandInterface": "Включать в командный интерфейс",
+        "ExternalIntegrationServiceAddress": "Адрес внешнего сервиса интеграции",
+    }
+
+    def _parse_field(self, elem: ET.Element, ns: Dict[str, str]) -> Dict:
+        """Поле (реквизит/измерение/ресурс/графа): имя, синоним, тип, комментарий, свойства."""
+        props = elem.find('md:Properties', ns)
+        if props is None:
+            return {}
+        name = self._find_text(props, 'md:Name', ns)
+        types = []
+        type_el = props.find('md:Type', ns)
+        if type_el is not None:
+            types = [self.normalize_type(t.text.strip()) for t in self._type_nodes(type_el, ns) if t.text]
+            if not types and type_el.text and type_el.text.strip():
+                types.append(self.normalize_type(type_el.text.strip()))
+        return {
+            "name": name,
+            "synonym": self._find_v8_content(props, 'md:Synonym', ns) or name,
+            "type": ", ".join(types) if types else "Неопределено",
+            "comment": self._find_text(props, 'md:Comment', ns),
+            **self._field_props(props, ns),
+        }
+
+    def _child_fields(self, elem: ET.Element, ns: Dict[str, str], kinds: Dict[str, str]) -> List[Dict]:
+        """Поля ChildObjects указанных тегов; к комментарию добавляется вид поля."""
+        result = []
+        for tag, label in kinds.items():
+            for child in elem.findall(f'md:ChildObjects/md:{tag}', ns):
+                field = self._parse_field(child, ns)
+                if field:
+                    field["comment"] = f"{label}; {field['comment']}" if field["comment"] else label
+                    result.append(field)
+        return result
+
+    def _property_value(self, node: ET.Element, ns: Dict[str, str]):
+        """Значение свойства: типы, список ссылок (xr:Item), локализованная строка или текст."""
+        if node.find('v8:Type', ns) is not None or node.find('v8:TypeSet', ns) is not None:
+            return ", ".join(self.normalize_type(t.text.strip()) for t in self._type_nodes(node, ns) if t.text)
+        items = node.findall('xr:Item', ns)
+        if items:
+            return [self.normalize_type((i.text or "").strip()) for i in items if (i.text or "").strip()]
+        if node.find('v8:item', ns) is not None:
+            return self._find_v8_content(node, '.', ns)
+        text = (node.text or "").strip()
+        return self.normalize_type(text) if re.match(r'^[A-Za-z]+\.\S+$', text) else text
+
+    def _kind_properties(self, elem: ET.Element, ns: Dict[str, str]) -> Dict:
+        """Значимые свойства (KIND_PROPERTY_NAMES) с непустыми значениями."""
+        props = elem.find('md:Properties', ns)
+        result = {}
+        if props is None:
+            return result
+        for child in props:
+            tag = self._strip_ns(child.tag)
+            if tag not in self.KIND_PROPERTY_NAMES:
+                continue
+            value = self._property_value(child, ns)
+            if value not in ("", [], None):
+                result[self.KIND_PROPERTY_NAMES[tag]] = value
+        return result
+
+    def _parse_generic_xml(self, elem: ET.Element, ns: Dict[str, str], kind: str) -> Dict:
+        """Вид метаданных без отдельного разборщика: имя, синоним, значимые свойства,
+        поля ChildObjects (реквизиты, измерения, ресурсы, графы журнала), операции web- и HTTP-сервисов."""
+        props = elem.find('md:Properties', ns)
+        name = self._find_text(props, 'md:Name', ns) if props is not None else ""
+        result = {
+            "name": name,
+            "synonym": (self._find_v8_content(props, 'md:Synonym', ns) if props is not None else "") or name,
+            "comment": self._find_text(props, 'md:Comment', ns) if props is not None else "",
+            "standard_attributes": [],
+            "attributes": [self._parse_field(a, ns) for a in elem.findall('md:ChildObjects/md:Attribute', ns)],
+            "tabular_sections": [],
+            "dimensions": [self._parse_field(d, ns) for d in elem.findall('md:ChildObjects/md:Dimension', ns)],
+            "resources": [self._parse_field(r, ns) for r in elem.findall('md:ChildObjects/md:Resource', ns)],
+            "properties": self._kind_properties(elem, ns),
+        }
+        # Графы журнала документов: тип - список ссылок на реквизиты документов
+        for column in elem.findall('md:ChildObjects/md:Column', ns):
+            cprops = column.find('md:Properties', ns)
+            if cprops is None:
+                continue
+            cname = self._find_text(cprops, 'md:Name', ns)
+            refs_el = cprops.find('md:References', ns)
+            refs = self._property_value(refs_el, ns) if refs_el is not None else []
+            result["attributes"].append({
+                "name": cname,
+                "synonym": self._find_v8_content(cprops, 'md:Synonym', ns) or cname,
+                "type": "графа журнала",
+                "comment": ", ".join(refs) if isinstance(refs, list) else str(refs or ""),
+            })
+        if kind == 'HTTPService':
+            methods = []
+            for tmpl in elem.findall('md:ChildObjects/md:URLTemplate', ns):
+                template = self._find_text(tmpl, 'md:Properties/md:Template', ns)
+                for method in tmpl.findall('md:ChildObjects/md:Method', ns):
+                    http = self._find_text(method, 'md:Properties/md:HTTPMethod', ns)
+                    handler = self._find_text(method, 'md:Properties/md:Handler', ns)
+                    methods.append(f"{http} {template} -> {handler}")
+            if methods:
+                result["properties"]["Методы"] = methods
+        elif kind == 'WebService':
+            operations = []
+            for op in elem.findall('md:ChildObjects/md:Operation', ns):
+                op_name = self._find_text(op, 'md:Properties/md:Name', ns)
+                proc = self._find_text(op, 'md:Properties/md:ProcedureName', ns)
+                operations.append(f"{op_name} -> {proc}" if proc and proc != op_name else op_name)
+            if operations:
+                result["properties"]["Операции"] = operations
+        result["attributes"] = [a for a in result["attributes"] if a]
+        result["dimensions"] = [d for d in result["dimensions"] if d]
+        result["resources"] = [r for r in result["resources"] if r]
+        return result
+
+    def _exchange_plan_content(self, xml_file: Path) -> List[str]:
+        """Состав плана обмена (Ext/Content.xml): объекты, с пометкой «без авторегистрации»."""
+        content_xml = xml_file.parent / xml_file.stem / "Ext" / "Content.xml"
+        if not content_xml.exists():
+            return []
+        try:
+            root = ET.parse(content_xml).getroot()
+        except ET.ParseError:
+            return []
+        result = []
+        for item in root.iter():
+            if self._strip_ns(item.tag) != "Item":
+                continue
+            metadata, auto = "", ""
+            for child in item:
+                tag = self._strip_ns(child.tag)
+                if tag == "Metadata":
+                    metadata = (child.text or "").strip()
+                elif tag == "AutoRecord":
+                    auto = (child.text or "").strip()
+            if metadata:
+                result.append(self.normalize_type(metadata) + (" (без авторегистрации)" if auto == "Deny" else ""))
+        return result
+
     def _strip_ns(self, tag: str) -> str:
         """Убирает namespace из тега XML"""
         if '}' in tag:
@@ -1325,6 +1562,40 @@ class Config1CParser:
         "CalculationRegister": "РегистрРасчета",
         "InformationRegisterRecordKey": "РегистрСведенийКлючЗаписи",
         "AccumulationRegisterRecordKey": "РегистрНакопленияКлючЗаписи",
+        # Прочие виды метаданных (состав подсистем и планов обмена, ссылки в свойствах)
+        "Constant": "Константа",
+        "CommonModule": "ОбщийМодуль",
+        "DataProcessor": "Обработка",
+        "Report": "Отчет",
+        "CommonForm": "ОбщаяФорма",
+        "CommonCommand": "ОбщаяКоманда",
+        "CommandGroup": "ГруппаКоманд",
+        "CommonTemplate": "ОбщийМакет",
+        "CommonAttribute": "ОбщийРеквизит",
+        "CommonPicture": "ОбщаяКартинка",
+        "SessionParameter": "ПараметрСеанса",
+        "FunctionalOption": "ФункциональнаяОпция",
+        "FunctionalOptionsParameter": "ПараметрФункциональныхОпций",
+        "Subsystem": "Подсистема",
+        "Role": "Роль",
+        "ScheduledJob": "РегламентноеЗадание",
+        "EventSubscription": "ПодпискаНаСобытие",
+        "WebService": "WebСервис",
+        "HTTPService": "HTTPСервис",
+        "IntegrationService": "СервисИнтеграции",
+        "WSReference": "WSСсылка",
+        "XDTOPackage": "ПакетXDTO",
+        "ExternalDataSource": "ВнешнийИсточникДанных",
+        "FilterCriterion": "КритерийОтбора",
+        "SettingsStorage": "ХранилищеНастроек",
+        "DocumentJournal": "ЖурналДокументов",
+        "DocumentNumerator": "НумераторДокументов",
+        "Sequence": "Последовательность",
+        "Bot": "Бот",
+        "Style": "Стиль",
+        "StyleItem": "ЭлементСтиля",
+        "Language": "Язык",
+        "Interface": "Интерфейс",
     }
 
     # Платформенные типы
@@ -2203,8 +2474,11 @@ class Config1CParser:
                     target_name = "МодульМенеджера.bsl"
                 elif module.module_type == "ValueManagerModule":
                     target_name = "МодульМенеджераЗначения.bsl"
-                elif module.module_type in ("CommonModule", "WebServiceModule"):
+                elif module.module_type in ("CommonModule", "WebServiceModule", "HTTPServiceModule",
+                                            "IntegrationServiceModule", "BotModule", "WebSocketClientModule"):
                     target_name = "Модуль.bsl"
+                elif module.module_type == "CommandModule" and obj.object_type == "ОбщаяКоманда":
+                    target_name = "МодульКоманды.bsl"
                 elif module.module_type.startswith("FormModule") and obj.object_type == "ОбщаяФорма":
                     # Общая форма: объект и есть форма (CommonForms/<Имя>/Ext/Form/Module.bsl)
                     target_name = "МодульФормы.bsl"
@@ -2235,6 +2509,14 @@ class Config1CParser:
                     target_name = "МодульНабораЗаписей.bsl"
                 else:
                     target_name = f"{module.module_type}.bsl"
+
+                # Модули вложенных объектов (таблицы и кубы внешнего источника данных):
+                # префикс с именем вложенного объекта, иначе модули разных таблиц совпадут по имени
+                parts = Path(old_path).parts
+                for i, part in enumerate(parts[:-1]):
+                    if part in ("Tables", "Cubes", "DimensionTables") and i + 1 < len(parts) - 1:
+                        target_name = f"{parts[i + 1]}.{target_name}"
+                        break
 
                 target = obj_dir / target_name
 

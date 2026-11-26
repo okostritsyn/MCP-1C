@@ -7,7 +7,7 @@ import hmac
 import json
 import requests
 from qdrant_client import QdrantClient
-from qdrant_client.models import Filter, Prefetch, FusionQuery, Fusion, FieldCondition, MatchValue
+from qdrant_client.models import Filter, Prefetch, FusionQuery, Fusion, FieldCondition, MatchValue, MatchAny
 from typing import Dict, Any, List, Literal
 from pydantic import BaseModel, Field
 from datetime import datetime, timezone
@@ -127,7 +127,11 @@ def find_procedures_by_name(name: str, object_type: str | None = None, object_na
     return found
 
 
-def find_objects_by_name(query: str, object_type: str | None = None) -> List[tuple]:
+# Оформление и интерфейс без данных и кода: в search_1c_objects - только при явном object_type
+SEARCH_EXCLUDED_TYPES = ("ОбщаяКартинка", "Интерфейс", "Стиль", "ЭлементСтиля", "Язык", "ЦветПалитры")
+
+
+def find_objects_by_name(query: str, object_type: str | None = None, exclude_types=()) -> List[tuple]:
     """Объекты, у которых имя или синоним совпадает с запросом (без учёта регистра).
     Возвращает [(ранг, payload-элемент кеша)], ранг: 0 - имя целиком, 1 - синоним целиком,
     2 - имя/синоним начинается с запроса, 3 - содержит запрос, 4 - содержит все слова запроса."""
@@ -139,6 +143,8 @@ def find_objects_by_name(query: str, object_type: str | None = None) -> List[tup
     hits = []
     for o in _name_index(COLLECTION_OBJECTS, ["object_type", "object_name", "friendly_name"]):
         if object_type and o.get("object_type") != object_type:
+            continue
+        if not object_type and o.get("object_type") in exclude_types:
             continue
         name = (o.get("object_name") or "").lower()
         syn = (o.get("friendly_name") or "").lower()
@@ -453,7 +459,7 @@ def search_in_modules(query: str, object_type: str = None, object_name: str = No
         raise
 
 
-def search_in_objects(query: str, object_type: str = None, limit: int = 10):
+def search_in_objects(query: str, object_type: str = None, limit: int = 10, exclude_types=()):
     """Поиск в объектах с использованием мультивекторного поиска"""
     try:
         query_embedding = get_query_embedding(query)
@@ -462,6 +468,10 @@ def search_in_objects(query: str, object_type: str = None, limit: int = 10):
         if object_type:
             query_filter = Filter(must=[
                 FieldCondition(key="object_type", match=MatchValue(value=object_type))
+            ])
+        elif exclude_types:
+            query_filter = Filter(must_not=[
+                FieldCondition(key="object_type", match=MatchAny(any=list(exclude_types)))
             ])
         
         prefetch_list = [
@@ -673,12 +683,18 @@ def get_object_metadata(
             if sources:
                 output.append(f"**Источники ({len(sources)}):**")
                 for src in sources:
-                    output.append(f"- {src}")
+                    output.append(f"- {src}{_all_of_kind_suffix(src)}")
             shown = {"Событие", "Обработчик", "Источники", "Метод"}
             for key, value in properties.items():
-                if key in shown or value in ("", None):
+                if key in shown or value in ("", None, []):
                     continue
-                output.append(f"**{key}:** {value}")
+                if isinstance(value, list):
+                    output.append(f"**{key} ({len(value)}):**")
+                    output.extend(f"- {v}" for v in value[:PROPERTY_LIST_SHOWN])
+                    if len(value) > PROPERTY_LIST_SHOWN:
+                        output.append(f"- … ещё {len(value) - PROPERTY_LIST_SHOWN}")
+                else:
+                    output.append(f"**{key}:** {value}")
             output.append("")
 
         # ====================================================================
@@ -922,6 +938,23 @@ PLATFORM_EVENT_HANDLERS = {
     "ПриЧтенииНаСервере", "ОбработкаВыбора", "ОбработкаКоманды", "ПриНачалеРаботыСистемы",
     "ПриЗавершенииРаботыСистемы", "ПередНачаломРаботыСистемы", "ПередЗавершениемРаботыСистемы",
     "ПриКомпоновкеРезультата", "ПриЗагрузкеДанныхИзНастроекНаСервере", "ПередЗагрузкойДанныхИзНастроекНаСервере",
+    # модули сеанса, приложения, внешнего соединения
+    "УстановкаПараметровСеанса", "ОбработкаВнешнегоСобытия", "ОбработкаОтображенияОшибки",
+    "ОбработкаЗапускаКлиентскогоПриложения", "ОбработкаОшибкиВыполненияНаСервере",
+    # модуль менеджера
+    "ОбработкаПолученияСпискаПредставлений", "ПриПолученииДанныхВыбораИзСписка",
+    # модули объектов прочих видов: планы обмена, бизнес-процессы, задачи, план счетов, регистры
+    "ПриОтправкеДанныхПодчиненному", "ПриОтправкеДанныхГлавному", "ПриПолученииДанныхОтПодчиненного",
+    "ПриПолученииДанныхОтГлавного", "ПриКонфликтеДанных",
+    "ПередСтартом", "ПриСтарте", "ПриЗавершении", "ПередСозданиемЗадач", "ПриСозданииЗадач",
+    "ПередВыполнением", "ПриВыполнении", "ПередВыполнениемИнтерактивно", "ПриВыполненииИнтерактивно",
+    "ПередСтартомИнтерактивно", "ПриСтартеИнтерактивно", "ОбработкаПроверкиУсловия",
+    "ПриФормированииОтложенногоПроведения",
+    # события форм (управляемых и обычных), которые не совпадают с событиями объектов
+    "ОбработкаПроверкиЗаполненияНаСервере", "ПриСохраненииДанныхВНастройкахНаСервере",
+    "ОбработкаАктивизацииОбъекта", "ВнешнееСобытие", "ОбработкаЗаписиНового", "ОбработкаЗаписиНовогоОбъекта",
+    "ПриИзмененииПараметров", "ОбработкаНавигационнойСсылки", "ПриПовторномОткрытии", "ПередОткрытием",
+    "ОбновлениеОтображения",
 }
 
 INDEXED_VALUES = ("Индексировать", "Индексировать с доп. упорядочиванием", "Index", "IndexWithAdditionalOrder")
@@ -1806,7 +1839,8 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
 
     Args:
         query: Текст запроса для поиска объекта
-        object_type: Фильтр по типу объекта (Справочник, Документ, РегистрСведений и т.д.)
+        object_type: Фильтр по типу объекта (Справочник, Документ, РегистрСведений и т.д.).
+            Без него не ищутся картинки, стили, интерфейсы и языки - для них укажите тип явно
         limit: Максимальное количество результатов (по умолчанию 5)
     
     Returns:
@@ -1819,7 +1853,7 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
                       4: "имя/синоним содержит все слова запроса"}
         # 1. Совпадение по имени/синониму (без учёта регистра)
         name_hits = []
-        for rank, hit in find_objects_by_name(query, object_type)[:limit]:
+        for rank, hit in find_objects_by_name(query, object_type, SEARCH_EXCLUDED_TYPES)[:limit]:
             payload = get_object_by_name(hit['object_type'], hit['object_name'])
             if payload:
                 name_hits.append((payload, rank_names[rank]))
@@ -1828,7 +1862,7 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
         results = []
         if len(name_hits) < limit:
             seen = {(p['object_type'], p['object_name']) for p, _ in name_hits}
-            for r in search_in_objects(query, object_type, limit):
+            for r in search_in_objects(query, object_type, limit, SEARCH_EXCLUDED_TYPES):
                 key = (r.payload.get('object_type'), r.payload.get('object_name'))
                 if key not in seen:
                     results.append((r.payload, f"семантика, ранг RRF: {r.score:.3f}"))
@@ -2291,8 +2325,8 @@ def get_module_outline(object_type: str, object_name: str, module_name: str) -> 
         module_name: Имя модуля (МодульОбъекта, МодульМенеджера, Модуль, МодульФормы_<Форма>)
 
     Examples:
-        get_module_outline("ОбщийМодуль", "МодульSQL", "Модуль")
-        get_module_outline("Отчет", "КвоДокументовПоПриходуНаПоставщика", "МодульФормы_ФормаОтчета")
+        get_module_outline("ОбщийМодуль", "ОбщегоНазначения", "Модуль")
+        get_module_outline("Отчет", "ОстаткиТоваров", "МодульФормы_ФормаОтчета")
     """
     try:
         module, error = _resolve_module(object_type, object_name, module_name)
@@ -2331,9 +2365,9 @@ def get_module_full_code(object_type: str, object_name: str, module_name: str,
         Код модуля (или выбранных процедур) со статистикой.
 
     Examples:
-        get_module_full_code("Обработка", "ВесовойКонтроль", "МодульОбъекта")
-        get_module_full_code("ОбщийМодуль", "МодульSQL", "Модуль", procedures=["ВыполнитьЗапрос"])
-        get_module_full_code("ОбщийМодуль", "МодульSQL", "Модуль", from_line=2300, to_line=2381)
+        get_module_full_code("Обработка", "ЗагрузкаДанных", "МодульОбъекта")
+        get_module_full_code("ОбщийМодуль", "ОбщегоНазначения", "Модуль", procedures=["ЗначениеРеквизитаОбъекта"])
+        get_module_full_code("ОбщийМодуль", "ОбщегоНазначения", "Модуль", from_line=2300, to_line=2381)
     """
     try:
         target_module, error = _resolve_module(object_type, object_name, module_name)
@@ -2689,9 +2723,9 @@ def _call_graph() -> Dict[str, Any]:
     by_obj_proc: Dict[tuple, List[Dict[str, Any]]] = {}  # (объект, процедура) -> процедуры
     by_module: Dict[tuple, set] = {}                    # (тип, объект, модуль) -> имена процедур
     globals_: Dict[str, List[Dict[str, Any]]] = {}       # экспортные процедуры модулей приложения (D5)
+    global_common = _global_common_modules()             # и глобальных общих модулей
     for p in items:
-        if (p.get("object_type") == "Конфигурация" and p.get("is_export")
-                and p.get("module_name") in _GLOBAL_MODULES):
+        if _is_global_method(p, global_common):
             globals_.setdefault((p.get("procedure_name") or "").lower(), []).append(p)
         for call in p.get("calls_to") or []:
             by_call.setdefault(call.lower(), []).append(p)
@@ -2700,13 +2734,33 @@ def _call_graph() -> Dict[str, Any]:
         by_module.setdefault((p.get("object_type"), p.get("object_name"), p.get("module_name")), set()).add(name)
     _call_graph_cache.clear()
     _call_graph_cache.update({"items": items, "by_call": by_call, "by_obj_proc": by_obj_proc,
-                              "by_module": by_module, "globals": globals_})
+                              "by_module": by_module, "globals": globals_, "global_common": global_common})
     return _call_graph_cache
 
 
 _MODULE_PRIORITY = {"Модуль": 0, "МодульМенеджера": 1, "МодульОбъекта": 2}
 # Экспортные процедуры этих модулей конфигурации доступны без имени модуля из любого места
 _GLOBAL_MODULES = ("МодульОбычногоПриложения", "МодульУправляемогоПриложения", "МодульВнешнегоСоединения")
+
+
+def _global_common_modules() -> set:
+    """Общие модули со свойством «Глобальный»: их экспортные методы вызываются без имени модуля."""
+    result = set()
+    for o in _name_index(COLLECTION_OBJECTS, ["object_type", "object_name", "properties"]):
+        if o.get("object_type") != "ОбщийМодуль":
+            continue
+        value = str((o.get("properties") or {}).get("Глобальный", "")).strip().lower()
+        if value in ("true", "истина", "да"):
+            result.add(o.get("object_name"))
+    return result
+
+
+def _is_global_method(p: Dict[str, Any], global_common: set) -> bool:
+    if not p.get("is_export"):
+        return False
+    if p.get("object_type") == "Конфигурация":
+        return p.get("module_name") in _GLOBAL_MODULES
+    return p.get("object_type") == "ОбщийМодуль" and p.get("object_name") in global_common
 
 
 def _resolve_callees(proc: Dict[str, Any]) -> List[tuple]:
@@ -2761,15 +2815,34 @@ def _find_callers(target: Dict[str, Any]) -> List[Dict[str, Any]]:
         elif (t_module == "МодульОбъекта" and p_module.startswith("МодульФормы")
               and name.lower() not in g["by_module"].get((t_type, obj, p_module), set())):
             callers[_proc_key(p)] = p
-    # 3. Экспортная процедура модуля приложения - глобальный метод: вызов без точки из любого модуля,
-    #    в котором нет своей процедуры с таким именем
-    if t_type == "Конфигурация" and target.get("is_export") and t_module in _GLOBAL_MODULES:
+    # 3. Экспортная процедура модуля приложения или глобального общего модуля - глобальный метод:
+    #    вызов без точки из любого модуля, в котором нет своей процедуры с таким именем
+    if _is_global_method(target, g["global_common"]):
         for p in g["by_call"].get(name.lower(), []):
             own = g["by_module"].get((p.get("object_type"), p.get("object_name"), p.get("module_name")), set())
             if name.lower() not in own:
                 callers[_proc_key(p)] = p
     return sorted(callers.values(), key=lambda p: (p.get("object_type") or "", p.get("object_name") or "",
                                                    p.get("module_name") or "", p.get("start_line") or 0))
+
+
+ALL_OF_KIND = " (все)"
+ALL_OF_KIND_SHOWN = 30
+PROPERTY_LIST_SHOWN = 50
+
+
+def _all_of_kind_suffix(source: str) -> str:
+    """Источник «Документ (все)» (подписка на набор типов): перечень объектов этого вида в индексе."""
+    if not source.endswith(ALL_OF_KIND):
+        return ""
+    kind = source[:-len(ALL_OF_KIND)]
+    names = sorted(o.get("object_name") or "" for o in _name_index(COLLECTION_OBJECTS, ["object_type", "object_name"])
+                   if o.get("object_type") == kind)
+    if not names:
+        return ""
+    shown = ", ".join(names[:ALL_OF_KIND_SHOWN])
+    rest = f" и ещё {len(names) - ALL_OF_KIND_SHOWN}" if len(names) > ALL_OF_KIND_SHOWN else ""
+    return f": {len(names)} - {shown}{rest}"
 
 
 def _platform_callers(target: Dict[str, Any]) -> List[str]:
@@ -2950,7 +3023,7 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
     Без учёта регистра. Ответ: объект, модуль, процедура, номер строки (как в файле), строка ±context.
 
     mode:
-      "substring" - точная подстрока: 'exec [dbo].[ДвижениеТовара', 'ОтгрузкаСчетовЯщиками';
+      "substring" - точная подстрока: 'exec [dbo].[ИмяПроцедуры', 'ЦенаНоменклатуры';
       "words"     - строка содержит все слова (в любом порядке): 'принятым товарам';
       "regex"     - регулярное выражение Python: 'Перем\\s+ОбъектВК'.
 
@@ -2965,8 +3038,8 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
         context: строк контекста до и после (0-3)
 
     Examples:
-        search_code_text("exec [dbo].[ДвижениеТовара")
-        search_code_text("ОтгрузкаСчетовЯщиками", object_name="ВолныСборки")
+        search_code_text("exec [dbo].[ИмяПроцедуры")
+        search_code_text("ЦенаНоменклатуры", object_name="ЦенообразованиеСервер")
         search_code_text("по принятым товарам", mode="words")
     """
     try:
@@ -3067,12 +3140,12 @@ def find_sql_usage(name: str | None = None, object_name: str | None = None, limi
     Текст самой процедуры SQL здесь не показывается.
 
     Args:
-        name: имя хранимой процедуры/функции SQL без схемы (ДвижениеТовара, udf_GetTypeObjects)
+        name: имя хранимой процедуры/функции SQL без схемы (ИмяПроцедуры, udf_ИмяФункции)
         object_name: только в этом объекте 1С
         limit: сколько строк (или объектов SQL в сводке) показать
 
     Examples:
-        find_sql_usage("ДвижениеТовара")
+        find_sql_usage("ИмяПроцедуры")
         find_sql_usage()
     """
     try:
@@ -3173,12 +3246,12 @@ def analyze_procedure_calls(
         direction: "callers" - кто вызывает, "callees" - что вызывает, "both" - оба списка
         depth: глубина цепочки 1-3 (callers на глубину 2 - вызывающие вызывающих)
         limit: максимум узлов в каждом дереве; при большем числе вызывающих - группировка по модулям
-        caller_filter: только вызывающие, у которых "Тип.Объект" содержит подстроку (напр. "РазмещениеПеремещения")
+        caller_filter: только вызывающие, у которых "Тип.Объект" содержит подстроку (напр. "ЗаказКлиента")
 
     Examples:
-        analyze_procedure_calls("ОбщийМодуль", "МодульSQL", "ВыполнитьЗапрос", direction="callers")
-        analyze_procedure_calls("Отчет", "ОтчетПоПотребности", "СформироватьИсточникДанных_v2_Box",
-                                direction="callers", depth=3)
+        analyze_procedure_calls("ОбщийМодуль", "ОбщегоНазначения", "ЗначениеРеквизитаОбъекта", direction="callers")
+        analyze_procedure_calls("Документ", "РеализацияТоваровУслуг", "ОбработкаПроведения",
+                                direction="callees", depth=3)
     """
     try:
         depth = max(1, min(int(depth or 1), 3))

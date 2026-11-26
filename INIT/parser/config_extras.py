@@ -185,7 +185,14 @@ EVENT_MAP = {
     "OnReadAtServer": "ПриЧтенииНаСервере", "OnSetNewNumber": "ПриУстановкеНовогоНомера",
     "OnSetNewCode": "ПриУстановкеНовогоКода", "ChoiceDataGetProcessing": "ОбработкаПолученияДанныхВыбора",
     "FormGetProcessing": "ОбработкаПолученияФормы", "PresentationGetProcessing": "ОбработкаПолученияПредставления",
+    "PresentationFieldsGetProcessing": "ОбработкаПолученияПолейПредставления",
+    "OnSendDataToSlave": "ПриОтправкеДанныхПодчиненному", "OnSendDataToMaster": "ПриОтправкеДанныхГлавному",
+    "OnReceiveDataFromSlave": "ПриПолученииДанныхОтПодчиненного",
+    "OnReceiveDataFromMaster": "ПриПолученииДанныхОтГлавного",
+    "BeforeStart": "ПередСтартом", "OnStart": "ПриСтарте", "OnComplete": "ПриЗавершении",
+    "BeforeExecute": "ПередВыполнением", "OnExecute": "ПриВыполнении",
 }
+# Событие, которого нет в EVENT_MAP, выводится как есть (английское имя из выгрузки)
 
 
 def method_to_ru(method: str) -> str:

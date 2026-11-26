@@ -3660,6 +3660,206 @@ def _sql_called_from(target: Dict[str, Any]) -> List[str]:
     return out
 
 
+# ========================================
+# Формы: структура (этап 5), привязки обработчиков, откуда открывается
+# ========================================
+def _form_name_for_module(object_type: str, object_name: str, module_name: str) -> str | None:
+    if not (module_name or "").startswith("МодульФормы"):
+        return None
+    if object_type == "ОбщаяФорма":
+        return object_name
+    return module_name[len("МодульФормы_"):] if module_name.startswith("МодульФормы_") else None
+
+
+def _form_structure(object_type: str, object_name: str, form_name: str):
+    obj = get_object_by_name(object_type, object_name) or {}
+    structures = obj.get("form_structures")
+    if structures is None:
+        return None, None
+    st = next((f for f in structures if (f.get("form") or "").lower() == (form_name or "").lower()), None)
+    return obj, st
+
+
+def _form_bindings(st: Dict[str, Any], procedure: str) -> List[str]:
+    """Где в форме процедура привязана: события формы и основного реквизита, события элементов, команды."""
+    p = procedure.lower()
+    out = []
+    for e in st.get("events", []):
+        if e.get("handler", "").lower() == p:
+            src = e.get("source") or "форма"
+            out.append(f"событие «{e['event']}» ({src})" + (f", расширение: {e['call_type']}" if e.get("call_type") else ""))
+    for el in st.get("elements", []):
+        for e in el.get("events", []):
+            if e.get("handler", "").lower() == p:
+                label = f"«{el['title']}» ({el['name']})" if el.get("title") else el["name"]
+                out.append(f"{el.get('type', 'элемент')} {label}: событие «{e['event']}»"
+                           + (f", расширение: {e['call_type']}" if e.get("call_type") else ""))
+    for c in st.get("commands", []):
+        if (c.get("handler") or "").lower() == p:
+            buttons = ", ".join((f"«{b['title']}» ({b['name']})" if b.get("title") else b["name"])
+                                + (f" на {b['panel']}" if b.get("panel") else "") for b in c.get("buttons", []))
+            name = c.get("name") or c.get("panel") or ""
+            out.append(f"команда {name}".strip() + (f" «{c['title']}»" if c.get("title") else "")
+                       + (f": кнопки {buttons}" if buttons else " (кнопок нет)"))
+    return out
+
+
+def _form_opened_from(object_type: str, object_name: str, form_name: str, limit: int = 40) -> List[str]:
+    """Места кода, где форма открывается/получается по имени (динамические имена не находятся)."""
+    eng = metadata_tools.ENGLISH_NAMES.get(object_type, ("", ""))[0]
+    f = re.escape(form_name)
+    patterns = []
+    if object_type == "ОбщаяФорма":
+        patterns.append(rf'"(?:ОбщаяФорма|CommonForm)\.{f}"')
+        patterns.append(rf'(?:ПолучитьОбщуюФорму|GetCommonForm)\s*\(\s*"{f}"')
+    else:
+        kinds = "|".join(re.escape(k) for k in (object_type, eng) if k)
+        patterns.append(rf'"(?:{kinds})\.{re.escape(object_name)}\.(?:Форма|Form)\.{f}"')
+    full = re.compile("|".join(patterns), re.IGNORECASE)
+    hits = [h for h in _code_search(full) if not h["text"].strip().startswith("//")]
+    if object_type != "ОбщаяФорма":
+        own = re.compile(rf'(?:ПолучитьФорму|GetForm|ОткрытьФорму|OpenForm|ОткрытьФормуМодально)\s*\(\s*"{f}"',
+                         re.IGNORECASE)
+        hits += [h for h in _code_search(own, object_type, object_name) if not h["text"].strip().startswith("//")]
+    result = []
+    for h in hits:
+        label = (f"{h['object_type']}.{h['object_name']}.{h['module_name']}" + (f".{h['proc']}" if h["proc"] else "")
+                 + f" стр. {h['line']}")
+        if label not in result:
+            result.append(label)
+    return result[:limit] + ([f"… ещё {len(result) - limit}"] if len(result) > limit else [])
+
+
+@tool
+def get_form_structure(object_type: str, object_name: str, form_name: str | None = None,
+                       section: Literal["all", "events", "elements", "commands", "attributes"] = "all") -> str:
+    """Структура формы (управляемой или обычной): события формы, элементы с обработчиками, команды и кнопки,
+    реквизиты, параметры, страницы, обработчики без процедуры в модуле, откуда форма открывается в коде,
+    для чего форма основная (DefaultObjectForm и т.п.).
+
+    Без form_name - список форм объекта: вид (управляемая/обычная), заголовок, назначение по умолчанию.
+    Для обычных форм (Form.bin) - то, что хранится в форме: имена событий восстановлены по кодам.
+
+    Args:
+        object_type: Тип объекта (Документ, Обработка, ОбщаяФорма, ...)
+        object_name: Имя объекта
+        form_name: Имя формы (для ОбщаяФорма - не нужно)
+        section: all | events (события и обработчики) | elements | commands | attributes
+
+    Examples:
+        get_form_structure("Документ", "РеализацияТоваровУслуг")
+        get_form_structure("Документ", "РеализацияТоваровУслуг", "ФормаДокумента", section="events")
+    """
+    try:
+        obj = get_object_by_name(object_type, object_name)
+        if not obj:
+            return f"❌ Объект {object_type}.{object_name} не найден"
+        structures = obj.get("form_structures")
+        if structures is None:
+            return ("Структуры форм в индексе нет: конфигурация загружена старым парсером "
+                    "(нужна переиндексация). Модули форм: list_object_modules.")
+        if object_type == "ОбщаяФорма" and not form_name:
+            form_name = object_name
+        defaults = obj.get("default_forms") or {}
+        if not form_name:
+            out = [f"# Формы {object_type}.{object_name}: {len(structures)}", ""]
+            for st in structures:
+                handlers = len(st.get("events", [])) + sum(len(e.get("events", [])) for e in st.get("elements", [])) \
+                    + sum(1 for c in st.get("commands", []) if c.get("handler"))
+                line = (f"- **{st['form']}** ({'управляемая' if st.get('kind') == 'managed' else 'обычная'})"
+                        + (f" «{st['title']}»" if st.get("title") else "")
+                        + (f", основная: {', '.join(st['default_for'])}" if st.get("default_for") else "")
+                        + f"; элементов {len(st.get('elements', []))}, обработчиков {handlers}"
+                        + (f", нет в модуле: {len(st['missing_handlers'])}" if st.get("missing_handlers") else ""))
+                out.append(line)
+            other = {k: v for k, v in defaults.items() if v.startswith("ОбщаяФорма.")}
+            if other:
+                out.append("")
+                out.append("Общие формы по умолчанию: " + ", ".join(f"{k} - {v}" for k, v in other.items()))
+            out += ["", "💡 Структура формы: get_form_structure(тип, имя, \"ИмяФормы\")"]
+            return "\n".join(out)
+
+        st = next((f for f in structures if (f.get("form") or "").lower() == form_name.lower()), None)
+        if not st:
+            return (f"❌ Формы «{form_name}» у {object_type}.{object_name} нет. Формы: "
+                    + ", ".join(f["form"] for f in structures))
+        kind = "управляемая (Form.xml)" if st.get("kind") == "managed" else "обычная (Form.bin)"
+        out = [f"# 🖼️ Форма {object_type}.{object_name}.{st['form']} - {kind}"]
+        if st.get("title"):
+            out.append(f"Заголовок: {st['title']}")
+        if st.get("form_kind"):
+            out.append(f"Вид: {st['form_kind']}")
+        out.append("Основная форма объекта: " + (", ".join(st["default_for"]) if st.get("default_for") else "нет"))
+        module = f"МодульФормы_{st['form']}" if object_type != "ОбщаяФорма" else "МодульФормы"
+        out.append(f"Модуль: {module}")
+        if st.get("missing_handlers"):
+            out.append(f"⚠️ Обработчики без процедуры в модуле ({len(st['missing_handlers'])}): "
+                       + ", ".join(st["missing_handlers"]))
+        out.append("")
+        if section in ("all", "events"):
+            out.append(f"## События формы ({len(st.get('events', []))})")
+            out += [f"- {e['event']} → {e['handler']}" + (f" ({e['source']})" if e.get("source") else "")
+                    + (f" [расширение: {e['call_type']}]" if e.get("call_type") else "") for e in st.get("events", [])]
+            out.append("")
+        if section in ("all", "events", "elements"):
+            elements = st.get("elements", [])
+            shown = elements if section == "elements" else [e for e in elements if e.get("events") or e.get("pages")]
+            out.append(f"## Элементы ({len(elements)}" + ("" if section == "elements" else ", с обработчиками")
+                       + f": {len(shown)})")
+            for el in shown[:300]:
+                line = f"- {el.get('type', '')} **{el['name']}**" + (f" «{el['title']}»" if el.get("title") else "")
+                if el.get("data_path"):
+                    line += f" [{el['data_path']}]"
+                if el.get("parent"):
+                    line += f" в {el['parent']}"
+                if el.get("events"):
+                    line += ": " + ", ".join(f"{e['event']} → {e['handler']}" for e in el["events"])
+                if el.get("pages"):
+                    line += "; страницы: " + ", ".join(p["name"] + (f" «{p['title']}»" if p.get("title") and
+                                                                    p["title"] != p["name"] else "")
+                                                       for p in el["pages"])
+                out.append(line)
+            if len(shown) > 300:
+                out.append(f"… ещё {len(shown) - 300}")
+            out.append("")
+        if section in ("all", "commands"):
+            cmds = [c for c in st.get("commands", []) if section == "commands" or c.get("handler")]
+            out.append(f"## Команды ({len(cmds)})" if section == "commands" else
+                       f"## Команды ({len(st.get('commands', []))}, с обработчиками: {len(cmds)})")
+            for c in cmds[:200]:
+                line = f"- {c.get('name') or c.get('panel', '')}" + (f" «{c['title']}»" if c.get("title") else "")
+                if c.get("handler"):
+                    line += f" → {c['handler']}"
+                elif c.get("standard_action"):
+                    line += f" → стандартное действие «{c['standard_action']}»"
+                elif c.get("kind"):
+                    line += f" ({c['kind']})"
+                if c.get("buttons"):
+                    line += "; кнопки: " + ", ".join((f"«{b['title']}»" if b.get("title") else b["name"])
+                                                     for b in c["buttons"])
+                out.append(line)
+            out.append("")
+        if section in ("all", "attributes"):
+            out.append(f"## Реквизиты ({len(st.get('attributes', []))})")
+            out += [f"- {a['name']}: {a.get('type', '')}" + (" (основной)" if a.get("main") else "")
+                    + (f"; колонки: {', '.join(a['columns'][:20])}" if a.get("columns") else "")
+                    for a in st.get("attributes", [])]
+            if st.get("parameters"):
+                out.append(f"## Параметры ({len(st['parameters'])})")
+                out += [f"- {p['name']}: {p.get('type', '')}" + (" (ключевой)" if p.get("key") else "")
+                        for p in st["parameters"]]
+            out.append("")
+        if section == "all":
+            opened = _form_opened_from(object_type, object_name, st["form"])
+            out.append(f"## Где открывается в коде ({len(opened)})")
+            out += [f"- {o}" for o in opened] or ["- по имени формы в коде не найдено (динамическое имя или "
+                                                  "открытие по умолчанию)"]
+        return "\n".join(out)
+    except Exception as e:
+        logger.exception("get_form_structure")
+        return f"❌ Ошибка: {e}"
+
+
 @tool
 def analyze_procedure_calls(
     object_type: str,
@@ -3715,6 +3915,7 @@ def analyze_procedure_calls(
         output = [f"🔍 Граф вызовов: {_proc_label(target)}",
                   f"📝 {target.get('signature', '')}", ""]
         callers_count = None
+        form_name, form_st = None, None
         if direction in ("callees", "both"):
             output.append(f"🔗 Вызывает ({len(target.get('calls_to') or [])} вызовов, глубина {depth}):")
             output += _walk_calls(target, "callees", depth, limit)
@@ -3729,6 +3930,16 @@ def analyze_procedure_calls(
                                     for c in direct)
                 filt = f", фильтр «{caller_filter}»; всего по конфигурации {len(direct)}"
             shown_direct = callers_count
+            form_name = _form_name_for_module(target.get("object_type"), target.get("object_name"),
+                                              target.get("module_name"))
+            form_obj, form_st = (_form_structure(target.get("object_type"), target.get("object_name"), form_name)
+                                 if form_name else (None, None))
+            bindings = _form_bindings(form_st, target.get("procedure_name") or "") if form_st else []
+            if bindings:
+                output.append(f"⚙️ Обработчик формы {form_name} ({len(bindings)}):")
+                output += [f"   ← {b}" for b in bindings]
+                output.append("")
+                callers_count += len(bindings)
             platform = _platform_callers(target)
             if platform:
                 output.append(f"⚙️ Вызывает платформа ({len(platform)}):")
@@ -3765,9 +3976,13 @@ def analyze_procedure_calls(
             elif module.startswith(("МодульСеанса", "МодульОбычногоПриложения", "МодульУправляемогоПриложения")):
                 output.append("ℹ️ Модуль конфигурации: обработчики событий (УстановкаПараметровСеанса, "
                               "ПриНачалеРаботыСистемы...) вызываются платформой.")
+            elif module.startswith("МодульФормы") and direction in ("callers", "both") and form_st is not None:
+                output.append(f"⚠️ Процедура не привязана к событиям, элементам и командам формы {form_name} "
+                              "и не вызывается из кода. Проверьте вызов по имени: ОписаниеОповещения(\"Имя\", "
+                              "ЭтаФорма), ПодключитьОбработчикОжидания(\"Имя\"), Выполнить() - search_code_text.")
             elif module.startswith(("МодульФормы", "МодульКоманды")):
-                output.append("ℹ️ Процедура модуля формы: обработчики событий формы и элементов вызываются платформой "
-                              "(для обычной формы - в Form.bin, для управляемой - в Form.xml).")
+                output.append("ℹ️ Процедура модуля формы или команды: обработчики событий вызываются платформой "
+                              "(структура формы: get_form_structure).")
             else:
                 output.append("⚠️ Вызовов по коду не найдено. Проверьте то, что граф не видит: вызов через переменную "
                               "(Объект.Метод()), ОписаниеОповещения(\"Имя\"), подписки, регламентные задания, "

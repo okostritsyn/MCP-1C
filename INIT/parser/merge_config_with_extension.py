@@ -522,7 +522,56 @@ class IntelligentConfigMerger:
                 main_data.get("Значения", []),
                 ext_data.get("Значения", [])
             )
-        
+
+        # Структура форм: формы расширения добавляются, у заимствованных - перехваты (callType) расширения
+        if main_data.get("СтруктураФорм") or ext_data.get("СтруктураФорм"):
+            result["СтруктураФорм"] = self._merge_form_structures(
+                main_data.get("СтруктураФорм", []), ext_data.get("СтруктураФорм", []))
+
+        # Остальные поля (реквизиты форм, СКД, обработчик/источники подписки, формы по умолчанию и новые поля
+        # парсера) раньше терялись у объектов, заимствованных расширением
+        for key in set(main_data) | set(ext_data):
+            if key in result:
+                continue
+            main_val, ext_val = main_data.get(key), ext_data.get(key)
+            if isinstance(main_val, list) and isinstance(ext_val, list):
+                seen = {json.dumps(x, ensure_ascii=False, sort_keys=True) for x in main_val}
+                result[key] = main_val + [x for x in ext_val
+                                          if json.dumps(x, ensure_ascii=False, sort_keys=True) not in seen]
+            elif isinstance(main_val, dict) and isinstance(ext_val, dict):
+                result[key] = {**main_val, **ext_val}
+            else:
+                result[key] = ext_val if ext_val not in (None, "", [], {}) else main_val
+
+        return result
+
+    @staticmethod
+    def _merge_form_structures(main: List[Dict], ext: List[Dict]) -> List[Dict]:
+        """Формы основной конфигурации + формы расширения. Для формы, которая есть в обеих (заимствованная),
+        к событиям основной формы добавляются обработчики расширения с call_type (Перед/После/Вместо),
+        новые элементы и команды расширения - к элементам и командам."""
+        result = [dict(f) for f in main]
+        by_name = {f.get("form"): f for f in result}
+        for ef in ext:
+            mf = by_name.get(ef.get("form"))
+            if mf is None:
+                result.append(ef)
+                continue
+            mf["events"] = list(mf.get("events", [])) + [e for e in ef.get("events", []) if e.get("call_type")]
+            elements = {e.get("name"): e for e in mf.get("elements", [])}
+            merged_elements = [dict(e) for e in mf.get("elements", [])]
+            by_el = {e.get("name"): e for e in merged_elements}
+            for el in ef.get("elements", []):
+                if el.get("name") not in elements:
+                    merged_elements.append(el)
+                else:
+                    extra = [e for e in el.get("events", []) if e.get("call_type")]
+                    if extra:
+                        by_el[el["name"]]["events"] = list(by_el[el["name"]].get("events", [])) + extra
+            mf["elements"] = merged_elements
+            commands = {c.get("name") for c in mf.get("commands", [])}
+            mf["commands"] = list(mf.get("commands", [])) + [c for c in ef.get("commands", [])
+                                                             if c.get("name") not in commands or c.get("call_type")]
         return result
     
     def _merge_attributes(self, main_attrs: List[Dict], ext_attrs: List[Dict]) -> List[Dict]:

@@ -44,6 +44,11 @@ def _maybe_inflate(data: bytes) -> bytes:
         return data
 
 
+def _stream_name(name: str) -> str:
+    """Имя потока до первого \0: у некоторых форм после него в атрибуте лежит мусор («module\0…»)."""
+    return (name or "").split("\x00", 1)[0]
+
+
 def _find_module(container) -> Optional[bytes]:
     """Поиск записи "module" (не контейнера) в контейнере и вложенных контейнерах."""
     for name, entry in container.files.items():
@@ -55,7 +60,7 @@ def _find_module(container) -> Optional[bytes]:
             found = _find_module(nested)
             if found is not None:
                 return found
-        elif name == "module":
+        elif _stream_name(name) == "module":
             return data
     return None
 
@@ -70,7 +75,7 @@ def _collect_streams(container, out: dict):
             nested.read(io.BytesIO(data))
             _collect_streams(nested, out)
         else:
-            out.setdefault(name, data)
+            out.setdefault(_stream_name(name), data)
 
 
 def read_form_description(bin_path: Path) -> Optional[str]:

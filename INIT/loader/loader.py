@@ -2072,6 +2072,9 @@ def process_objects_chunk_streaming(
                         "tabular_sections": tabular_sections,
                         # Этап D: реквизиты форм, СКД, регл. задания и подписки
                         "form_attributes": metadata.get('РеквизитыФорм', []),
+                        # Этап 5: структура форм (события, элементы, команды, реквизиты), формы по умолчанию
+                        "form_structures": metadata.get('СтруктураФорм', []),
+                        "default_forms": metadata.get('ФормыПоУмолчанию', {}),
                         "dcs": metadata.get('СКД', []),
                         "handler": metadata.get('Обработчик', ''),
                         "sources": metadata.get('Источники', []),
@@ -2573,6 +2576,9 @@ def process_objects_chunk_with_embeddings(
                         "tabular_sections": tabular_sections,
                         # Этап D: реквизиты форм, СКД, регл. задания и подписки
                         "form_attributes": metadata.get('РеквизитыФорм', []),
+                        # Этап 5: структура форм (события, элементы, команды, реквизиты), формы по умолчанию
+                        "form_structures": metadata.get('СтруктураФорм', []),
+                        "default_forms": metadata.get('ФормыПоУмолчанию', {}),
                         "dcs": metadata.get('СКД', []),
                         "handler": metadata.get('Обработчик', ''),
                         "sources": metadata.get('Источники', []),

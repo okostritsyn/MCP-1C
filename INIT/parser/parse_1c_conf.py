@@ -18,8 +18,11 @@ from form_bin_reader import read_form_module, read_form_description
 from config_extras import (
     DECL_START_RE, END_RE, parse_declaration, extract_sql_calls, build_type_id_map,
     ordinary_form_references, managed_form_attributes, template_type, parse_dcs, dcs_queries_module,
-    parse_scheduled_job, parse_event_subscription, form_event_handlers
+    parse_scheduled_job, parse_event_subscription, form_event_handlers, build_all_type_id_map
 )
+from form_bin_parser import parse_ordinary_form
+from form_xml_parser import parse_managed_form
+from form_codes import DEFAULT_FORM_PROPERTIES
 
 
 @dataclass
@@ -84,6 +87,9 @@ class ObjectInfo:
     handler: str = ""  # ОбщийМодуль.X.Процедура
     sources: List[str] = field(default_factory=list)  # источники подписки на событие
     event: str = ""  # событие подписки
+    # Этап 5: структура форм (события, элементы, команды, реквизиты) и формы по умолчанию
+    form_structures: List[Dict] = field(default_factory=list)
+    default_forms: Dict[str, str] = field(default_factory=dict)  # назначение -> форма
 
     
 
@@ -176,6 +182,8 @@ class Config1CParser:
         self.virtual_modules: Dict[str, str] = {}
         self._dcs_cache: Dict[str, Dict] = {}
         self._type_id_map: Dict[str, str] = {}
+        self._all_type_ids: Dict[str, str] = {}
+        self.form_stats = {'managed': 0, 'ordinary': 0, 'errors': 0, 'unknown': {}}
         self.config_name = ""
         self.config_synonym = ""
 
@@ -308,6 +316,7 @@ class Config1CParser:
         # Имя конфигурации и TypeId ссылочных типов (по ним обычные формы хранят типы реквизитов)
         self._read_configuration_props()
         self._type_id_map = build_type_id_map(self.config_dir, self.normalize_type)
+        self._all_type_ids = build_all_type_id_map(self.config_dir, self.normalize_type)
         print(f"TypeId ссылочных типов: {len(self._type_id_map)}")
 
         # Модули конфигурации (модуль сеанса, приложения, внешнего соединения) - D5
@@ -454,6 +463,11 @@ class Config1CParser:
         if unknown_dirs:
             print(f"⚠️ Папки выгрузки неизвестного вида пропущены: {', '.join(unknown_dirs)}")
 
+        fs = self.form_stats
+        if fs['managed'] or fs['ordinary'] or fs['errors']:
+            print(f"📋 Структура форм: управляемых {fs['managed']}, обычных {fs['ordinary']}, ошибок {fs['errors']}"
+                  + (f"; нераспознано: {sorted(fs['unknown'].items(), key=lambda x: -x[1])[:10]}"
+                     if fs['unknown'] else ""))
         print(f"✅ Всего объектов: {len(self.objects)}")
         self.save_results()
 
@@ -481,25 +495,44 @@ class Config1CParser:
         obj_info.event = metadata.get('event', '')
         if not obj_dir.is_dir():
             return
-        # Реквизиты форм (D2): управляемые Form.xml, обычные - поток "form" из Form.bin
+        # Формы по умолчанию (DefaultObjectForm, DefaultListForm, ...) из XML объекта
+        obj_info.default_forms = self._default_forms(obj_dir.parent / f"{obj_dir.name}.xml")
+        defaults_by_form: Dict[str, List[str]] = {}
+        for purpose, form in obj_info.default_forms.items():
+            defaults_by_form.setdefault(form, []).append(purpose)
+        # Реквизиты форм (D2) и структура форм (этап 5): управляемые Form.xml, обычные - поток "form" из Form.bin
         form_dirs = [obj_dir] if eng_type == 'CommonForms' else sorted(
             d for d in (obj_dir / "Forms").glob("*") if d.is_dir())
-        form_attrs = []
+        form_attrs, structures = [], []
         for form_dir in form_dirs:
             form_name = form_dir.name
             ext = form_dir / "Ext"
-            if (ext / "Form.xml").exists():
-                items = managed_form_attributes(ext / "Form.xml", self.normalize_type)
-            elif (ext / "Form.bin").exists():
-                try:
-                    items = ordinary_form_references(read_form_description(ext / "Form.bin") or "", self._type_id_map)
-                except Exception as e:
-                    print(f"  ⚠️ Реквизиты формы {ext / 'Form.bin'}: {e}")
-                    items = []
-            else:
-                items = []
+            items, structure = [], None
+            try:
+                if (ext / "Form.xml").exists():
+                    items = managed_form_attributes(ext / "Form.xml", self.normalize_type)
+                    structure = parse_managed_form(ext / "Form.xml", self.normalize_type)
+                elif (ext / "Form.bin").exists():
+                    text = read_form_description(ext / "Form.bin") or ""
+                    items = ordinary_form_references(text, self._type_id_map)
+                    structure = parse_ordinary_form(text, self._all_type_ids) if text else None
+            except Exception as e:
+                self.form_stats['errors'] += 1
+                print(f"  ⚠️ Форма {form_dir}: {e}")
             form_attrs += [{"form": form_name, **it} for it in items]
+            if structure:
+                self.form_stats[structure["kind"]] += 1
+                for u in structure.pop("unknown", []):
+                    self.form_stats['unknown'][u] = self.form_stats['unknown'].get(u, 0) + 1
+                structure = {"form": form_name, **structure}
+                if defaults_by_form.get(form_name):
+                    structure["default_for"] = defaults_by_form[form_name]
+                missing = self._missing_handlers(obj_info, form_name, eng_type, structure)
+                if missing:
+                    structure["missing_handlers"] = missing
+                structures.append(structure)
         obj_info.form_attributes = form_attrs
+        obj_info.form_structures = structures
         # СКД (D3)
         dcs_list = []
         templates_dir = obj_dir / "Templates"
@@ -512,6 +545,49 @@ class Config1CParser:
                     dcs_list.append({"template": tmpl_xml.stem, "fields": dcs.get("fields", []),
                                      "parameters": dcs.get("parameters", [])})
         obj_info.dcs = dcs_list
+
+    _DEFAULT_FORM_RE = re.compile(r"<((?:Default|Auxiliary)\w*Form)>([^<]+)</\1>")
+
+    def _default_forms(self, xml_file: Path) -> Dict[str, str]:
+        """{назначение: имя формы} из свойств объекта; общая форма - "ОбщаяФорма.X"."""
+        if not xml_file.exists():
+            return {}
+        try:
+            text = xml_file.read_text(encoding='utf-8-sig', errors='replace')
+        except OSError:
+            return {}
+        props = text.split('<ChildObjects>', 1)[0]
+        result = {}
+        for prop, value in self._DEFAULT_FORM_RE.findall(props):
+            value = value.strip()
+            if not value:
+                continue
+            m = re.match(r'^CommonForm\.(.+)$', value)
+            form = f"ОбщаяФорма.{m.group(1)}" if m else value.rsplit('.', 1)[-1]
+            result[DEFAULT_FORM_PROPERTIES.get(prop, prop)] = form
+        return result
+
+    @staticmethod
+    def _form_handlers(structure: Dict) -> List[str]:
+        names = [e["handler"] for e in structure.get("events", [])]
+        for el in structure.get("elements", []):
+            names += [e["handler"] for e in el.get("events", [])]
+        names += [c["handler"] for c in structure.get("commands", []) if c.get("handler")]
+        return names
+
+    def _missing_handlers(self, obj_info: ObjectInfo, form_name: str, eng_type: str, structure: Dict) -> List[str]:
+        """Процедуры, привязанные в форме, но отсутствующие в её модуле (обработчик удалён или переименован)."""
+        marker = f"{eng_type}/{obj_info.object_name}/Ext/Form" if eng_type == 'CommonForms' \
+            else f"/Forms/{form_name}/Ext/Form"
+        module = next((m for m in obj_info.modules
+                       if marker in str(m.file_path).replace("\\", "/") and m.module_type.startswith("FormModule")),
+                      None)
+        known = {p["name"].lower() for p in (module.procedures + module.functions)} if module else set()
+        missing = []
+        for name in self._form_handlers(structure):
+            if name.lower() not in known and name not in missing:
+                missing.append(name)
+        return missing
 
     def parse_object(self, obj_dir: Path, eng_type: str, rus_type: str, modules_cache: dict = None) -> ObjectInfo:
         """Парсинг одного объекта конфигурации"""
@@ -2532,8 +2608,12 @@ class Config1CParser:
             "dcs": "СКД",
             "handler": "Обработчик",
             "sources": "Источники",
-            "event": "Событие"
+            "event": "Событие",
+            "form_structures": "СтруктураФорм",
+            "default_forms": "ФормыПоУмолчанию"
         }
+        # Значения этих полей сохраняются как есть (вложенные ключи не переводятся)
+        RAW_FIELDS = {"form_structures", "default_forms"}
 
         # Перевод вложенных ключей
         INNER_MAP = {
@@ -2588,7 +2668,7 @@ class Config1CParser:
                 "comment", "properties", "standard_attributes", "owners", "based_on", 
                 "periodicity", "write_mode", "register_type", "register_records", 
                 "attributes", "tabular_sections", "resources", "dimensions", "enum_values",
-                "form_attributes", "dcs", "handler", "sources", "event"
+                "form_attributes", "dcs", "handler", "sources", "event", "form_structures", "default_forms"
             ]:
                 value = getattr(obj, field_name, None)
                 if not value:
@@ -2596,7 +2676,7 @@ class Config1CParser:
 
                 json_key = FIELD_MAP.get(field_name, field_name)
                 # применяем перевод вложенных ключей
-                metadata_dict[json_key] = translate_keys(value)
+                metadata_dict[json_key] = value if field_name in RAW_FIELDS else translate_keys(value)
 
             # Сохраняем JSON с русскими ключами
             with open(metadata_file, "w", encoding="utf-8") as f:

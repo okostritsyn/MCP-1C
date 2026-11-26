@@ -69,6 +69,51 @@ def build_type_id_map(config_dir: Path, normalize: Callable[[str], str]) -> Dict
     return result
 
 
+_GENERATED_KIND_RU = [  # длинные имена раньше коротких (ChartOfAccounts раньше Catalog и т.п.)
+    ("ChartOfCharacteristicTypes", "ПланВидовХарактеристик"), ("ChartOfCalculationTypes", "ПланВидовРасчета"),
+    ("ChartOfAccounts", "ПланСчетов"), ("InformationRegister", "РегистрСведений"),
+    ("AccumulationRegister", "РегистрНакопления"), ("AccountingRegister", "РегистрБухгалтерии"),
+    ("CalculationRegister", "РегистрРасчета"), ("DocumentJournal", "ЖурналДокументов"),
+    ("BusinessProcess", "БизнесПроцесс"), ("ExchangePlan", "ПланОбмена"), ("DataProcessor", "Обработка"),
+    ("Catalog", "Справочник"), ("Document", "Документ"), ("Report", "Отчет"), ("Enum", "Перечисление"),
+    ("Task", "Задача"), ("Constant", "Константа"), ("FilterCriterion", "КритерийОтбора"),
+    ("SettingsStorage", "ХранилищеНастроек"), ("Sequence", "Последовательность"),
+]
+_GENERATED_SUFFIX_RU = [
+    ("TabularSectionRow", "СтрокаТабличнойЧасти"), ("TabularSection", "ТабличнаяЧасть"),
+    ("RecordManager", "МенеджерЗаписи"), ("RecordSet", "НаборЗаписей"), ("RecordKey", "КлючЗаписи"),
+    ("ValueManager", "МенеджерЗначения"), ("RoutePointRef", "ТочкаМаршрутаСсылка"), ("Record", "Запись"),
+    ("Object", "Объект"), ("Manager", "Менеджер"), ("List", "Список"), ("Selection", "Выборка"), ("Ref", "Ссылка"),
+]
+
+
+def generated_type_name(name: str) -> str:
+    """DataProcessorObject.АРМУпаковки -> ОбработкаОбъект.АРМУпаковки (вид + категория по-русски)."""
+    kind_part, _, rest = name.partition(".")
+    for en, ru in _GENERATED_KIND_RU:
+        if kind_part.startswith(en):
+            suffix = kind_part[len(en):]
+            suffix_ru = next((r for e, r in _GENERATED_SUFFIX_RU if suffix == e), suffix)
+            return f"{ru}{suffix_ru}" + (f".{rest}" if rest else "")
+    return name
+
+
+def build_all_type_id_map(config_dir: Path, normalize: Callable[[str], str]) -> Dict[str, str]:
+    """TypeId всех генерируемых типов (Ref, Object, List, RecordManager, ...) для типов реквизитов обычных форм.
+    Ссылки - как в build_type_id_map ("Справочник.X"), остальное - "ОбработкаОбъект.X", "ДокументСписок.X"."""
+    result = {}
+    pattern = re.compile(r'<xr:GeneratedType name="([^"]+)" category="(\w+)">\s*<xr:TypeId>([0-9a-f-]{36})</xr:TypeId>')
+    for xml_file in Path(config_dir).glob("*/*.xml"):
+        try:
+            text = xml_file.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            continue
+        for name, category, guid in pattern.findall(text):
+            result[guid.lower()] = (normalize(name) if category in ("Ref", "DefinedType", "Characteristic")
+                                    else generated_type_name(name))
+    return result
+
+
 # ---------------------------------------------------------------- D2: реквизиты форм
 _PATTERN_RE = re.compile(r'\{"Pattern",((?:\s*\{[^{}]*\}\s*,?)+)\}')
 _GUID_RE = re.compile(r'\{"#",\s*([0-9a-fA-F-]{36})\s*\}')

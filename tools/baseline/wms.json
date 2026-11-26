@@ -41,5 +41,9 @@
   {"id": "sqlcode_view_ТоварРезерв", "tool": "get_sql_object_code", "args": {"name": "РегистрСведений_ТоварРезерв"}},
   {"id": "sqlsearch_резерв", "tool": "search_sql_objects", "args": {"query": "резерв товара в адресе", "limit": 6}},
   {"id": "text_sql_scope", "tool": "search_code_text", "args": {"text": "РегистрСведений_ТоварРезерв", "limit": 6, "context": 0, "scope": "sql"}},
-  {"id": "calls_Зарезервировать_callees", "tool": "analyze_procedure_calls", "args": {"object_type": "ОбщийМодуль", "object_name": "ОперацииСклада", "procedure_name": "Зарезервировать", "direction": "callees"}}
+  {"id": "calls_Зарезервировать_callees", "tool": "analyze_procedure_calls", "args": {"object_type": "ОбщийМодуль", "object_name": "ОперацииСклада", "procedure_name": "Зарезервировать", "direction": "callees"}},
+  {"id": "forms_АРМУпаковки", "tool": "get_form_structure", "args": {"object_type": "Обработка", "object_name": "АРМУпаковки"}},
+  {"id": "form_УпаковкаКГТ_events", "tool": "get_form_structure", "args": {"object_type": "Обработка", "object_name": "АРМУпаковки", "form_name": "УпаковкаКГТ", "section": "events"}},
+  {"id": "form_АРМУпаковки_Форма_commands", "tool": "get_form_structure", "args": {"object_type": "Обработка", "object_name": "АРМУпаковки", "form_name": "Форма", "section": "commands"}},
+  {"id": "calls_КнопкаЗавершитьНажатие", "tool": "analyze_procedure_calls", "args": {"object_type": "Обработка", "object_name": "АРМУпаковки", "procedure_name": "КнопкаЗавершитьНажатие", "module_name": "МодульФормы_УпаковкаКГТ", "direction": "callers"}}
 ]

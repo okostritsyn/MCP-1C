@@ -85,6 +85,9 @@ services:
       - COLLECTION_CHUNKS=1c_code_chunks
       - COLLECTION_PROCEDURES=1c_procedures
       - COLLECTION_SYNTAX=1c_syntax_help
+      - COLLECTION_SQL=1c_sql_objects
+      # SQL-об'єкти бази (INIT/sql_loader): auto - якщо колекція є і не порожня; on; off
+      - SQL_INDEX=${SQL_INDEX:-auto}
       - SERVER_NAME=MCP 1C RAG Server v3.0
       - SERVER_HOST=0.0.0.0
       - SERVER_PORT=9000

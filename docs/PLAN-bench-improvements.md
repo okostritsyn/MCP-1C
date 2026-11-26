@@ -245,73 +245,71 @@ SQL-імені `РегистрСведений_ТоварРезерв`, тому
 
 ### 4.2. Структура `INIT/sql_loader` (за зразком `syntax_loader`)
 
+**Лише ручне вивантаження (рішення 26.11.2026).** Ні `sql_loader`, ні MCP до SQL Server не підключаються:
+скрипти об'єктів вивантажуються вручну (SSMS → Generate Scripts або `export_sql_modules.ps1`), далі
+`parse_sql.py` → `sql_structure.json` → завантаження в Qdrant. Дампера з прямим підключенням (`dump_sql.py`)
+немає; парсер і loader конфігурації 1С SQL-модуль не зачіпає.
+
 ```
 INIT/sql_loader/
-  Dockerfile, requirements.txt, config.py, README.md
-  dump_sql.py         # CLI: MS SQL (read-only логін, VIEW DEFINITION) → sql_structure.json
-  parse_sql.py        # CLI: папка SSMS-скриптів (UTF-16/UTF-8, dbo.<Ім'я>.<Тип>.sql) → sql_structure.json
-  sql_loader.py       # Streamlit UI: завантаження sql_structure.json у Qdrant
+  Dockerfile, requirements.txt, config.py, .gitignore (in_sql/, out_sql/)
+  export_sql_modules.ps1  # ручне вивантаження текстів (замість майстра SSMS): процедури, view, функції, тригери
+  parse_sql.py            # CLI: папка скриптів (UTF-16/UTF-8, рекурсивно) → out_sql/<Набір>/sql_structure.json
+  load_sql.py             # CLI: sql_structure.json → Qdrant (те саме, що кнопка UI)
+  sql_loader.py           # Streamlit UI (порт 8503): вибір набору з out_sql або файл, завантаження
   parsers/
-    sql_text.py       # очищення шапки SSMS, параметри, залежності (exec/from/join/insert/update/delete/merge)
-    sql_mapping.py    # view → _InfoRgNNN/_FldNNN → об'єкт і реквізит 1С
-    sql_indexer.py    # створення колекції, ембеддинги, upsert
+    sql_text.py           # шапка SSMS, вид/підвид, параметри, залежності, view → таблиця/поля 1С, копії
+    sql_structure.py      # збірка й перевірка sql_structure.json, dump_report.txt
+    sql_indexer.py        # пересоздання колекції, ембеддинги, upsert
 ```
 
-Робочий процес — як у syntax_loader: CLI будує `sql_structure.json` → UI (або CLI) завантажує його в Qdrant.
 `docker-compose.yml` (INIT): сервіс `sql-loader`, порт `8503`, `COLLECTION_SQL=1c_sql_objects`, мережа
-`mcp-1c-network`. Рядок підключення — лише в `.env`, не в образі й не в git.
+`mcp-network`, `./sql_loader:/app`.
+
+**Як вивантажити** (папку `in_sql/<Набір>` при кожному оновленні **замінювати повністю**):
+- SSMS → база → Tasks → Generate Scripts → Stored Procedures, Views, User-Defined Functions, власні таблиці
+  (не `_InfoRg…`/`_Document…`/`Config*`), Database Triggers → «Save as script files: One script file per object»,
+  Advanced: Schema only, Script CREATE, Script Triggers/Indexes = True, USE DATABASE/permissions = False;
+- або `export_sql_modules.ps1 -Server … -Database … -Out in_sql\WMS` (без CLR і структури таблиць).
+
+Вид об'єкта береться з тексту `CREATE PROCEDURE/VIEW/FUNCTION/TRIGGER/TABLE`, не з імені файлу. База — з `USE [x]`
+(або `--database`), дата знімка — `Script Date` шапки SSMS (або `--snapshot-date`).
 
 Формат `sql_structure.json` не залежить від СУБД:
-`{source: {dbms, database, snapshot_date}, objects: [{schema, name, kind, text, start_line, params,
-calls, reads, writes, external_refs, table_1c, fields_1c, trigger: {table, events}, copy_of}]}`.
-Пізніше можна додати дампер для PostgreSQL без змін у loader і MCP.
-
-Дампер, який після відкидання системних таблиць 1С нічого не знайшов, повідомляє «користувацьких SQL-об'єктів
-немає» і колекцію не створює.
-
-**Хто підключається до SQL Server.** Лише `dump_sql.py` (режим А) і лише на час дампу. `parse_sql.py`,
-`sql_loader` і MCP до SQL Server не підключаються: loader читає `sql_structure.json`, MCP — Qdrant.
-Парсер і loader конфігурації 1С SQL-модуль не зачіпає.
-
-| Режим | Коли | Вхід | Вимоги |
-|---|---|---|---|
-| А, `dump_sql.py` | є мережевий доступ до SQL Server | `INIT/.env`: `MSSQL_HOST`, `MSSQL_PORT`, `MSSQL_DATABASE`, `MSSQL_USER`, `MSSQL_PASSWORD` | read-only логін + `VIEW DEFINITION` (без нього `OBJECT_DEFINITION` = NULL); SQL-автентифікація, TCP 1433 |
-| Б, `parse_sql.py` | доступу немає або дамп робить адміністратор БД | папка скриптів: SSMS → Generate Scripts → «один файл на об'єкт», або результат нашого `.sql` | вид об'єкта — з тексту (`CREATE PROCEDURE/VIEW/FUNCTION/TRIGGER/TABLE`), не з імені файлу; UTF-16/UTF-8; підпапки читаються рекурсивно |
-
-Налаштування підключення — власні для `sql_loader` (MCP-сервери незалежні), навіть якщо логін той самий, що в mssql-mcp.
+`{format_version, source: {dbms, database, snapshot_date, mode, objects_by_kind, copies},
+objects: [{schema, name, kind, subkind, text, params, comment, calls, functions, reads, writes, write_ops,
+external_refs, table_1c, fields_1c, replaces_1c_table, trigger, columns, indexes, clr, copy_of, content_hash,
+file}]}`. Таблиці й службові об'єкти 1С, діаграми SSMS відкидаються; порожній результат — помилка, файл не пишеться.
 
 **Каталоги:**
 
 ```
-INIT/
-  .env                    # підключення для режиму А (не в git, не в образі)
-  docker-compose.yml      # + сервіс sql-loader, порт 8503
-  sql_loader/
-    dump_sql.py  parse_sql.py  sql_loader.py  config.py  parsers/ …
-    in_sql/               # режим Б; у .gitignore
-      <Набір>/            # ім'я набору = ім'я бази/конфігурації, напр. WMS
-        dbo.РезервТовара.StoredProcedure.sql
-        dbo.РегистрСведений_ТоварРезерв.View.sql
-        dbo.udf_GetTypeObjects.UserDefinedFunction.sql
-        dbo.СрокиГодности_IU.Trigger.sql
-        dbo.SortLog.Table.sql
-        …
-    out_sql/              # результат обох режимів; у .gitignore
-      <Набір>/
-        sql_structure.json
-        dump_report.txt   # кількість за видами, що відкинуто (таблиці 1С, sysdiagrams), попередження
+INIT/sql_loader/
+  in_sql/                 # у .gitignore
+    <Набір>/              # ім'я набору = ім'я бази/конфігурації, напр. WMS
+      dbo.РезервТовара.StoredProcedure.sql
+      dbo.РегистрСведений_ТоварРезерв.View.sql
+      dbo.udf_GetTypeObjects.UserDefinedFunction.sql
+      dbo.SortLog.Table.sql
+      …
+  out_sql/                # у .gitignore
+    <Набір>/
+      sql_structure.json
+      dump_report.txt     # кількість за видами, копії, відкинуті службові об'єкти, зовнішні посилання, попередження
 ```
 
 SQL-тексти **не класти у вивантаження 1С** (`projects/<Ім'я>`, `CONFIG_ROOT`): цю папку читає парсер і роздає
 `/config/...`, а в текстах можуть бути адреси й облікові дані linked server.
 
 **Робочий процес:**
-1. Режим А: `docker compose -f INIT/docker-compose.yml run --rm sql-loader python dump_sql.py --name WMS`;
-   режим Б: `… python parse_sql.py in_sql/WMS --name WMS` → `out_sql/WMS/sql_structure.json` (без ембеддингів).
-2. UI `http://localhost:8503` (або CLI) → набір `WMS` → повна перезбірка колекції `1c_sql_objects`.
-3. Перезапуск MCP (`SQL_INDEX=auto` бачить колекцію) — лише при першому створенні колекції.
-4. Оновлення (процедури змінились на сервері) — кроки 1–2 заново, незалежно від переіндексації 1С;
-   дата знімка — у кожній відповіді. Режим Б: папку `in_sql/<Набір>` **замінювати повністю**, не доповнювати.
+1. Вивантажити скрипти в `in_sql/WMS` (замінити вміст).
+2. `docker compose -f INIT/docker-compose.yml run --rm sql-loader python parse_sql.py in_sql/WMS --name WMS`
+   → `out_sql/WMS/sql_structure.json` (без ембеддингів, секунди).
+3. UI `http://localhost:8503` → набір `WMS` (або `python load_sql.py out_sql/WMS/sql_structure.json`) →
+   повна перезбірка колекції `1c_sql_objects` (WMS, 647 об'єктів: ~36 хв на CPU).
+4. Перезапуск MCP — лише при першому створенні колекції (`SQL_INDEX=auto`).
+5. Оновлення (процедури змінились на сервері) — кроки 1–3, незалежно від переіндексації 1С; дата знімка — у
+   кожній відповіді.
 
 **Завантаження — повне перезатирання, як у `syntax_loader`** (звірено 26.11.2026: `process_json` →
 `create_syntax_collection` робить `delete_collection` + `create_collection`, далі `upsert` з нуля; інкременту
@@ -346,6 +344,23 @@ SQL-тексти **не класти у вивантаження 1С** (`project
 
 - Мапінг таблиць 1С без view (≈40 із 253) — з `ПолучитьСтруктуруХраненияБазыДанных()` або `Params.DBNames`.
 - SQL Agent jobs як точки входу — після отримання доступу до `msdb` або ручного вивантаження.
+
+### 4.6. Стан (26.11.2026)
+
+Зроблено: `INIT/sql_loader` (лише ручне вивантаження — `parse_sql.py`, `load_sql.py`, UI :8503,
+`export_sql_modules.ps1`), колекція `1c_sql_objects`, MCP `mcp/tools/sql_tools.py` + інтеграція. Етап 2 п. 4
+(SQL-секція `find_object_references`) і етап 3 п. 4 (копії SQL-об'єктів) — разом з етапом 4.
+- WMS (`wms_preprod`, вивантаження SSMS 26.11): 647 об'єктів — 290 процедур, 229 view, 51 функція (8 CLR),
+  77 таблиць; 128 копій; 106 зовнішніх посилань (`OPENQUERY WMS_MAIN_RW`, `owox_orders`, `Pupok`…).
+  Завантаження — 36 хв на CPU.
+- MCP: `get_sql_object_code`, `search_sql_objects` (реєструються лише за наявності колекції, `SQL_INDEX`);
+  `search_code_text(scope)`, `find_sql_usage` (SQL-викликачі, «нема в знімку», префікс для `Ім'я*`),
+  `find_object_references` (хто з SQL читає/змінює таблиці об'єкта, копії згорнуті), `analyze_procedure_calls`
+  (callees → SQL), `diagnose_database`.
+- Перевірка (еталон, 43 запити): відповіді до етапу 4 змінились лише доданими SQL-блоками; ланцюжок T003:
+  `ОперацииСклада.Зарезервировать → dbo.РезервТовара → РегистрСведений_ТоварРезерв (update, insert, delete)`.
+- Не зроблено: `sql_mapping.py` окремим модулем (мапінг view → таблиця/поля 1С — у `sql_text.view_mapping`),
+  тригери на таблицях 1С (у вивантаженні їх немає — SSMS скриптує DML-тригер лише разом із таблицею).
 
 ## Етап 5. Звичайні та керовані форми (пункт 3)
 

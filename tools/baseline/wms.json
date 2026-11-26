@@ -36,5 +36,10 @@
   {"id": "refs_Спр_Номенклатура_meta", "tool": "find_object_references", "args": {"object_type": "Справочник", "object_name": "Номенклатура", "include_code": false}},
   {"id": "obj_разукомплектация_без_копий", "tool": "search_1c_objects", "args": {"query": "разукомплектация", "limit": 10, "exclude_copies": true}},
   {"id": "obj_очистка_тары", "tool": "search_1c_objects", "args": {"query": "очистка тары", "limit": 6}},
-  {"id": "text_ТоварВАдресеЗарезервирован_без_копий", "tool": "search_code_text", "args": {"text": "ТоварВАдресеЗарезервированПодВолну", "context": 0, "exclude_copies": true}}
+  {"id": "text_ТоварВАдресеЗарезервирован_без_копий", "tool": "search_code_text", "args": {"text": "ТоварВАдресеЗарезервированПодВолну", "context": 0, "exclude_copies": true}},
+  {"id": "sqlcode_РезервТовара", "tool": "get_sql_object_code", "args": {"name": "РезервТовара", "end_line": 30}},
+  {"id": "sqlcode_view_ТоварРезерв", "tool": "get_sql_object_code", "args": {"name": "РегистрСведений_ТоварРезерв"}},
+  {"id": "sqlsearch_резерв", "tool": "search_sql_objects", "args": {"query": "резерв товара в адресе", "limit": 6}},
+  {"id": "text_sql_scope", "tool": "search_code_text", "args": {"text": "РегистрСведений_ТоварРезерв", "limit": 6, "context": 0, "scope": "sql"}},
+  {"id": "calls_Зарезервировать_callees", "tool": "analyze_procedure_calls", "args": {"object_type": "ОбщийМодуль", "object_name": "ОперацииСклада", "procedure_name": "Зарезервировать", "direction": "callees"}}
 ]

@@ -1,7 +1,8 @@
 # 🛠️ INIT — загрузка и обновление данных MCP 1C
 
 Контейнеры для подготовки и загрузки данных в Qdrant: разбор конфигурации 1С (**parser**),
-загрузка конфигурации (**loader**) и синтакс-помощника (**syntax-loader**).
+загрузка конфигурации (**loader**), синтакс-помощника (**syntax-loader**) и — по желанию — SQL-объектов базы
+(**sql-loader**).
 
 Они поднимаются **поверх базового набора** MCP-1C (`..\start.bat`) и используют его
 **Qdrant** и **Embedding Service** — своих экземпляров не запускают. После загрузки контейнеры INIT
@@ -18,6 +19,7 @@ MCP-1C/ (базовый набор, ..\start.bat)          MCP-1C/INIT/ (это�
 ────────────────────────────────────           ───────────────────────────────────────────
 qdrant-1c          127.0.0.1:6333  ◄─── запись ── loader          :8501
 embedding-service  127.0.0.1:5000  ◄─ векторы ─── syntax-loader   :8502
+                                                  sql-loader      :8503  (in_sql → out_sql, опционально)
   CPU: ../embeddings/Dockerfile                   parser          :8504  (projects → out_conf)
   GPU: ../embeddings/Dockerfile.gpu (при NVIDIA GPU)
 mcp-server-1c :9000, mssql-mcp :9001
@@ -40,7 +42,8 @@ mcp-server-1c :9000, mssql-mcp :9001
 | [parser/](parser/) | Разбор выгрузки конфигурации и объединение с расширениями (Streamlit UI, контейнер `parser-1c`). Входные выгрузки — `../projects/` (общая с MCP-сервером), результат — `parser/out_conf/`. Код встроен в образ — после правок `.py` нужна пересборка. 📖 [README](parser/README.md) |
 | [loader/](loader/) | Загрузка конфигурации в Qdrant (коллекции `1c_objects_meta`, `1c_modules_full`, `1c_code_chunks`, `1c_procedures`). Код монтируется томом. 📖 [README](loader/README.md) |
 | [syntax_loader/](syntax_loader/) | Загрузка синтакс-помощника (`1c_syntax_help`), готовый `structure.json` в комплекте. Код монтируется томом. 📖 [README](syntax_loader/README.md) |
-| `docker-compose.yml` | parser, loader, syntax-loader (сеть `mcp-1c-network` — внешняя, из базового набора) |
+| [sql_loader/](sql_loader/) | **Опционально.** Тексты процедур, представлений, функций, триггеров и структура таблиц MS SQL (`1c_sql_objects`) — для баз с собственным SQL. Скрипты выгружаются вручную в `sql_loader/in_sql/<Набор>`. Код монтируется томом. 📖 [README](sql_loader/README.md) |
+| `docker-compose.yml` | parser, loader, syntax-loader, sql-loader (сеть `mcp-1c-network` — внешняя, из базового набора) |
 | `start.bat` / `stop.bat` (`start.sh` / `stop.sh`) | Запуск / остановка контейнеров INIT |
 
 ---
@@ -114,7 +117,19 @@ docker compose up -d --build parser    # только parser
 docker run --rm -v "C:/Program Files/1cv8/8.3.27.2214/bin:/hbk:ro" -v "%cd%/syntax_loader:/app" syntax-loader-1c sh -c "7z x /hbk/shcntx_ru.hbk -o/tmp/shcntx -y >/dev/null; python parse_structure.py /tmp/shcntx --output /app/structure.json"
 ```
 
-### 6. Остановите контейнеры INIT
+### 6. SQL-объекты базы (sql-loader, по желанию)
+
+Только для баз с собственными процедурами/представлениями SQL. Скрипты выгружаются **вручную** (SSMS → Generate
+Scripts → «один файл на объект» или `sql_loader/export_sql_modules.ps1`) в `sql_loader/in_sql/WMS`, затем:
+
+```bash
+docker compose run --rm sql-loader python parse_sql.py in_sql/WMS --name WMS
+```
+
+и http://localhost:8503 → набор `WMS` → «Загрузить» (коллекция перезаписывается целиком). После первой загрузки
+перезапустите MCP-сервер (`docker restart mcp-server-1c`). Подробно — [sql_loader/README.md](sql_loader/README.md).
+
+### 7. Остановите контейнеры INIT
 
 ```bash
 stop.bat

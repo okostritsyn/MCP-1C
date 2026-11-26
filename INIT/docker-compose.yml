@@ -91,6 +91,32 @@ services:
       - mcp-network
     restart: unless-stopped
 
+  # ========================================
+  # SQL-loader - тексти SQL-об'єктів бази (процедури, view, функції, тригери, таблиці) у Qdrant.
+  # До SQL Server не підключається: скрипти вивантажуються вручну (SSMS або export_sql_modules.ps1)
+  # у sql_loader/in_sql/<Набір> -> python parse_sql.py in_sql/WMS --name WMS -> UI або load_sql.py
+  # ========================================
+  sql-loader:
+    build:
+      context: ./sql_loader
+      dockerfile: Dockerfile
+    image: sql-loader-1c:latest
+    container_name: sql-loader-1c
+    ports:
+      - "8503:8501"
+    environment:
+      - PYTHONUNBUFFERED=1
+      - QDRANT_HOST=qdrant-1c
+      - QDRANT_PORT=6333
+      - EMBEDDING_SERVICE_URL=http://embedding-service:5000
+      - COLLECTION_SQL=1c_sql_objects
+      - EMBEDDING_BATCH_SIZE=50
+    volumes:
+      - ./sql_loader:/app
+    networks:
+      - mcp-network
+    restart: unless-stopped
+
 networks:
   # Мережа базового набору MCP-1C (створюється ..\docker-compose.yml)
   mcp-network:

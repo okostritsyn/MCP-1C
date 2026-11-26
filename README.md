@@ -202,7 +202,7 @@ claude mcp add --transport http --scope user mssql http://localhost:9001/mcp
 ### MCP 1C — код
 
 - **`search_1c_code`** - Семантический поиск в коде модулей
-- **`search_code_text`** - Точный поиск по тексту кода всей конфигурации (замена Grep): подстрока, все слова или regex, с номерами строк
+- **`search_code_text`** - Точный поиск по тексту кода всей конфигурации (замена Grep): подстрока, все слова или regex, с номерами строк; `scope="all|1c|sql"` — и по текстам SQL-объектов, если они загружены
 - **`search_procedures_direct`** - Прямой поиск процедур
 - **`search_1c_procedures`** - Поиск процедур и функций
 - **`find_procedure_code`** - Код процедуры: точное имя, затем подстрока; `module_name` — если имя есть в нескольких модулях
@@ -210,7 +210,9 @@ claude mcp add --transport http --scope user mssql http://localhost:9001/mcp
 - **`get_module_full_code`** - Код модуля целиком или частично (`procedures=[...]`, `from_line`/`to_line`); большой модуль — оглавление вместо кода
 - **`list_object_modules`** - Список модулей объекта
 - **`analyze_procedure_calls`** - Граф вызовов по всей конфигурации: кто вызывает (`callers`) / что вызывает (`callees`), глубина `depth`
-- **`find_sql_usage`** - Где в 1С вызываются хранимые процедуры и функции SQL (`exec [dbo].[X]`, `dbo.udf_X(...)`)
+- **`find_sql_usage`** - Где используются объекты SQL: в коде 1С (`exec [dbo].[X]`, `dbo.udf_X(...)`, таблицы, обёртки `SQL_PROC_WRAPPERS`) и — если загружены SQL-объекты — в других процедурах SQL
+- **`get_sql_object_code`** - *(если загружены SQL-объекты базы, [INIT/sql_loader](INIT/sql_loader/README.md))* Текст процедуры/представления/функции/триггера/таблицы с номерами строк и связями: что вызывает, читает, изменяет, кто использует, таблица и поля 1С, копии
+- **`search_sql_objects`** - *(если загружены SQL-объекты)* Поиск объектов SQL по имени и смыслу
 - **`find_similar_procedures`** - Поиск похожих процедур
 
 Ответ любого инструмента ограничен `MAX_RESPONSE_CHARS` (40 000 символов): длиннее — обрезается с подсказкой,

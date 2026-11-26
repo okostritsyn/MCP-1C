@@ -221,6 +221,11 @@ SQL_PROC_WRAPPERS = [w.strip() for w in os.getenv("SQL_PROC_WRAPPERS", "").repla
 # find_object_references в тексте кода: Документ_Счет, РегистрСведений_Товары. Пусто - не искать.
 SQL_TABLE_NAME_PATTERN = os.getenv("SQL_TABLE_NAME_PATTERN", "{type}_{name}")
 
+# SQL-объекты базы (процедуры, представления, функции, триггеры, таблицы) - коллекцию заполняет INIT/sql_loader
+# из скриптов, выгруженных вручную. SQL_INDEX: auto - включено, если коллекция есть и не пуста; on; off.
+COLLECTION_SQL = os.getenv("COLLECTION_SQL", "1c_sql_objects")
+SQL_INDEX = os.getenv("SQL_INDEX", "auto").lower()
+
 # ========================================
 # Стандарты разработки (инструмент get_dev_standards)
 # ========================================

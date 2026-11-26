@@ -30,7 +30,6 @@
    ```
 
    or only this service: `docker compose up -d --build mssql-mcp`.
-   It is part of the root `docker-compose.yml` and shares the `mcp-network` network
 
 4. Register it in Claude Code:
 

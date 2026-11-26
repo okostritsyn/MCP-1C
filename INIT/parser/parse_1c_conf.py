@@ -18,7 +18,7 @@ from form_bin_reader import read_form_module, read_form_description
 from config_extras import (
     DECL_START_RE, END_RE, parse_declaration, extract_sql_calls, build_type_id_map,
     ordinary_form_references, managed_form_attributes, template_type, parse_dcs, dcs_queries_module,
-    parse_scheduled_job, parse_event_subscription
+    parse_scheduled_job, parse_event_subscription, form_event_handlers
 )
 
 
@@ -1706,8 +1706,6 @@ class Config1CParser:
         form_events = {}
         if form_xml_path and form_xml_path.exists():
             form_events = self.parse_form_events_from_xml(form_xml_path)
-            if form_events:
-                code = self.inject_annotations_into_code(code, form_events)
 
         # Собираем процедуры и функции БЕЗ вызовов
         procedures, functions = self.parse_all_procedures_functions(code, form_events, obj_name, obj_type, module_type, extract_calls=False)
@@ -1751,10 +1749,6 @@ class Config1CParser:
             form_events = {}
             if form_xml_path and form_xml_path.exists():
                 form_events = self.parse_form_events_from_xml(form_xml_path)
-                
-                # Если есть события из XML, добавляем аннотации прямо в код
-                if form_events:
-                    code = self.inject_annotations_into_code(code, form_events)
 
         lines = code.split('\n')
         lines_count = len(lines)
@@ -1789,128 +1783,74 @@ class Config1CParser:
             functions=functions
         )
         
-        # Сохраняем модифицированный код (с добавленными аннотациями) для последующего сохранения
-        module_info.modified_code = code if form_events else None
+        # Код модуля сохраняется без изменений (аннотации из Form.xml - в метаданных процедур)
+        module_info.modified_code = None
         
         return module_info
     
     def parse_form_events_from_xml(self, form_xml_path: Path) -> Dict[str, Dict]:
+        """Обработчики расширения с callType из Form.xml формы расширения (события формы, элементов, команд).
+
+        Возвращает {имя_процедуры: {event_name, target_procedure, annotation_type}}; event_name - ключ события
+        ("OnOpen", "Элемент Поле1: OnChange", "Команда Записать: Action"). Цель перехвата - обработчик того же
+        события заимствованной формы: из секции BaseForm, если она выгружена; иначе для событий самой формы -
+        стандартное имя обработчика (ПриОткрытии), для элементов и команд - пусто (уточняется при объединении
+        по Form.xml основной конфигурации).
         """
-        Парсит XML формы и извлекает события с callType.
-        Возвращает словарь: {имя_процедуры: {'event_name': ..., 'call_type': ...}}
-        """
-        events = {}
         try:
-            tree = ET.parse(form_xml_path)
-            root = tree.getroot()
-            
-            # Ищем элемент Events
-            # Пространство имен формы
-            ns = {'': 'http://v8.1c.ru/8.3/xcf/logform'}
-            
-            # Ищем все элементы Event
-            for event in root.findall('.//Event', ns):
-                event_name = event.get('name')  # OnCreateAtServer
-                call_type = event.get('callType')  # Before, After, Instead
-                handler_name = event.text  # ааПриСозданииНаСервереПосле
-                
-                if handler_name and call_type:
-                    # Преобразуем event_name в имя процедуры (OnCreateAtServer -> ПриСозданииНаСервере)
-                    target_proc_name = self._event_name_to_proc_name(event_name)
-                    
-                    # Преобразуем callType
-                    annotation_type = ""
-                    if call_type == "Before":
-                        annotation_type = "Перед"
-                    elif call_type == "After":
-                        annotation_type = "После"
-                    elif call_type in ("Instead", "Override"):  # Override используется в XML расширений
-                        annotation_type = "Вместо"
-                    
-                    events[handler_name.strip()] = {
-                        'event_name': event_name,
-                        'target_procedure': target_proc_name,
-                        'annotation_type': annotation_type
-                    }
-        
+            info = form_event_handlers(form_xml_path)
         except Exception as e:
-            # Если не удалось распарсить XML, просто возвращаем пустой словарь
-            pass
-        
+            print(f"  ⚠️ События формы {form_xml_path}: {e}")
+            return {}
+        base = info["base"] or {}
+        events = {}
+        for it in info["intercepts"]:
+            key = it["key"]
+            target = base.get(key) or ("" if ":" in key else self._event_name_to_proc_name(key))
+            events[it["handler"]] = {
+                'event_name': key,
+                'target_procedure': target,
+                'annotation_type': it["annotation_type"],
+            }
         return events
-    
+
+    # Стандартные имена обработчиков событий управляемой формы (когда заимствованная форма не выгружена)
+    FORM_EVENT_HANDLER_NAMES = {
+        'OnCreateAtServer': 'ПриСозданииНаСервере',
+        'OnOpen': 'ПриОткрытии',
+        'OnReopen': 'ПриПовторномОткрытии',
+        'BeforeClose': 'ПередЗакрытием',
+        'OnClose': 'ПриЗакрытии',
+        'NotificationProcessing': 'ОбработкаОповещения',
+        'ChoiceProcessing': 'ОбработкаВыбора',
+        'NewWriteProcessing': 'ОбработкаЗаписиНового',
+        'ExternalEvent': 'ВнешнееСобытие',
+        'URLProcessing': 'ОбработкаНавигационнойСсылки',
+        'OnReadAtServer': 'ПриЧтенииНаСервере',
+        'BeforeWrite': 'ПередЗаписью',
+        'BeforeWriteAtServer': 'ПередЗаписьюНаСервере',
+        'OnWriteAtServer': 'ПриЗаписиНаСервере',
+        'AfterWriteAtServer': 'ПослеЗаписиНаСервере',
+        'AfterWrite': 'ПослеЗаписи',
+        'FillCheckProcessingAtServer': 'ОбработкаПроверкиЗаполненияНаСервере',
+        'OnLoadDataFromSettingsAtServer': 'ПриЗагрузкеДанныхИзНастроекНаСервере',
+        'BeforeLoadDataFromSettingsAtServer': 'ПередЗагрузкойДанныхИзНастроекНаСервере',
+        'OnSaveDataInSettingsAtServer': 'ПриСохраненииДанныхВНастройкахНаСервере',
+        'ActivationProcessing': 'ОбработкаАктивизации',
+        'OnChangeParameters': 'ПриИзмененииПараметров',
+        # события объекта (модуль объекта / обычная форма)
+        'OnWrite': 'ПриЗаписи',
+        'BeforeDelete': 'ПередУдалением',
+        'OnCopy': 'ПриКопировании',
+        'Filling': 'ОбработкаЗаполнения',
+        'FillCheckProcessing': 'ОбработкаПроверкиЗаполнения',
+        'Posting': 'ОбработкаПроведения',
+        'UndoPosting': 'ОбработкаУдаленияПроведения',
+    }
+
     def _event_name_to_proc_name(self, event_name: str) -> str:
-        """
-        Преобразует английское имя события в русское имя процедуры.
-        OnCreateAtServer -> ПриСозданииНаСервере
-        """
-        # Словарь основных событий
-        event_mapping = {
-            'OnCreateAtServer': 'ПриСозданииНаСервере',
-            'OnOpen': 'ПриОткрытии',
-            'OnClose': 'ПриЗакрытии',
-            'BeforeWrite': 'ПередЗаписью',
-            'AfterWrite': 'ПослеЗаписи',
-            'OnWrite': 'ПриЗаписи',
-            'BeforeDelete': 'ПередУдалением',
-            'OnCopy': 'ПриКопировании',
-            'Filling': 'ОбработкаЗаполнения',
-            'FillingCheckProcessing': 'ОбработкаПроверкиЗаполнения',
-            'Posting': 'ОбработкаПроведения',
-            'UndoPosting': 'ОбработкаУдаленияПроведения',
-        }
-        
-        return event_mapping.get(event_name, event_name)
-    
-    def inject_annotations_into_code(self, code: str, form_events: Dict[str, Dict]) -> str:
-        """
-        Добавляет аннотации в код BSL перед процедурами, которые имеют события из XML.
-        Это позволяет скрипту объединения видеть аннотации как обычные строки в коде.
-        """
-        lines = code.split('\n')
-        result_lines = []
-        
-        # Паттерны для поиска процедур
-        proc_pattern = re.compile(
-            r'^\s*(?:Процедура|Procedure)\s+(\w+)\s*\(',
-            re.IGNORECASE
-        )
-        func_pattern = re.compile(
-            r'^\s*(?:Функция|Function)\s+(\w+)\s*\(',
-            re.IGNORECASE
-        )
-        
-        for i, line in enumerate(lines):
-            # Проверяем, начинается ли процедура или функция
-            proc_match = proc_pattern.match(line)
-            func_match = func_pattern.match(line)
-            
-            if proc_match or func_match:
-                proc_name = proc_match.group(1) if proc_match else func_match.group(1)
-                
-                # Проверяем, есть ли для этой процедуры событие из XML
-                if proc_name in form_events:
-                    event_info = form_events[proc_name]
-                    annotation_type = event_info['annotation_type']
-                    target_proc = event_info['target_procedure']
-                    
-                    # Формируем аннотацию
-                    if annotation_type == "Перед":
-                        annotation = f'&Перед("{target_proc}")'
-                    elif annotation_type == "После":
-                        annotation = f'&После("{target_proc}")'
-                    elif annotation_type == "Вместо":
-                        annotation = f'&Вместо("{target_proc}")'
-                    else:
-                        annotation = None
-                    
-                    # Добавляем аннотацию перед процедурой
-                    if annotation:
-                        result_lines.append(annotation)
-            
-            result_lines.append(line)
-        
-        return '\n'.join(result_lines)
+        """OnCreateAtServer -> ПриСозданииНаСервере; неизвестное событие - как есть."""
+        return self.FORM_EVENT_HANDLER_NAMES.get(event_name, event_name)
 
     def find_procedure_start_line(self, lines: List[str], proc_line_num: int, max_lines: int = 20) -> int:
         """
@@ -2134,12 +2074,13 @@ class Config1CParser:
                     current = None
 
                 name = decl['name']
-                annotation_type, annotation_target = "", ""
+                annotation_type, annotation_target, annotation_event = "", "", ""
                 if last_annotation:
                     annotation_type, annotation_target = last_annotation['type'], last_annotation['target']
                 elif name in form_events:
                     annotation_type = form_events[name]['annotation_type']
                     annotation_target = form_events[name]['target_procedure']
+                    annotation_event = form_events[name]['event_name']
 
                 current = {
                     'name': name,
@@ -2152,6 +2093,9 @@ class Config1CParser:
                     'annotation_type': annotation_type,
                     'annotation_target': annotation_target
                 }
+                if annotation_event:
+                    # Перехват события формы из Form.xml: ключ события - чтобы уточнить цель при объединении
+                    current['annotation_event'] = annotation_event
                 if obj_name:
                     index_key = f"{obj_type}.{obj_name}" if obj_type == 'ОбщийМодуль' else obj_name
                     self.procedures_index.setdefault(index_key, set()).add(name)

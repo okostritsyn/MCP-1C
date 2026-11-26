@@ -10,7 +10,7 @@
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 NS_V8 = "http://v8.1c.ru/8.1/data/core"
 NS_MD = "http://v8.1c.ru/8.3/MDClasses"
@@ -422,3 +422,60 @@ def extract_sql_calls(code: str, wrappers: Optional[List[str]] = None) -> List[D
             add(name, "table" if hint and hint.group(1).lower() in _SQL_TABLE_HINTS else "func")
     return sorted(found.values(), key=lambda c: c["name"].lower())
 
+
+
+# ---------------------------------------------------------------- события форм расширений (callType)
+# Тип вызова обработчика расширения -> вид аннотации (Override пишет выгрузка расширения, Instead - старые версии)
+CALL_TYPE_ANNOTATION = {"Before": "Перед", "After": "После", "Override": "Вместо", "Instead": "Вместо"}
+
+
+def _local(tag: str) -> str:
+    return tag.split("}", 1)[-1]
+
+
+def _event_scope(el: ET.Element, parents: Dict[ET.Element, ET.Element], stop: ET.Element) -> str:
+    """Где задан обработчик: "" - форма, "Элемент <Имя>", "Команда <Имя>" (по ближайшему предку с name)."""
+    node = parents.get(el)
+    while node is not None and node is not stop:
+        name = node.get("name")
+        if name and _local(node.tag) not in ("Event", "Action"):
+            return f"Команда {name}" if _local(node.tag) == "Command" else f"Элемент {name}"
+        node = parents.get(node)
+    return ""
+
+
+def form_event_handlers(form_xml: Path) -> Dict[str, Any]:
+    """Обработчики событий управляемой формы (Form.xml).
+
+    Возвращает {handlers, base, intercepts}:
+      handlers   - {ключ события: имя процедуры}: обработчики самой формы без callType;
+      base       - то же для заимствованной формы (секция BaseForm формы расширения) или None, если её нет;
+      intercepts - обработчики расширения с callType: [{key, handler, annotation_type, call_type}].
+    Ключ события: "OnOpen" (событие формы), "Элемент Поле1: OnChange", "Команда Записать: Action".
+    """
+    root = ET.parse(form_xml).getroot()
+    parents = {child: parent for parent in root.iter() for child in parent}
+    base = next((el for el in root.iter() if _local(el.tag) == "BaseForm"), None)
+    in_base = set(base.iter()) if base is not None else set()
+
+    handlers, base_handlers, intercepts = {}, {}, []
+    for el in root.iter():
+        tag = _local(el.tag)
+        if tag not in ("Event", "Action") or not (el.text or "").strip():
+            continue
+        stop = base if el in in_base else root
+        scope = _event_scope(el, parents, stop)
+        event = el.get("name") or ("Action" if tag == "Action" else "")
+        if tag == "Action" and not scope:
+            continue  # Action встречается только у команд
+        key = f"{scope}: {event}" if scope else event
+        handler = el.text.strip()
+        call_type = el.get("callType")
+        if call_type:
+            intercepts.append({"key": key, "handler": handler, "call_type": call_type,
+                               "annotation_type": CALL_TYPE_ANNOTATION.get(call_type, "")})
+        elif el in in_base:
+            base_handlers.setdefault(key, handler)
+        else:
+            handlers.setdefault(key, handler)
+    return {"handlers": handlers, "base": base_handlers if base is not None else None, "intercepts": intercepts}

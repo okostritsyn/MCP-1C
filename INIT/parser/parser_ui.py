@@ -840,6 +840,7 @@ if st.session_state.get('parsing_started', False) and not st.session_state.get('
                         merger.main_output = current_merged
                         merger.ext_output = ext_output
                         merger.merged_output = step_merged
+                        merger.main_source_dir = Path(main_config_dir)  # XML форм основной конфигурации
                         merger.intelligent_merge()
                         
                         status_text.write(f"   ✅ Расширение {idx+1} применено")

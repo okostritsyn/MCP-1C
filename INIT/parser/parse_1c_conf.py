@@ -1888,7 +1888,9 @@ class Config1CParser:
                 skip_until = decl['last']
                 continue
 
-            if last_annotation and line.strip() and not line.strip().startswith('//'):
+            # Аннотация сохраняется через комментарии и директивы (&НаСервере после &Перед(...))
+            stripped = line.strip()
+            if last_annotation and stripped and not stripped.startswith(('//', '&')):
                 last_annotation = None
 
         # Нет закрывающей строки (плохой код) - до конца файла

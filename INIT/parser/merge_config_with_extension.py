@@ -16,6 +16,48 @@ from typing import Dict, List
 
 # Импортируем парсер
 from parse_1c_conf import Config1CParser
+from config_extras import DECL_START_RE, parse_declaration
+
+# Вызов исходного метода из &Вместо (без учёта комментариев)
+PROCEED_CALL_RE = re.compile(r'(?<![\w.])(?:ПродолжитьВызов|ProceedWithCall)\s*\(', re.IGNORECASE)
+
+
+def body_start_index(lines: list, proc_info: dict) -> int:
+    """Индекс (0-based) первой строки тела процедуры.
+
+    proc_info['start_line'] указывает на первую строку блока вместе с комментариями и директивами
+    над объявлением (&НаСервере, &Перед(...)), поэтому ищем само объявление и конец
+    (возможно многострочной) сигнатуры.
+    """
+    end_idx = proc_info['end_line'] - 1
+    for i in range(max(proc_info['start_line'] - 1, 0), min(end_idx, len(lines))):
+        if DECL_START_RE.match(lines[i]):
+            decl = parse_declaration(lines, i)
+            return (decl['last'] if decl else i) + 1
+    return proc_info['start_line']
+
+
+def _declared_params(lines: list, from_idx: int = 0, to_idx: int = None) -> list:
+    """Параметры первого объявления процедуры/функции в lines[from_idx:to_idx]"""
+    for i in range(from_idx, len(lines) if to_idx is None else min(to_idx, len(lines))):
+        if DECL_START_RE.match(lines[i]):
+            decl = parse_declaration(lines, i)
+            return decl['params'] if decl else []
+    return []
+
+
+def params_mapping_comment(lines: list, target_proc: dict, ext_proc_code: str) -> str:
+    """Комментарий-сопоставление, если параметры метода расширения названы иначе, чем в исходном.
+
+    Платформа сопоставляет параметры по позиции, имена могут отличаться; в объединённом коде
+    остаётся объявление исходного метода, поэтому код расширения ссылается на «чужие» имена.
+    """
+    main_params = _declared_params(lines, target_proc['start_line'] - 1, target_proc['end_line'])
+    ext_params = _declared_params(ext_proc_code.split('\n'))
+    pairs = [f"{e} = {m}" for e, m in zip(ext_params, main_params) if e.lower() != m.lower()]
+    if not pairs:
+        return ""
+    return f"\t// Параметры в расширении: {', '.join(pairs)}\n"
 
 
 class IntelligentConfigMerger:
@@ -1032,24 +1074,19 @@ class IntelligentConfigMerger:
     def _extract_procedure_code(self, code: str, proc_info: dict) -> str:
         """Извлекает код процедуры/функции по информации о ней"""
         lines = code.split('\n')
+        # start_line уже включает аннотацию, директивы и комментарии над объявлением
         start = proc_info['start_line'] - 1
         end = proc_info['end_line']
-        
-        # Проверяем, есть ли аннотация перед процедурой
-        if proc_info.get('annotation_type'):
-            # Включаем строку с аннотацией
-            if start > 0:
-                start -= 1
-        
         return '\n'.join(lines[start:end])
     
     def _insert_before_procedure(self, lines: list, target_proc: dict, insert_code: str, target_name: str) -> list:
         """Вставляет код В НАЧАЛО целевой процедуры (внутрь)"""
-        # Находим строку после объявления процедуры (первая строка тела)
-        target_line = target_proc['start_line']  # Следующая строка после "Процедура..."
-        
+        # Первая строка тела (после объявления, с учётом директив над ним и многострочной сигнатуры)
+        target_line = body_start_index(lines, target_proc)
+
         # Извлекаем только тело процедуры из расширения (без объявления и КонецПроцедуры)
         ext_body = self._extract_procedure_body(insert_code)
+        ext_body = params_mapping_comment(lines, target_proc, insert_code) + ext_body
         
         comment = f"\t// ───────────────────────────────────────────────────────────────\n"
         comment += f"\t// РАСШИРЕНИЕ [{self.ext_name}]: &Перед(\"{target_name}\")\n"
@@ -1065,6 +1102,7 @@ class IntelligentConfigMerger:
         
         # Извлекаем только тело процедуры из расширения
         ext_body = self._extract_procedure_body(insert_code)
+        ext_body = params_mapping_comment(lines, target_proc, insert_code) + ext_body
         
         comment = f"\n\t// ───────────────────────────────────────────────────────────────\n"
         comment += f"\t// РАСШИРЕНИЕ [{self.ext_name}]: &После(\"{target_name}\")\n"
@@ -1110,84 +1148,87 @@ class IntelligentConfigMerger:
         """
         ЗАМЕНЯЕТ тело процедуры кодом из расширения (оставляя объявление).
         При этом СОХРАНЯЕТ секции других расширений (&Перед, &После).
+
+        Если код &Вместо вызывает ПродолжитьВызов(), исходный метод выполняется, поэтому
+        его тело не удаляется, а сохраняется отдельным блоком после кода расширения
+        (код и вызовы из него остаются в индексе).
         """
-        # Оставляем строку с объявлением процедуры
-        start_line = target_proc['start_line']  # Первая строка после объявления
-        end_line = target_proc['end_line'] - 1  # Перед КонецПроцедуры
-        
-        # Извлекаем текущее тело процедуры и ищем в нём секции расширений
+        start_line = body_start_index(lines, target_proc)  # Первая строка тела
+        end_line = target_proc['end_line'] - 1  # Индекс строки КонецПроцедуры
+
+        # Текущее тело: секции &Перед/&После других расширений и исходный код
         current_body_lines = lines[start_line:end_line]
-        
-        # Находим и сохраняем секции других расширений
-        extension_sections = self._extract_extension_sections(current_body_lines)
-        
+        extension_sections, original_lines = self._split_extension_sections(current_body_lines)
+
         # Извлекаем только тело процедуры из нового расширения
         ext_body = self._extract_procedure_body(insert_code)
-        
-        # Формируем новое тело: сначала код из &Вместо
+        ext_body = params_mapping_comment(lines, target_proc, insert_code) + ext_body
+        proceeds = any(PROCEED_CALL_RE.search(l.split('//', 1)[0]) for l in ext_body.split('\n'))
+
+        # Формируем новое тело: секции &Перед, код &Вместо, исходный код (при ПродолжитьВызов), секции &После
+        new_body = ''
+        if extension_sections['before']:
+            new_body += '\n'.join(extension_sections['before']) + '\n'
+        title = "ВЫЗЫВАЕТ ИСХОДНЫЙ МЕТОД (ПродолжитьВызов)" if proceeds else "КОД ЗАМЕНЕН"
         comment = f"\t// ═══════════════════════════════════════════════════════════════\n"
-        comment += f"\t// РАСШИРЕНИЕ [{self.ext_name}]: &Вместо(\"{target_name}\") - КОД ЗАМЕНЕН\n"
+        comment += f"\t// РАСШИРЕНИЕ [{self.ext_name}]: &Вместо(\"{target_name}\") - {title}\n"
         comment += f"\t// ═══════════════════════════════════════════════════════════════\n"
-        new_body = comment + ext_body + f"\n\t// ═══════════════ КОНЕЦ КОДА ИЗ РАСШИРЕНИЯ [{self.ext_name}] ════════════\n"
-        
-        # Добавляем сохраненные секции расширений в конец
+        new_body += comment + ext_body + f"\n\t// ═══════════════ КОНЕЦ КОДА ИЗ РАСШИРЕНИЯ [{self.ext_name}] ════════════\n"
+
+        if proceeds and any(l.strip() for l in original_lines):
+            new_body += f"\t// ═══════════════ ИСХОДНЫЙ КОД \"{target_name}\" (выполняется при ПродолжитьВызов()) ════════════\n"
+            new_body += '\n'.join(original_lines).strip('\n') + '\n'
+            new_body += f"\t// ═══════════════ КОНЕЦ ИСХОДНОГО КОДА \"{target_name}\" ════════════\n"
+
+        # Добавляем сохраненные секции &После в конец
         if extension_sections['after']:
             new_body += '\n'.join(extension_sections['after'])
-        
+
         insert_lines = new_body.split('\n')
-        
+
         return lines[:start_line] + insert_lines + lines[end_line:]
-    
-    def _extract_extension_sections(self, body_lines: list) -> dict:
-        """
-        Извлекает секции расширений из текущего тела процедуры.
-        Возвращает словарь с секциями 'before' и 'after'.
+
+    def _split_extension_sections(self, body_lines: list) -> tuple:
+        """Делит тело процедуры на секции &Перед/&После других расширений и остальной (исходный) код.
+
+        Returns:
+            ({'before': [...], 'after': [...]}, original_lines)
         """
         sections = {'before': [], 'after': []}
-        
-        in_extension_section = False
-        current_section = []
-        section_type = None
-        
+        original = []
+        section, section_type = None, None
         for line in body_lines:
-            # Проверяем начало секции расширения
-            if '// РАСШИРЕНИЕ [' in line or '// РАСШИРЕНИЕ[' in line:
-                in_extension_section = True
-                current_section = [line]
-                # Определяем тип секции
-                if '&Перед' in line or '&Before' in line:
-                    section_type = 'before'
-                elif '&После' in line or '&After' in line:
-                    section_type = 'after'
+            if section is None:
+                if '// РАСШИРЕНИЕ [' in line and ('&Перед' in line or '&После' in line):
+                    section_type = 'before' if '&Перед' in line else 'after'
+                    section = []
+                    # Верхняя линия-разделитель заголовка относится к секции
+                    if original and original[-1].strip().startswith('// ───'):
+                        section.append(original.pop())
+                    section.append(line)
+                else:
+                    original.append(line)
                 continue
-            
-            # Проверяем конец секции расширения
-            if in_extension_section:
-                current_section.append(line)
-                # Конец секции - строка с "КОНЕЦ КОДА" или "END OF" и дефисами
-                if (('КОНЕЦ КОДА ИЗ РАСШИРЕНИЯ' in line or 'END OF EXTENSION CODE' in line) and 
-                    '─' in line):
-                    # Сохраняем секцию
-                    if section_type:
-                        sections[section_type].extend(current_section)
-                        sections[section_type].append('')  # Пустая строка после секции
-                    in_extension_section = False
-                    current_section = []
-                    section_type = None
-        
-        return sections
+            section.append(line)
+            if 'КОНЕЦ КОДА ИЗ РАСШИРЕНИЯ' in line and '─' in line:
+                sections[section_type].extend(section + [''])
+                section, section_type = None, None
+        if section:
+            original.extend(section)  # незакрытая секция - оставляем как есть
+        return sections, original
     
     def _extract_procedure_body(self, proc_code: str) -> str:
         """
         Извлекает только тело процедуры (без объявления и КонецПроцедуры/КонецФункции)
         """
         lines = proc_code.split('\n')
-        
-        # Пропускаем аннотацию и объявление процедуры
+
+        # Пропускаем аннотацию и объявление процедуры (сигнатура может занимать несколько строк)
         start_idx = 0
         for i, line in enumerate(lines):
-            if re.match(r'^\s*(?:Процедура|Procedure|Функция|Function)\s+', line, re.IGNORECASE):
-                start_idx = i + 1
+            if DECL_START_RE.match(line):
+                decl = parse_declaration(lines, i)
+                start_idx = (decl['last'] if decl else i) + 1
                 break
         
         # Находим конец (КонецПроцедуры/КонецФункции)

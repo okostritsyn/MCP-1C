@@ -132,15 +132,45 @@ def find_procedures_by_name(name: str, object_type: str | None = None, object_na
 SEARCH_EXCLUDED_TYPES = ("ОбщаяКартинка", "Интерфейс", "Стиль", "ЭлементСтиля", "Язык", "ЦветПалитры")
 
 
+# Слова, которые не несут смысла при поиске объекта по словам запроса
+_STOP_WORDS = {"от", "для", "по", "на", "из", "в", "во", "и", "с", "со", "к", "ко", "о", "об", "у", "при", "без",
+               "до", "за", "под", "над", "или", "не", "что", "как", "все", "всех", "это", "the", "of", "for", "and",
+               "to", "in", "by"}
+
+
+def _stem(word: str) -> str:
+    """Грубая основа слова: первые 5 букв (4 - для слова из 5 букв); короткие слова - целиком."""
+    if len(word) >= 6:
+        return word[:5]
+    if len(word) == 5:
+        return word[:4]
+    return word
+
+
+def _query_stems(words: List[str]) -> List[str]:
+    stems = []
+    for w in words:
+        if w in _STOP_WORDS or len(w) < 3:
+            continue
+        s = _stem(w)
+        if s not in stems:
+            stems.append(s)
+    return stems
+
+
 def find_objects_by_name(query: str, object_type: str | None = None, exclude_types=()) -> List[tuple]:
     """Объекты, у которых имя или синоним совпадает с запросом (без учёта регистра).
-    Возвращает [(ранг, payload-элемент кеша)], ранг: 0 - имя целиком, 1 - синоним целиком,
-    2 - имя/синоним начинается с запроса, 3 - содержит запрос, 4 - содержит все слова запроса."""
+    Возвращает [(ранг, payload-элемент кеша, пояснение)], ранг: 0 - имя целиком, 1 - синоним целиком,
+    2 - имя/синоним начинается с запроса, 3 - содержит запрос, 4 - содержит все слова запроса,
+    5 - содержит основы большинства слов запроса («возврат товара от клиента» -> «Возврат от клиента»)."""
     q = (query or "").strip().lower()
     if not q:
         return []
     words = [w for w in re.split(r"\W+", q) if w]
     q_compact = re.sub(r"\s+", "", q)
+    stems = _query_stems(words)
+    # основ меньше двух - ранг 5 не нужен (одно слово уже проверено рангами 2-4)
+    need = max(2, -(-len(stems) * 2 // 3)) if len(stems) >= 2 else None
     hits = []
     for o in _name_index(COLLECTION_OBJECTS, ["object_type", "object_name", "friendly_name"]):
         if object_type and o.get("object_type") != object_type:
@@ -149,6 +179,7 @@ def find_objects_by_name(query: str, object_type: str | None = None, exclude_typ
             continue
         name = (o.get("object_name") or "").lower()
         syn = (o.get("friendly_name") or "").lower()
+        info, score = "", 0.0
         if name == q or name == q_compact:
             rank = 0
         elif syn == q:
@@ -159,11 +190,67 @@ def find_objects_by_name(query: str, object_type: str | None = None, exclude_typ
             rank = 3
         elif words and all(w in name or w in syn for w in words):
             rank = 4
+        elif need:
+            text = f"{name} {syn}"
+            matched = sum(1 for s in stems if s in text)
+            if matched < need:
+                continue
+            rank, score = 5, matched / len(stems)
+            info = f"{matched} из {len(stems)}"
         else:
             continue
-        hits.append((rank, o))
-    hits.sort(key=lambda h: (h[0], len(h[1].get("object_name") or "")))
-    return hits
+        hits.append((rank, o, info, score))
+    hits.sort(key=lambda h: (h[0], -h[3], len(h[1].get("object_name") or "")))
+    return [(rank, o, info) for rank, o, info, _ in hits]
+
+
+# Копия объекта: имя другого объекта того же вида + суффикс (Обработка1, X_old, X_Прод, X_1330, X_2025_01_07)
+_COPY_TAIL_RE = re.compile(
+    r"(?:_\d{4}(?:_\d{2}){1,2}|_?\d{1,4}|_?(?:дубль|копия|old|new|test|тест|прод|bak|backup|стар|старая|"
+    r"v\d+|tmp|temp))$", re.IGNORECASE)
+_copies_cache: Dict[str, Any] = {}
+
+
+def _copies_index() -> Dict[tuple, str]:
+    """(вид, имя копии) -> имя оригинала. Копии не скрываются: копия может быть рабочей версией."""
+    items = _name_index(COLLECTION_OBJECTS, ["object_type", "object_name"])
+    if _copies_cache.get("items") is items:
+        return _copies_cache["copies"]
+    names: Dict[tuple, str] = {}
+    for o in items:
+        names[(o.get("object_type"), (o.get("object_name") or "").lower())] = o.get("object_name") or ""
+    copies = {}
+    for (otype, lname), name in names.items():
+        m = _COPY_TAIL_RE.search(name)
+        if not m or m.start() == 0:
+            continue
+        base = names.get((otype, name[:m.start()].lower()))
+        if base and base != name:
+            copies[(otype, name)] = base
+    _copies_cache.update({"items": items, "copies": copies})
+    return copies
+
+
+def _copy_of(object_type: str, object_name: str) -> str | None:
+    return _copies_index().get((object_type, object_name))
+
+
+def _copies_after_originals(items: List[Any], key) -> List[Any]:
+    """Переставить копии сразу после оригинала, если он есть в списке (порядок остального не меняется)."""
+    keys = [key(it) for it in items]
+    originals = {}
+    for it, k in zip(items, keys):
+        base = _copy_of(*k)
+        if base and (k[0], base) in keys:
+            originals.setdefault((k[0], base), []).append(it)
+    moved = {id(it) for group in originals.values() for it in group}
+    result = []
+    for it, k in zip(items, keys):
+        if id(it) in moved:
+            continue
+        result.append(it)
+        result.extend(originals.get(k, []))
+    return result
 
 
 from tools import bsl_syntax_tools
@@ -1833,7 +1920,8 @@ def diagnose_database(object_name_pattern: str | None = None) -> str:
 
 
 @tool
-def search_1c_objects(query: str, object_type: str | None = None, limit: int = DEFAULT_SEARCH_LIMIT) -> str:
+def search_1c_objects(query: str, object_type: str | None = None, limit: int = DEFAULT_SEARCH_LIMIT,
+                      exclude_copies: bool = False) -> str:
     """Поиск объектов конфигурации 1С по именам и описаниям.
 
     Используйте для поиска объектов конфигурации по их именам, синонимам или описанию.
@@ -1843,6 +1931,9 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
         object_type: Фильтр по типу объекта (Справочник, Документ, РегистрСведений и т.д.).
             Без него не ищутся картинки, стили, интерфейсы и языки - для них укажите тип явно
         limit: Максимальное количество результатов (по умолчанию 5)
+        exclude_copies: не показывать копии объектов (имя другого объекта + суффикс: X1, X_old, X_Прод,
+            X_1330). По умолчанию копии показываются с пометкой «копия X» сразу после оригинала -
+            копия бывает рабочей версией.
     
     Returns:
         Список найденных объектов с их модулями.
@@ -1851,24 +1942,39 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
     try:
         rank_names = {0: "точное совпадение имени", 1: "точное совпадение синонима",
                       2: "имя/синоним начинается с запроса", 3: "имя/синоним содержит запрос",
-                      4: "имя/синоним содержит все слова запроса"}
-        # 1. Совпадение по имени/синониму (без учёта регистра)
-        name_hits = []
-        for rank, hit in find_objects_by_name(query, object_type, SEARCH_EXCLUDED_TYPES)[:limit]:
+                      4: "имя/синоним содержит все слова запроса", 5: "имя/синоним содержит основы слов запроса"}
+
+        def is_copy(otype, oname):
+            return exclude_copies and _copy_of(otype, oname)
+
+        # 1. Совпадение по имени/синониму (без учёта регистра); по основам слов - не больше половины выдачи,
+        #    чтобы осталось место семантике
+        name_hits, stem_hits = [], 0
+        for rank, hit, info in find_objects_by_name(query, object_type, SEARCH_EXCLUDED_TYPES):
+            if len(name_hits) >= limit:
+                break
+            if is_copy(hit['object_type'], hit['object_name']):
+                continue
+            if rank == 5:
+                if stem_hits >= max(2, (limit + 1) // 2):
+                    continue
+                stem_hits += 1
             payload = get_object_by_name(hit['object_type'], hit['object_name'])
             if payload:
-                name_hits.append((payload, rank_names[rank]))
+                name_hits.append((payload, rank_names[rank] + (f" ({info})" if info else "")))
 
         # 2. Семантический поиск (RRF по векторам) - добираем до limit, без дублей
         results = []
         if len(name_hits) < limit:
             seen = {(p['object_type'], p['object_name']) for p, _ in name_hits}
-            for r in search_in_objects(query, object_type, limit, SEARCH_EXCLUDED_TYPES):
+            for r in search_in_objects(query, object_type, limit * 2 if exclude_copies else limit,
+                                       SEARCH_EXCLUDED_TYPES):
                 key = (r.payload.get('object_type'), r.payload.get('object_name'))
-                if key not in seen:
+                if key not in seen and not is_copy(*key):
                     results.append((r.payload, f"семантика, ранг RRF: {r.score:.3f}"))
                     seen.add(key)
-        combined = (name_hits + results)[:limit]
+        combined = _copies_after_originals((name_hits + results)[:limit],
+                                           key=lambda it: (it[0]['object_type'], it[0]['object_name']))
 
         if not combined:
             return f"По запросу '{query}' ничего не найдено.\n\n💡 Попробуйте:\n  1. Использовать diagnose_database('{query}') для проверки наличия объекта\n  2. Изменить запрос (использовать английское или русское название)\n  3. Уменьшить длину запроса"
@@ -1881,6 +1987,10 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
             output.append(f"Результат {i} ({match_info})")
             output.append(f"Объект: {payload['object_type']}.{payload['object_name']}")
             output.append(f"Синоним: {payload.get('friendly_name', '')}")
+            original = _copy_of(payload['object_type'], payload['object_name'])
+            if original:
+                output.append(f"Копия: {payload['object_type']}.{original} (имя с суффиксом; "
+                              f"может быть и рабочей версией - сверьте, какая используется)")
             
             if payload.get('has_modules'):
                 output.append(f"Модулей: {payload.get('modules_count', 0)}")
@@ -3028,7 +3138,7 @@ def _code_search(pattern: "re.Pattern", object_type: str | None = None, object_n
 @tool
 def search_code_text(text: str, object_type: str | None = None, object_name: str | None = None,
                      module_name: str | None = None, mode: Literal["substring", "words", "regex"] = "substring",
-                     limit: int = 30, context: int = 1) -> str:
+                     limit: int = 30, context: int = 1, exclude_copies: bool = False) -> str:
     """Точный поиск по тексту кода всей конфигурации (не семантический) - замена Grep.
     Без учёта регистра. Ответ: объект, модуль, процедура, номер строки (как в файле), строка ±context.
 
@@ -3046,6 +3156,8 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
         mode: substring | words | regex
         limit: сколько строк показать (полный счёт и разбивка по модулям - всегда)
         context: строк контекста до и после (0-3)
+        exclude_copies: пропустить копии объектов (X1, X_old, X_Прод, X_1330 при наличии X); по умолчанию
+            копии ищутся, в разбивке по модулям помечены «копия»
 
     Examples:
         search_code_text("exec [dbo].[ИмяПроцедуры")
@@ -3071,6 +3183,10 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
             pattern = re.compile(re.escape(text), re.IGNORECASE)
 
         hits = _code_search(pattern, object_type, object_name, module_name, extra)
+        skipped = 0
+        if exclude_copies:
+            kept = [h for h in hits if not _copy_of(h["object_type"], h["object_name"])]
+            skipped, hits = len(hits) - len(kept), kept
         corpus = _code_corpus()
         scope = ".".join(x for x in (object_type, object_name, module_name) if x) or "вся конфигурация"
         modules: Dict[str, int] = {}
@@ -3079,7 +3195,8 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
             modules[key] = modules.get(key, 0) + 1
         out = [f"🔎 «{text}» ({mode}, {scope}): {len(hits)} строк в {len(modules)} модулях"
                + (f", показано {min(limit, len(hits))}" if len(hits) > limit else ""),
-               f"Источник: {corpus['source']}", ""]
+               f"Источник: {corpus['source']}"
+               + (f"; копии объектов пропущены: {skipped} строк" if skipped else ""), ""]
         if not hits:
             out.append("Совпадений нет.")
             return "\n".join(out)
@@ -3103,7 +3220,9 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
             out.append("")
             out.append("Совпадений по модулям:")
             for key, n in sorted(modules.items(), key=lambda kv: -kv[1])[:100]:
-                out.append(f"  {n:4d}  {key}")
+                otype, oname = key.split(".")[:2]
+                original = _copy_of(otype, oname)
+                out.append(f"  {n:4d}  {key}" + (f"  (копия {otype}.{original})" if original else ""))
         return "\n".join(out)
     except Exception as e:
         logger.exception("search_code_text")

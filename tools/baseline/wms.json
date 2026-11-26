@@ -33,5 +33,8 @@
   {"id": "refs_Док_Счет_p1", "tool": "find_object_references", "args": {"object_type": "Документ", "object_name": "Счет", "limit": 30}},
   {"id": "refs_Док_Счет_p2", "tool": "find_object_references", "args": {"object_type": "Документ", "object_name": "Счет", "limit": 30, "offset": 30}},
   {"id": "refs_ОМ_ОперацииСклада", "tool": "find_object_references", "args": {"object_type": "ОбщийМодуль", "object_name": "ОперацииСклада", "limit": 20}},
-  {"id": "refs_Спр_Номенклатура_meta", "tool": "find_object_references", "args": {"object_type": "Справочник", "object_name": "Номенклатура", "include_code": false}}
+  {"id": "refs_Спр_Номенклатура_meta", "tool": "find_object_references", "args": {"object_type": "Справочник", "object_name": "Номенклатура", "include_code": false}},
+  {"id": "obj_разукомплектация_без_копий", "tool": "search_1c_objects", "args": {"query": "разукомплектация", "limit": 10, "exclude_copies": true}},
+  {"id": "obj_очистка_тары", "tool": "search_1c_objects", "args": {"query": "очистка тары", "limit": 6}},
+  {"id": "text_ТоварВАдресеЗарезервирован_без_копий", "tool": "search_code_text", "args": {"text": "ТоварВАдресеЗарезервированПодВолну", "context": 0, "exclude_copies": true}}
 ]

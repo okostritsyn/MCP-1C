@@ -3064,7 +3064,7 @@ def find_sql_usage(name: str | None = None, object_name: str | None = None, limi
     Экспортные процедуры общих модулей и менеджеров среди них помечаются как обёртки - для них
     показывается, сколько у обёртки вызывающих (их список - analyze_procedure_calls(direction="callers")).
     Без name - сводка: какие объекты SQL вызываются из 1С и из скольких процедур.
-    Текст самой процедуры SQL - в mssql-mcp (OBJECT_DEFINITION), не здесь.
+    Текст самой процедуры SQL здесь не показывается.
 
     Args:
         name: имя хранимой процедуры/функции SQL без схемы (ДвижениеТовара, udf_GetTypeObjects)
@@ -3097,7 +3097,7 @@ def find_sql_usage(name: str | None = None, object_name: str | None = None, limi
             if len(rows) > limit:
                 out.append(f"… ещё {len(rows) - limit}, увеличьте limit")
             out.append("")
-            out.append("💡 Места вызова: find_sql_usage(\"Имя\"); текст процедуры SQL - mssql-mcp.")
+            out.append("💡 Места вызова: find_sql_usage(\"Имя\").")
             return "\n".join(out)
 
         pattern = _sql_call_pattern(name)
@@ -3139,7 +3139,7 @@ def find_sql_usage(name: str | None = None, object_name: str | None = None, limi
             out.append("Обёртки (экспортные процедуры, через которые SQL вызывается косвенно):")
             out += [f"   {w} - вызывающих {n}: analyze_procedure_calls(..., direction=\"callers\")" for w, n in wrappers]
         out.append("")
-        out.append("💡 Текст процедуры SQL: mssql-mcp, OBJECT_DEFINITION(OBJECT_ID('dbo." + name + "')).")
+        out.append(f"💡 Текст процедуры SQL: dbo.{name}")
         return "\n".join(out)
     except Exception as e:
         logger.exception("find_sql_usage")
@@ -3252,7 +3252,7 @@ def analyze_procedure_calls(
                               "ПриНачалеРаботыСистемы...) вызываются платформой.")
             elif module.startswith(("МодульФормы", "МодульКоманды")):
                 output.append("ℹ️ Процедура модуля формы: обработчики событий формы и элементов вызываются платформой "
-                              "(для обычной формы - /form-bin, для управляемой - Form.xml).")
+                              "(для обычной формы - в Form.bin, для управляемой - в Form.xml).")
             else:
                 output.append("⚠️ Вызовов по коду не найдено. Проверьте то, что граф не видит: вызов через переменную "
                               "(Объект.Метод()), ОписаниеОповещения(\"Имя\"), подписки, регламентные задания, "

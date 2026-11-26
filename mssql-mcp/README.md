@@ -23,7 +23,7 @@
 
 2. Copy `.env.example` to `.env` and fill it in.
 
-3. Build and start together with the 1C services (from `D:\1C\mcp-1c-rag-server`):
+3. Build and start:
 
    ```bash
    start.bat
@@ -31,9 +31,8 @@
 
    or only this service: `docker compose up -d --build mssql-mcp`.
    It is part of the root `docker-compose.yml` and shares the `mcp-network` network
-   (Docker name `mcp-1c-network`) with the 1C containers.
 
-4. Register it in Claude Code (same way as 1c-rag):
+4. Register it in Claude Code:
 
    ```bash
    claude mcp add --transport http --scope user mssql http://localhost:9001/mcp

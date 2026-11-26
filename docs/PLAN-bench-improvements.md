@@ -260,6 +260,49 @@ calls, reads, writes, external_refs, table_1c, fields_1c, trigger: {table, event
 Дампер, який після відкидання системних таблиць 1С нічого не знайшов, повідомляє «користувацьких SQL-об'єктів
 немає» і колекцію не створює.
 
+**Хто підключається до SQL Server.** Лише `dump_sql.py` (режим А) і лише на час дампу. `parse_sql.py`,
+`sql_loader` і MCP до SQL Server не підключаються: loader читає `sql_structure.json`, MCP — Qdrant.
+Парсер і loader конфігурації 1С SQL-модуль не зачіпає.
+
+| Режим | Коли | Вхід | Вимоги |
+|---|---|---|---|
+| А, `dump_sql.py` | є мережевий доступ до SQL Server | `INIT/.env`: `MSSQL_HOST`, `MSSQL_PORT`, `MSSQL_DATABASE`, `MSSQL_USER`, `MSSQL_PASSWORD` | read-only логін + `VIEW DEFINITION` (без нього `OBJECT_DEFINITION` = NULL); SQL-автентифікація, TCP 1433 |
+| Б, `parse_sql.py` | доступу немає або дамп робить адміністратор БД | папка скриптів: SSMS → Generate Scripts → «один файл на об'єкт», або результат нашого `.sql` | вид об'єкта — з тексту (`CREATE PROCEDURE/VIEW/FUNCTION/TRIGGER/TABLE`), не з імені файлу; UTF-16/UTF-8; підпапки читаються рекурсивно |
+
+Налаштування підключення — власні для `sql_loader` (MCP-сервери незалежні), навіть якщо логін той самий, що в mssql-mcp.
+
+**Каталоги:**
+
+```
+INIT/
+  .env                    # підключення для режиму А (не в git, не в образі)
+  docker-compose.yml      # + сервіс sql-loader, порт 8503
+  sql_loader/
+    dump_sql.py  parse_sql.py  sql_loader.py  config.py  parsers/ …
+    in_sql/               # режим Б; у .gitignore
+      <Набір>/            # ім'я набору = ім'я бази/конфігурації, напр. WMS
+        dbo.РезервТовара.StoredProcedure.sql
+        dbo.РегистрСведений_ТоварРезерв.View.sql
+        dbo.udf_GetTypeObjects.UserDefinedFunction.sql
+        dbo.СрокиГодности_IU.Trigger.sql
+        dbo.SortLog.Table.sql
+        …
+    out_sql/              # результат обох режимів; у .gitignore
+      <Набір>/
+        sql_structure.json
+        dump_report.txt   # кількість за видами, що відкинуто (таблиці 1С, sysdiagrams), попередження
+```
+
+SQL-тексти **не класти у вивантаження 1С** (`projects/<Ім'я>`, `CONFIG_ROOT`): цю папку читає парсер і роздає
+`/config/...`, а в текстах можуть бути адреси й облікові дані linked server.
+
+**Робочий процес:**
+1. Режим А: `docker compose -f INIT/docker-compose.yml run --rm sql-loader python dump_sql.py --name WMS`;
+   режим Б: `… python parse_sql.py in_sql/WMS --name WMS` → `out_sql/WMS/sql_structure.json` (без ембеддингів).
+2. UI `http://localhost:8503` (або CLI) → набір `WMS` → повна перезбірка колекції `1c_sql_objects`.
+3. Перезапуск MCP (`SQL_INDEX=auto` бачить колекцію).
+4. Оновлення — кроки 1–3, незалежно від переіндексації 1С; дата знімка — у кожній відповіді.
+
 ### 4.3. Колекція `1c_sql_objects`
 
 Одна точка на об'єкт. Payload — повний текст і зв'язки; два вектори, як у syntax-помічнику:

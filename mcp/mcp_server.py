@@ -2491,28 +2491,37 @@ def list_metadata_objects(object_type: str | None = None, name_filter: str | Non
 
 
 @tool
-def find_object_references(object_type: str, object_name: str, include_code: bool = True) -> str:
+def find_object_references(object_type: str, object_name: str, include_code: bool = True,
+                           limit: int = 200, offset: int = 0) -> str:
     """
     Где используется объект конфигурации (для рефакторинга и анализа влияния изменений).
-    
+
     Ищет:
     - в метаданных: реквизиты/измерения/ресурсы с типом объекта, владельцы, ввод на основании, движения,
       реквизиты форм (управляемых и обычных), поля и параметры СКД, источники подписок на события,
       обработчики регламентных заданий и подписок (для общего модуля);
-    - в коде (include_code=True): процедуры, где есть обращения вида «Справочники.Имя» и «Справочник.Имя»
-      (для общего модуля - «ИмяМодуля.»).
-    
+    - в коде (include_code=True): точный поиск по тексту всех модулей, без учёта регистра:
+      «Справочники.Имя», «Справочник.Имя» (код и тексты запросов), английские имена (Catalogs.Имя),
+      имя таблицы SQL «Справочник_Имя» (тексты прямых SQL-запросов, с таблицами табличных частей);
+      для общего модуля - «ИмяМодуля.». Ответ: процедуры по модулям с номерами строк, всего строк/процедур.
+
     Args:
         object_type: Тип объекта (Справочник, Документ, РегистрНакопления, ОбщийМодуль и т.д.)
         object_name: Имя объекта
-        include_code: Искать обращения в коде процедур (медленнее на больших конфигурациях)
-    
+        include_code: Искать обращения в коде
+        limit: сколько процедур показать (полный счёт - всегда)
+        offset: пропустить столько процедур (следующая страница)
+
     Examples:
         find_object_references("Справочник", "Номенклатура")
         find_object_references("РегистрНакопления", "ТоварыНаСкладах", include_code=False)
-        find_object_references("ОбщийМодуль", "ОбщегоНазначения")
+        find_object_references("ОбщийМодуль", "ОбщегоНазначения", limit=50, offset=50)
     """
-    return metadata_tools.find_object_references(object_type, object_name, include_code)
+    return metadata_tools.find_object_references(
+        object_type, object_name, include_code,
+        code_search=lambda pattern: _code_search(pattern),
+        code_source=_code_corpus()["source"] if include_code else "",
+        limit=limit, offset=offset)
 
 
 @tool

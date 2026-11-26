@@ -217,6 +217,9 @@ CONFIG_MANIFEST_TTL = int(os.getenv("CONFIG_MANIFEST_TTL", "30"))
 # (Обёртка("Имя", ...)), через запятую. Пусто - только exec [dbo].[X] и dbo.X(...).
 # То же значение задаётся парсеру, чтобы такие вызовы попали в sql_calls (сводка find_sql_usage()).
 SQL_PROC_WRAPPERS = [w.strip() for w in os.getenv("SQL_PROC_WRAPPERS", "").replace(";", ",").split(",") if w.strip()]
+# Имя таблицы/представления объекта 1С в SQL ({type} - вид по-русски, {name} - имя объекта), которое ищет
+# find_object_references в тексте кода: Документ_Счет, РегистрСведений_Товары. Пусто - не искать.
+SQL_TABLE_NAME_PATTERN = os.getenv("SQL_TABLE_NAME_PATTERN", "{type}_{name}")
 
 # ========================================
 # Стандарты разработки (инструмент get_dev_standards)

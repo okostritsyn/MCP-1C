@@ -211,6 +211,14 @@ CONFIG_ZIP_CACHE_DIR = os.getenv("CONFIG_ZIP_CACHE_DIR", "/tmp/config-zip")
 CONFIG_MANIFEST_TTL = int(os.getenv("CONFIG_MANIFEST_TTL", "30"))
 
 # ========================================
+# Вызовы SQL (find_sql_usage)
+# ========================================
+# Процедуры 1С, которые вызывают хранимую процедуру SQL по имени из первого параметра-строки
+# (Обёртка("Имя", ...)), через запятую. Пусто - только exec [dbo].[X] и dbo.X(...).
+# То же значение задаётся парсеру, чтобы такие вызовы попали в sql_calls (сводка find_sql_usage()).
+SQL_PROC_WRAPPERS = [w.strip() for w in os.getenv("SQL_PROC_WRAPPERS", "").replace(";", ",").split(",") if w.strip()]
+
+# ========================================
 # Стандарты разработки (инструмент get_dev_standards)
 # ========================================
 # Правила проекта (лежат в папке standards/, в выдаче идут первыми)

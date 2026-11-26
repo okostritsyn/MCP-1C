@@ -22,7 +22,8 @@ from config import (
     MIN_SEARCH_LIMIT, SERVER_NAME,
     EMBEDDING_REQUEST_TIMEOUT, HEALTH_CHECK_TIMEOUT,
     COLLECTION_PROCEDURES, MAX_FULL_CODE_SIZE, MAX_RESPONSE_CHARS, NAME_INDEX_TTL, CODE_CACHE_TTL, COLLECTION_META,
-    COLLECTION_SYNTAX, COLLECTION_OBJECTS, COLLECTION_MODULES, COLLECTION_CHUNKS, FILES_TOKEN
+    COLLECTION_SYNTAX, COLLECTION_OBJECTS, COLLECTION_MODULES, COLLECTION_CHUNKS, FILES_TOKEN,
+    SQL_PROC_WRAPPERS
 )
 
 # Настройка логирования
@@ -3123,24 +3124,71 @@ def _text_callers(target: Dict[str, Any], known: List[Dict[str, Any]], limit: in
 # ========================================
 # Вызовы SQL из 1С (этап E2)
 # ========================================
+_IDENT_END = r"(?![\wА-Яа-яЁё])"
+SQL_KIND_ORDER = {"proc": 0, "func": 1, "table": 2}
+SQL_KIND_LABELS = {"proc": "процедура", "func": "функция", "table": "таблица", "": "?"}
+SQL_DYNAMIC_SUFFIX = "*"
+
+
+def _wrapper_names() -> str:
+    return "|".join(re.escape(w) for w in SQL_PROC_WRAPPERS)
+
+
 def _sql_call_pattern(name: str) -> "re.Pattern":
+    """exec X, dbo.X(, from/join/into/update dbo.X и Обёртка("X" (SQL_PROC_WRAPPERS)."""
     n = re.escape(name.strip().strip("[]"))
-    return re.compile(rf"\b(?:exec|execute)\s+(?:\[?dbo\]?\s*\.\s*)?\[?{n}\]?(?![\wА-Яа-яЁё])"
-                      rf"|\[?dbo\]?\s*\.\s*\[?{n}\]?\s*\(", re.IGNORECASE)
+    parts = [rf"\b(?:exec|execute)\s+(?:\[?dbo\]?\s*\.\s*)?\[?{n}\]?{_IDENT_END}",
+             rf"\[?dbo\]?\s*\.\s*\[?{n}\]?\s*\(",
+             rf"\b(?:from|join|into|update)\s+\[?dbo\]?\s*\.\s*\[?{n}\]?{_IDENT_END}"]
+    if SQL_PROC_WRAPPERS:
+        parts.append(rf"(?<![\wА-Яа-яЁё])(?:{_wrapper_names()})\s*\(\s*\"(?:\[?dbo\]?\.)?\[?{n}\]?\"")
+    return re.compile("|".join(parts), re.IGNORECASE)
+
+
+def _sql_dynamic_hits(name: str, object_name: str | None) -> List[Dict[str, Any]]:
+    """Обёртка("Префикс" + ...): имя собирается в коде. Подходит, если имя начинается с префикса
+    (для name="Префикс*" - если префикс совпадает)."""
+    if not SQL_PROC_WRAPPERS:
+        return []
+    pattern = re.compile(rf"(?<![\wА-Яа-яЁё])(?:{_wrapper_names()})\s*\(\s*\"([^\"]+)\"\s*\+", re.IGNORECASE)
+    target = name.strip().strip("[]").lower()
+    exact_prefix = target.endswith(SQL_DYNAMIC_SUFFIX)
+    target = target.rstrip(SQL_DYNAMIC_SUFFIX)
+    hits = []
+    for h in _code_search(pattern, object_name=object_name):
+        for m in pattern.finditer(h["text"]):
+            prefix = m.group(1).lower()
+            if (prefix == target) if exact_prefix else target.startswith(prefix):
+                hits.append({**h, "dynamic": m.group(1) + SQL_DYNAMIC_SUFFIX})
+                break
+    return hits
+
+
+def _sql_call_entries(calls) -> List[Dict[str, str]]:
+    """sql_calls: [{name, kind}]; индекс старого парсера хранит список имён (вид неизвестен)."""
+    return [c if isinstance(c, dict) else {"name": str(c), "kind": ""} for c in calls or []]
+
+
+def _hit_key(h: Dict[str, Any]) -> tuple:
+    return (h["object_type"], h["object_name"], h["module_name"], h["line"])
 
 
 @tool
 def find_sql_usage(name: str | None = None, object_name: str | None = None, limit: int = 60) -> str:
-    """Где в 1С вызываются хранимые процедуры и функции SQL (exec [dbo].[X], EXEC X, dbo.udf_X(...)).
+    """Где в 1С используются объекты SQL: хранимые процедуры (exec [dbo].[X], EXEC X), функции (dbo.X(...)),
+    таблицы и представления (from/join/into/update dbo.X). Если в настройках сервера заданы обёртки
+    (процедуры 1С, вызывающие хранимую процедуру по имени: Обёртка("X", ...)), находятся и такие вызовы,
+    в том числе с именем, собранным в коде (Обёртка("Префикс_" + ...) - помечается «имя частично»).
 
-    С name - все места вызова этой процедуры/функции: объект, модуль, процедура 1С, номер строки, строка.
+    С name - все места обращения: объект, модуль, процедура 1С, номер строки, строка.
     Экспортные процедуры общих модулей и менеджеров среди них помечаются как обёртки - для них
     показывается, сколько у обёртки вызывающих (их список - analyze_procedure_calls(direction="callers")).
-    Без name - сводка: какие объекты SQL вызываются из 1С и из скольких процедур.
+    Без name - сводка: какие объекты SQL используются в 1С (вид, из скольких процедур).
     Текст самой процедуры SQL здесь не показывается.
 
     Args:
-        name: имя хранимой процедуры/функции SQL без схемы (ИмяПроцедуры, udf_ИмяФункции)
+        name: имя объекта SQL без схемы (ИмяПроцедуры, udf_ИмяФункции, ИмяТаблицы); "Префикс_*" - вызовы
+              с именем, собранным из этого префикса
         object_name: только в этом объекте 1С
         limit: сколько строк (или объектов SQL в сводке) показать
 
@@ -3151,41 +3199,83 @@ def find_sql_usage(name: str | None = None, object_name: str | None = None, limi
     try:
         limit = max(1, min(int(limit or 60), 500))
         if not name:
-            counts: Dict[str, Dict[str, Any]] = {}
+            # (тип, объект, модуль, процедура) -> {имя: вид}: sql_calls парсера + вызовы обёрток по тексту кода
+            # (обёртки задаются только серверу; парсер о них может не знать)
+            per_proc: Dict[tuple, Dict[str, Dict[str, str]]] = {}
             for p in _name_index(COLLECTION_PROCEDURES, ["object_type", "object_name", "module_name",
                                                          "procedure_name", "sql_calls"]):
                 if object_name and (p.get("object_name") or "").lower() != object_name.lower():
                     continue
-                for call in p.get("sql_calls") or []:
-                    c = counts.setdefault(call.lower(), {"name": call, "procs": 0, "objects": set()})
+                calls = per_proc.setdefault(_proc_key(p), {})
+                for call in _sql_call_entries(p.get("sql_calls")):
+                    calls.setdefault(call["name"].lower(), call)
+            if SQL_PROC_WRAPPERS:
+                pattern = re.compile(rf"(?<![\wА-Яа-яЁё])(?:{_wrapper_names()})\s*\(\s*\"(?:\[?dbo\]?\.)?\[?"
+                                     rf"([^\"\]]+)\]?\"\s*(\+)?", re.IGNORECASE)
+                for h in _code_search(pattern, object_name=object_name):
+                    if h["text"].strip().startswith("//") or not h["proc"]:
+                        continue
+                    for m in pattern.finditer(h["text"]):
+                        call_name = m.group(1).strip() + (SQL_DYNAMIC_SUFFIX if m.group(2) else "")
+                        key = (h["object_type"], h["object_name"], h["module_name"], h["proc"])
+                        per_proc.setdefault(key, {}).setdefault(call_name.lower(),
+                                                                {"name": call_name, "kind": "proc"})
+            counts: Dict[str, Dict[str, Any]] = {}
+            for key, calls in per_proc.items():
+                for call in calls.values():
+                    c = counts.setdefault(call["name"].lower(), {"name": call["name"], "kinds": {},
+                                                                 "procs": 0, "objects": set()})
+                    if call["kind"]:  # вид, под которым объект встречается чаще всего
+                        c["kinds"][call["kind"]] = c["kinds"].get(call["kind"], 0) + 1
                     c["procs"] += 1
-                    c["objects"].add(f"{p.get('object_type')}.{p.get('object_name')}")
+                    c["objects"].add(f"{key[0]}.{key[1]}")
             if not counts:
                 return ("Сводка недоступна: в индексе нет поля sql_calls (нужна переиндексация новым парсером). "
                         "Места вызова конкретной процедуры: find_sql_usage(\"Имя\").")
-            rows = sorted(counts.values(), key=lambda c: -c["procs"])
-            out = [f"Объекты SQL, вызываемые из 1С: {len(rows)}" + (f" (в {object_name})" if object_name else ""),
-                   "", "Процедур 1С | Объектов 1С | Объект SQL"]
-            out += [f"{c['procs']:11d} | {len(c['objects']):11d} | {c['name']}" for c in rows[:limit]]
+            for c in counts.values():
+                c["kind"] = max(c["kinds"], key=lambda k: (c["kinds"][k], -SQL_KIND_ORDER.get(k, 3))) if c["kinds"] else ""
+            rows = sorted(counts.values(), key=lambda c: (-c["procs"], c["name"].lower()))
+            by_kind: Dict[str, int] = {}
+            for c in rows:
+                by_kind[c["kind"]] = by_kind.get(c["kind"], 0) + 1
+            kinds = ", ".join(f"{SQL_KIND_LABELS.get(k, k)}: {n}" for k, n in
+                              sorted(by_kind.items(), key=lambda kv: SQL_KIND_ORDER.get(kv[0], 3)))
+            out = [f"Объекты SQL, используемые в 1С: {len(rows)} ({kinds})"
+                   + (f" (в {object_name})" if object_name else ""),
+                   "", "Процедур 1С | Объектов 1С | Вид       | Объект SQL"]
+            out += [f"{c['procs']:11d} | {len(c['objects']):11d} | "
+                    f"{SQL_KIND_LABELS.get(c['kind'], c['kind']):9s} | {c['name']}" for c in rows[:limit]]
             if len(rows) > limit:
                 out.append(f"… ещё {len(rows) - limit}, увеличьте limit")
+            if any(not c["kind"] for c in rows):
+                out.append("«?» - вид не определён: индекс разобран парсером, который не различал процедуры, "
+                           "функции и таблицы (нужна переиндексация).")
+            if any(c["name"].endswith(SQL_DYNAMIC_SUFFIX) for c in rows):
+                out.append(f"«Имя{SQL_DYNAMIC_SUFFIX}» - имя собирается в коде, известно начало.")
             out.append("")
             out.append("💡 Места вызова: find_sql_usage(\"Имя\").")
             return "\n".join(out)
 
-        pattern = _sql_call_pattern(name)
-        hits = [h for h in _code_search(pattern, object_name=object_name)
-                if not h["text"].strip().startswith("//")]
+        hits = []
+        if not name.endswith(SQL_DYNAMIC_SUFFIX):
+            hits = _code_search(_sql_call_pattern(name), object_name=object_name)
+        known = {_hit_key(h) for h in hits}
+        hits += [h for h in _sql_dynamic_hits(name, object_name) if _hit_key(h) not in known]
+        hits = [h for h in hits if not h["text"].strip().startswith("//")]
+        hits.sort(key=lambda h: tuple(x or "" for x in _hit_key(h)[:3]) + (h["line"],))
         corpus = _code_corpus()
         if not hits:
-            return (f"Вызовов SQL «{name}» в коде 1С не найдено (источник: {corpus['source']}).\n"
-                    "Проверьте имя; динамический SQL (exec(@sql), имя в переменной) так не находится.")
+            hint = ("" if SQL_PROC_WRAPPERS else
+                    "\nВызовы через процедуру-обёртку (Обёртка(\"Имя\", ...)) так находятся, только если обёртка "
+                    "задана в настройке сервера SQL_PROC_WRAPPERS; иначе ищите имя в кавычках через search_code_text.")
+            return (f"Обращений к объекту SQL «{name}» в коде 1С не найдено (источник: {corpus['source']}).\n"
+                    "Проверьте имя; динамический SQL (exec(@sql), имя в переменной) так не находится." + hint)
         g = _call_graph()
         by_key = {_proc_key(p): p for p in g["items"]}
         groups: Dict[tuple, List[Dict[str, Any]]] = {}
         for h in hits:
             groups.setdefault((h["object_type"], h["object_name"], h["module_name"], h["proc"]), []).append(h)
-        out = [f"🗄️ Вызовы SQL «{name}»: {len(hits)} строк в {len(groups)} процедурах 1С",
+        out = [f"🗄️ Обращения к объекту SQL «{name}»: {len(hits)} строк в {len(groups)} процедурах 1С",
                f"Источник: {corpus['source']}", ""]
         wrappers = []
         shown = 0
@@ -3202,7 +3292,8 @@ def find_sql_usage(name: str | None = None, object_name: str | None = None, limi
             for h in lines:
                 if shown >= limit:
                     break
-                out.append(f"   {h['line']}: {h['text'].strip()[:200]}")
+                dyn = f"  [имя частично: {h['dynamic']}]" if h.get("dynamic") else ""
+                out.append(f"   {h['line']}: {h['text'].strip()[:200]}{dyn}")
                 shown += 1
             if shown >= limit:
                 out.append(f"… показано {limit} строк, увеличьте limit")
@@ -3212,7 +3303,7 @@ def find_sql_usage(name: str | None = None, object_name: str | None = None, limi
             out.append("Обёртки (экспортные процедуры, через которые SQL вызывается косвенно):")
             out += [f"   {w} - вызывающих {n}: analyze_procedure_calls(..., direction=\"callers\")" for w, n in wrappers]
         out.append("")
-        out.append(f"💡 Текст процедуры SQL: dbo.{name}")
+        out.append(f"💡 Объект SQL: dbo.{name}")
         return "\n".join(out)
     except Exception as e:
         logger.exception("find_sql_usage")

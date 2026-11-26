@@ -342,12 +342,50 @@ _SQL_EXEC_RE = re.compile(r"\b(?:exec|execute)\s+(?:\[?dbo\]?\s*\.\s*)?\[?([A-Za
                           re.IGNORECASE)
 _SQL_FUNC_RE = re.compile(r"\[?dbo\]?\s*\.\s*\[?([A-Za-zА-Яа-яЁё_][\wА-Яа-яЁё]*)\]?\s*\(", re.IGNORECASE)
 _SQL_SKIP = {"sp_executesql", "dbo", "as", "sp_getapplock", "sp_releaseapplock"}
+# from/join/into/update dbo.X: таблица или представление; from/join dbo.X(аргументы) - табличная функция
+_SQL_TABLE_RE = re.compile(r"\b(from|join|into|update)\s+\[?dbo\]?\s*\.\s*\[?([A-Za-zА-Яа-яЁё_][\wА-Яа-яЁё]*)\]?"
+                           r"(\s*\(\s*(\w*))?", re.IGNORECASE)
+_SQL_TABLE_HINTS = {"nolock", "readpast", "readuncommitted", "readcommitted", "holdlock", "updlock", "rowlock",
+                    "paglock", "tablock", "tablockx", "xlock", "index", "forceseek", "serializable", "repeatableread",
+                    "snapshot", "noexpand"}
+# Порядок, в котором вид побеждает, если имя встретилось по-разному
+SQL_KINDS = ("proc", "func", "table")
+DYNAMIC_SUFFIX = "*"
 
 
-def extract_sql_calls(code: str) -> List[str]:
-    """Хранимые процедуры (exec [dbo].[X]) и функции (dbo.X(...)) SQL, вызываемые из кода процедуры.
+def sql_proc_wrappers(value: Optional[str] = None) -> List[str]:
+    """Процедуры 1С, которые вызывают хранимую процедуру по имени из первого параметра-строки:
+    SQL_PROC_WRAPPERS="ВыполнитьПроцедуруSQL,ИнициализироватьВызовПроцедуры". По умолчанию - нет."""
+    import os
+    raw = os.getenv("SQL_PROC_WRAPPERS", "") if value is None else value
+    return [w.strip() for w in raw.replace(";", ",").split(",") if w.strip()]
+
+
+def _wrapper_re(wrappers: List[str]) -> Optional["re.Pattern"]:
+    """Обёртка("Имя" ...) или Обёртка("Префикс" + ...) - имя из строкового литерала первого параметра."""
+    if not wrappers:
+        return None
+    names = "|".join(re.escape(w) for w in wrappers)
+    return re.compile(rf"(?<![\wА-Яа-яЁё])(?:{names})\s*\(\s*\"([^\"]*)\"\s*(\+)?", re.IGNORECASE)
+
+
+def extract_sql_calls(code: str, wrappers: Optional[List[str]] = None) -> List[Dict[str, str]]:
+    """Объекты SQL, к которым обращается код процедуры: [{name, kind}], kind - proc|func|table.
+
+    proc  - exec [dbo].[X], EXEC X, а также Обёртка("X", ...) для процедур из SQL_PROC_WRAPPERS;
+            динамическое имя Обёртка("X_" + ...) - name "X_*";
+    func  - dbo.X(...) вне from/join (скалярная) и from/join dbo.X(аргументы) (табличная);
+    table - from/join/into/update dbo.X (в т.ч. с табличной подсказкой (nolock)).
     Ищется и в строковых литералах (тексты запросов), строки-комментарии 1С пропускаются."""
-    found = set()
+    wrapper_re = _wrapper_re(sql_proc_wrappers() if wrappers is None else wrappers)
+    found: Dict[str, Dict[str, str]] = {}
+
+    def add(name: str, kind: str):
+        key = name.lower()
+        old = found.get(key)
+        if old is None or SQL_KINDS.index(kind) < SQL_KINDS.index(old["kind"]):
+            found[key] = {"name": name, "kind": kind}
+
     for line in (code or "").split("\n"):
         s = line.strip()
         if s.startswith("//"):
@@ -355,13 +393,32 @@ def extract_sql_calls(code: str) -> List[str]:
         for m in _SQL_EXEC_RE.finditer(line):
             name = m.group(1)
             if name.lower() not in _SQL_SKIP and not name.startswith("@"):
-                found.add(name)
+                add(name, "proc")
+        if wrapper_re:
+            for m in wrapper_re.finditer(line):
+                name = m.group(1).strip().strip("[]")
+                if name.lower().startswith("dbo."):
+                    name = name[4:].strip("[]")
+                if m.group(2):
+                    name += DYNAMIC_SUFFIX
+                if name and name != DYNAMIC_SUFFIX:
+                    add(name, "proc")
+        table_spans = []
+        for m in _SQL_TABLE_RE.finditer(line):
+            verb, name, paren, first = m.group(1).lower(), m.group(2), m.group(3), (m.group(4) or "").lower()
+            if name.lower() in _SQL_SKIP:
+                continue
+            is_tvf = verb in ("from", "join") and paren and first not in _SQL_TABLE_HINTS
+            add(name, "func" if is_tvf else "table")
+            table_spans.append(m.span())
         for m in _SQL_FUNC_RE.finditer(line):
-            # INSERT INTO dbo.T (колонки) / UPDATE dbo.T - таблица, а не функция
-            before = line[max(0, m.start() - 12):m.start()].lower()
-            if re.search(r"\b(into|update)\s*$", before):
+            if any(a <= m.start() < b for a, b in table_spans):
                 continue
             name = m.group(1)
-            if name.lower() not in _SQL_SKIP:
-                found.add(name)
-    return sorted(found)
+            if name.lower() in _SQL_SKIP:
+                continue
+            # dbo.X (nolock) - таблица, у которой from/join остался на предыдущей строке
+            hint = re.match(r"\s*(\w*)", line[m.end():])
+            add(name, "table" if hint and hint.group(1).lower() in _SQL_TABLE_HINTS else "func")
+    return sorted(found.values(), key=lambda c: c["name"].lower())
+

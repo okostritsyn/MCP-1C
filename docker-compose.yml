@@ -92,6 +92,8 @@ services:
       # Файли вивантаження для скілів (/config/...): папка в CONFIG_ROOT, токен - за потреби
       - CONFIG_NAME=${CONFIG_NAME:-}
       - FILES_TOKEN=${FILES_TOKEN:-}
+      # Обгортки виклику SQL-процедур за іменем (як у парсера), через кому; порожньо - лише exec/dbo.X(...)
+      - SQL_PROC_WRAPPERS=${SQL_PROC_WRAPPERS:-}
     volumes:
       # Код береться з образу (без ./mcp:/app), монтуються лише дані
       - ./standards:/standards:ro

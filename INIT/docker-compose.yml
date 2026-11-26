@@ -22,6 +22,10 @@ services:
     container_name: parser-1c
     ports:
       - "8504:8504"
+    environment:
+      # Процедури 1С, що викликають збережену процедуру SQL за іменем з першого параметра-рядка
+      # (через кому). Порожньо - лише exec/dbo.X(...). Приклад: ВыполнитьПроцедуруSQL,ИнициализироватьВызовПроцедуры
+      - SQL_PROC_WRAPPERS=${SQL_PROC_WRAPPERS:-}
     volumes:
       # Вхідні вивантаження
       # Розпакована конфігурація: <CONFIG_ROOT>/<Ім'я>/Configuration.xml.

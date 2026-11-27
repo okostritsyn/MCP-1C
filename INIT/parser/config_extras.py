@@ -383,8 +383,10 @@ def _split_params(s: str) -> List[str]:
 
 
 # ---------------------------------------------------------------- E1: вызовы SQL
-_SQL_EXEC_RE = re.compile(r"\b(?:exec|execute)\s+(?:\[?dbo\]?\s*\.\s*)?\[?([A-Za-zА-Яа-яЁё_][\wА-Яа-яЁё]*)\]?",
-                          re.IGNORECASE)
+# exec [база].[схема].[X] / exec схема.X / exec X - имя без базы и схемы (msdb.dbo.sp_x -> sp_x, sys.sp_x -> sp_x)
+_SQL_EXEC_RE = re.compile(r"\b(?:exec|execute)\s+(?:@\w+\s*=\s*)?"
+                          r"(?:\[?[A-Za-zА-Яа-яЁё_][\wА-Яа-яЁё]*\]?\s*\.\s*){0,2}"
+                          r"\[?([A-Za-zА-Яа-яЁё_][\wА-Яа-яЁё]*)\]?", re.IGNORECASE)
 _SQL_FUNC_RE = re.compile(r"\[?dbo\]?\s*\.\s*\[?([A-Za-zА-Яа-яЁё_][\wА-Яа-яЁё]*)\]?\s*\(", re.IGNORECASE)
 _SQL_SKIP = {"sp_executesql", "dbo", "as", "sp_getapplock", "sp_releaseapplock"}
 # from/join/into/update dbo.X: таблица или представление; from/join dbo.X(аргументы) - табличная функция
@@ -404,6 +406,18 @@ def sql_proc_wrappers(value: Optional[str] = None) -> List[str]:
     import os
     raw = os.getenv("SQL_PROC_WRAPPERS", "") if value is None else value
     return [w.strip() for w in raw.replace(";", ",").split(",") if w.strip()]
+
+
+def sql_object_name(raw: str) -> str:
+    """Имя объекта SQL без базы и схемы: "[dbo].[X]", "dbo.X", "[X]", "msdb.dbo.X", "stg.X" -> "X".
+    Точка внутри [скобок] - часть имени ("[a.b]" -> "a.b"). Незакрытая скобка динамического имени
+    ("[dbo].[Префикс_" + ...) отбрасывается."""
+    raw = (raw or "").strip()
+    if raw.endswith(("[", ".")):  # имя целиком собирается в коде: "[dbo].[" + Имя
+        return ""
+    parts = re.findall(r"\[([^\]]*)\]?|([^.\[\]]+)", raw)
+    names = [(a or b).strip() for a, b in parts if (a or b).strip()]
+    return names[-1] if names else ""
 
 
 def _wrapper_re(wrappers: List[str]) -> Optional["re.Pattern"]:
@@ -441,9 +455,7 @@ def extract_sql_calls(code: str, wrappers: Optional[List[str]] = None) -> List[D
                 add(name, "proc")
         if wrapper_re:
             for m in wrapper_re.finditer(line):
-                name = m.group(1).strip().strip("[]")
-                if name.lower().startswith("dbo."):
-                    name = name[4:].strip("[]")
+                name = sql_object_name(m.group(1))
                 if m.group(2):
                     name += DYNAMIC_SUFFIX
                 if name and name != DYNAMIC_SUFFIX:

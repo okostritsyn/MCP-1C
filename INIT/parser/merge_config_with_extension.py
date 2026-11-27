@@ -208,13 +208,48 @@ class IntelligentConfigMerger:
         # 5. Объединяем CSV
         print("   [CSV] Объединение objects.csv...")
         self.merge_csv_files()
-        
+
+        # 5.1 Встроенная справка (этап 5Б): страница расширения заменяет страницу основной конфигурации
+        print("   [HELP] Объединение справки...")
+        self.merge_help()
+
         # 6. Архив создаётся в parser_ui.py после всех объединений
         # print("   📦 Создание архива merged.zip...")
         # self._create_merged_archive()
         
         print("   ✅ Объединение завершено")
     
+    def merge_help(self):
+        """help.json основной конфигурации + расширения: ключ страницы - вид, объект, форма/подсистема, язык.
+        Справка конфигурации расширения (scope=configuration) не заменяет справку основной конфигурации."""
+        from help_parser import page_key, page_file_name
+        pages, default_language, stats = {}, "", {}
+        for src, is_ext in ((self.main_output, False), (self.ext_output, True)):
+            f = src / "help.json"
+            if not f.exists():
+                continue
+            data = json.loads(f.read_text(encoding='utf-8'))
+            if not is_ext:
+                default_language = data.get("default_language", "")
+                stats = data.get("stats", {})
+            for page in data.get("pages", []):
+                if is_ext and page.get("scope") == "configuration":
+                    continue
+                if is_ext:
+                    page = {**page, "from_extension": self.ext_name}
+                pages[page_key(page)] = page
+        if not pages:
+            print("      Справки нет")
+            return
+        out = self.merged_output / "help.json"
+        out.write_text(json.dumps({"format_version": 1, "default_language": default_language, "stats": stats,
+                                   "pages": list(pages.values())}, ensure_ascii=False, indent=1), encoding='utf-8')
+        for page in pages.values():
+            target = self.merged_output / "help" / page_file_name(page)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(page["text"], encoding='utf-8')
+        print(f"      ✓ Страниц справки: {len(pages)}")
+
     def _create_merged_archive(self):
         """Создание ZIP-архива объединенного результата"""
         import zipfile

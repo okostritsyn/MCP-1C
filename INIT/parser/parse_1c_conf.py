@@ -23,6 +23,7 @@ from config_extras import (
 from form_bin_parser import parse_ordinary_form
 from form_xml_parser import parse_managed_form
 from form_codes import DEFAULT_FORM_PROPERTIES
+from help_parser import collect_help, page_file_name
 
 
 @dataclass
@@ -186,6 +187,9 @@ class Config1CParser:
         self.form_stats = {'managed': 0, 'ordinary': 0, 'errors': 0, 'unknown': {}}
         self.config_name = ""
         self.config_synonym = ""
+        # Этап 5Б: встроенная справка (Ext/Help.xml + Ext/Help/<язык>.html) -> help.json и help/*.md
+        self.help_pages: List[Dict] = []
+        self.help_stats: Dict[str, int] = {}
 
     @staticmethod
     def _detect_module_type(file_name: str, file_path: Path, eng_type: str) -> str:
@@ -468,6 +472,14 @@ class Config1CParser:
             print(f"📋 Структура форм: управляемых {fs['managed']}, обычных {fs['ordinary']}, ошибок {fs['errors']}"
                   + (f"; нераспознано: {sorted(fs['unknown'].items(), key=lambda x: -x[1])[:10]}"
                      if fs['unknown'] else ""))
+        # Встроенная справка: отдельный файл help.json, метаданные объектов не меняются
+        # (справка не входит в хеш объекта и не пересчитывает его векторы при загрузке)
+        self.help_pages = collect_help(self.config_dir, self.OBJECT_TYPES, self.REF_KIND_MAP,
+                                       self.config_name, self.help_stats)
+        hs = self.help_stats
+        if hs.get('help_xml'):
+            print(f"📖 Справка: Help.xml {hs['help_xml']}, страниц {hs['pages']}, без .html {hs['missing_html']}, пустых {hs['empty']}, "
+                  f"ошибок {hs['errors']}")
         print(f"✅ Всего объектов: {len(self.objects)}")
         self.save_results()
 
@@ -2233,6 +2245,9 @@ class Config1CParser:
         # 5.2 Версия конфигурации и отпечаток кода - loader запишет их в 1c_meta (diagnose_database)
         self.save_build_info()
 
+        # 5.3 Встроенная справка (этап 5Б): help.json для loader и help/*.md для просмотра
+        self.save_help_files()
+
         # 6. Создаем ZIP-архив с результатами
         # ОТКЛЮЧЕНО: архив создается в parser_ui.py с правильным именем
         # self.create_zip_archive()
@@ -2264,6 +2279,38 @@ class Config1CParser:
         with open(self.output_dir / "build_info.json", 'w', encoding='utf-8') as fh:
             json.dump(info, fh, ensure_ascii=False, indent=2)
         print(f"  ✓ build_info.json: {info.get('config_name')} {info.get('config_version', '')}")
+
+    def save_help_files(self):
+        """help.json - все страницы справки (loader -> коллекция 1c_help); help/<Вид>/<Объект>[.<Форма>].<язык>.md.
+        Без справки файлы не создаются (loader тогда не создаёт 1c_help)."""
+        if not self.help_pages:
+            return
+        with open(self.output_dir / "help.json", 'w', encoding='utf-8') as fh:
+            json.dump({"format_version": 1, "default_language": self.default_language(),
+                       "stats": self.help_stats, "pages": self.help_pages}, fh, ensure_ascii=False, indent=1)
+        help_dir = self.output_dir / "help"
+        for page in self.help_pages:
+            target = help_dir / page_file_name(page)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(page["text"], encoding='utf-8')
+        print(f"  ✓ Справка: {len(self.help_pages)} страниц -> help.json, {help_dir}")
+
+    def default_language(self) -> str:
+        """Код основного языка конфигурации (DefaultLanguage -> Languages/<Имя>.xml, LanguageCode)."""
+        config_xml = self.config_dir / "Configuration.xml"
+        if not config_xml.exists():
+            return ""
+        text = config_xml.read_text(encoding='utf-8-sig', errors='replace')
+        m = re.search(r"<DefaultLanguage>(?:Language\.)?([^<]+)</DefaultLanguage>", text)
+        if not m:
+            return ""
+        lang_xml = self.config_dir / "Languages" / f"{m.group(1).strip()}.xml"
+        if lang_xml.exists():
+            code = re.search(r"<LanguageCode>([^<]+)</LanguageCode>",
+                             lang_xml.read_text(encoding='utf-8-sig', errors='replace'))
+            if code:
+                return code.group(1).strip()
+        return ""
 
     def create_zip_archive(self):
         """Создание ZIP-архива с результатами парсинга"""

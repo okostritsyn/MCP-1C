@@ -57,6 +57,30 @@ from config import (
 from rag_extras import (
     ensure_payload_indexes, procedure_embedding_text, read_build_info, write_index_meta, now_utc
 )
+from help_indexer import load_help, COLLECTION_HELP
+
+
+def load_help_step(client, parsed_dir: Path, max_retries: int = 3, base_timeout: int = 180) -> Dict:
+    """Этап 5Б: справка из help.json -> 1c_help (инкрементально по страницам) + сведения в 1c_meta.
+    Ошибка справки не прерывает загрузку конфигурации."""
+    try:
+        bar = st.progress(0.0)
+        stats = load_help(
+            client, parsed_dir,
+            lambda texts: get_embeddings(texts, max_retries=max_retries, base_timeout=base_timeout),
+            log=lambda m: (st.info(m), logger.info(m)),
+            progress=lambda done, total: bar.progress(min(done / max(total, 1), 1.0)))
+        write_index_meta(client, {
+            "help_pages": stats.get("pages", 0),
+            "help_languages": ", ".join(stats.get("languages", [])) if stats.get("pages") else "",
+            "help_default_language": stats.get("default_language") or None,
+            "help_loaded_at": now_utc(),
+        })
+        return stats
+    except Exception as e:
+        st.warning(f"⚠️ Справка ({COLLECTION_HELP}) не загружена: {e}")
+        logger.exception("help load failed")
+        return {}
 
 # Checkpoint файл
 CHECKPOINT_FILE = Path("temp_extracted/.checkpoint.json")
@@ -3168,7 +3192,9 @@ def process_uploaded_data(
                             len(changes_info['deleted_object_ids']))
             
             if total_changes == 0:
-                st.warning("⚠️ Изменений не обнаружено. Загрузка не требуется.")
+                # Справка не входит в хеши объектов - обновляется отдельно и без векторов объектов
+                load_help_step(client, temp_dir, max_retries, base_timeout)
+                st.warning("⚠️ Изменений в объектах и модулях не обнаружено. Загрузка не требуется.")
                 st.info("💡 Если вы хотите обновить все данные, отключите инкрементальное обновление.")
                 st.stop()
             
@@ -3477,6 +3503,9 @@ def process_uploaded_data(
     if incremental_mode and st.session_state.get('last_changes_info'):
         with st.expander("📋 Отчёт об изменениях этого запуска", expanded=False):
             render_changes_report(st.session_state.last_changes_info, key_prefix="changes_final")
+
+    # Встроенная справка (этап 5Б): отдельная коллекция, изменённые страницы
+    load_help_step(client, temp_dir, max_retries, base_timeout)
 
     # Payload-индексы и версия конфигурации в индексе (этап C2, C5)
     try:

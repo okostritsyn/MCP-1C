@@ -1,0 +1,10 @@
+[
+  {"id": "help_obj", "tool": "get_object_help", "args": {"object_type": "Справочник", "object_name": "ПравилаРазмещения"}},
+  {"id": "help_forms_only", "tool": "get_object_help", "args": {"object_type": "Обработка", "object_name": "ДиспетчерОтгрузки"}},
+  {"id": "help_form", "tool": "get_object_help", "args": {"object_type": "Обработка", "object_name": "УстановкаЦветаДляЯруса", "form_name": "ФормаУпр"}},
+  {"id": "help_none", "tool": "get_object_help", "args": {"object_type": "Документ", "object_name": "Счет"}},
+  {"id": "help_search", "tool": "search_help", "args": {"query": "цвет яруса стеллажа"}},
+  {"id": "help_search_bank", "tool": "search_help", "args": {"query": "банковские счета фирмы"}},
+  {"id": "meta_with_help", "tool": "get_object_metadata", "args": {"object_type": "Справочник", "object_name": "НашиДенежныеСчета"}},
+  {"id": "obj_with_mark", "tool": "search_1c_objects", "args": {"query": "правила размещения"}}
+]

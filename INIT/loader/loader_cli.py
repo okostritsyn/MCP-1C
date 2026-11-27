@@ -8,6 +8,9 @@
                   процедур (calls_to, sql_calls, параметры) - без пересчёта векторов; их content_hash
                   приводится к новому, и загрузчик их пропускает
   --resume        продолжить с checkpoint прерванной загрузки
+  --help-only     только встроенная справка (help.json -> 1c_help, этап 5Б): объекты, модули и процедуры
+                  не затрагиваются; страницы обновляются по хешу. При полной и инкрементальной загрузке
+                  справка обновляется автоматически
 
 Streamlit подменяется заглушкой: сообщения loader.py печатаются в консоль, кнопка «Продолжить обновление»
 нажимается флагом --yes. Логика загрузки - та же функция process_uploaded_data, что в UI.
@@ -212,6 +215,8 @@ def main():
     ap.add_argument("--yes", action="store_true")
     ap.add_argument("--sync-payload", action="store_true")
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--help-only", action="store_true",
+                    help="загрузить только справку (help.json -> 1c_help), остальные коллекции не трогать")
     ap.add_argument("--embedding-batch-size", type=int, default=50)
     ap.add_argument("--max-workers", type=int, default=4)
     args = ap.parse_args()
@@ -238,6 +243,20 @@ def main():
         parsed_dir = None
 
     try:
+        if args.help_only:
+            if parsed_dir is None:
+                parsed_dir = Path(tempfile.mkdtemp())
+                tmp = tmp or parsed_dir
+                zipfile.ZipFile(zip_path).extractall(parsed_dir)
+                inner = [d for d in parsed_dir.iterdir() if d.is_dir() and (d / "objects.csv").exists()]
+                if not (parsed_dir / "objects.csv").exists() and len(inner) == 1:
+                    parsed_dir = inner[0]
+            started = time.time()
+            client = loader.QdrantClient(host=loader.QDRANT_HOST, port=loader.QDRANT_PORT, timeout=600)
+            stats = loader.load_help_step(client, parsed_dir)
+            print(f"Справка: {stats} за {time.time() - started:.0f} с", flush=True)
+            return 0 if stats else 1
+
         if args.sync_payload:
             if parsed_dir is None:
                 parsed_dir = Path(tempfile.mkdtemp())

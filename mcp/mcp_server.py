@@ -23,7 +23,7 @@ from config import (
     EMBEDDING_REQUEST_TIMEOUT, HEALTH_CHECK_TIMEOUT,
     COLLECTION_PROCEDURES, MAX_FULL_CODE_SIZE, MAX_RESPONSE_CHARS, NAME_INDEX_TTL, CODE_CACHE_TTL, COLLECTION_META,
     COLLECTION_SYNTAX, COLLECTION_OBJECTS, COLLECTION_MODULES, COLLECTION_CHUNKS, FILES_TOKEN,
-    SQL_PROC_WRAPPERS, COLLECTION_SQL
+    SQL_PROC_WRAPPERS, COLLECTION_SQL, HELP_MAX_CHARS
 )
 
 # Настройка логирования
@@ -263,6 +263,12 @@ from tools import sql_tools
 # SQL-объекты базы (коллекция COLLECTION_SQL от INIT/sql_loader): SQL_INDEX=auto - если коллекция есть и не пуста.
 # Состояние определяется при запуске: после первой загрузки коллекции MCP нужно перезапустить.
 SQL_ENABLED = sql_tools.enabled(qdrant_client)
+
+# Встроенная справка конфигурации (этап 5Б, коллекция COLLECTION_HELP): HELP_INDEX=auto - если коллекция есть
+# и не пуста. Определяется при запуске: после первой загрузки справки MCP нужно перезапустить.
+# Без справки get_object_help/search_help не регистрируются, а отметки 📖 и подсказки не выводятся.
+from tools import help_tools
+HELP_ENABLED = help_tools.enabled(qdrant_client)
 
 # Регистрация инструментов синтакс-помощника через декораторы
 @tool
@@ -757,6 +763,16 @@ def get_object_metadata(
         
         if friendly_name or comment:
             output.append("")
+
+        # Встроенная справка (этап 5Б): объём, языки, формы со справкой, назначение
+        if HELP_ENABLED:
+            try:
+                help_lines = help_tools.metadata_line(qdrant_client, object_type, object_name)
+            except Exception:
+                logger.exception("help metadata line")
+                help_lines = []
+            if help_lines:
+                output += help_lines + [""]
 
         # ====================================================================
         # ПОДПИСКИ НА СОБЫТИЯ И РЕГЛАМЕНТНЫЕ ЗАДАНИЯ
@@ -1811,7 +1827,9 @@ def _index_meta_lines() -> List[str]:
                 for key, label in (("parsed_at", "Разбор выгрузки (парсер)"), ("loaded_at", "Загрузка в индекс"),
                                    ("code_backfilled_at", "Полный текст модулей добавлен"),
                                    ("load_mode", "Режим загрузки"), ("archive_md5", "md5 архива парсера"),
-                                   ("modules_code_md5", "Отпечаток кода модулей")):
+                                   ("modules_code_md5", "Отпечаток кода модулей"),
+                                   ("help_pages", "Страниц справки"), ("help_languages", "Языки справки"),
+                                   ("help_loaded_at", "Справка загружена")):
                     if meta.get(key):
                         out.append(f"  {label}: {meta[key]}")
         else:
@@ -1847,7 +1865,7 @@ def diagnose_database(object_name_pattern: str | None = None) -> str:
         
         # Статистика коллекций
         for coll_name in [COLLECTION_OBJECTS, COLLECTION_MODULES, COLLECTION_CHUNKS, COLLECTION_PROCEDURES,
-                          COLLECTION_SYNTAX, COLLECTION_SQL]:
+                          COLLECTION_SYNTAX, COLLECTION_SQL] + ([help_tools.COLLECTION_HELP] if HELP_ENABLED else []):
             if qdrant_client.collection_exists(coll_name):
                 info = qdrant_client.get_collection(coll_name)
                 output.append(f"✓ {coll_name}: {info.points_count} точек")
@@ -1982,7 +2000,8 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
                                            key=lambda it: (it[0]['object_type'], it[0]['object_name']))
 
         if not combined:
-            return f"По запросу '{query}' ничего не найдено.\n\n💡 Попробуйте:\n  1. Использовать diagnose_database('{query}') для проверки наличия объекта\n  2. Изменить запрос (использовать английское или русское название)\n  3. Уменьшить длину запроса"
+            return (f"По запросу '{query}' ничего не найдено.\n\n💡 Попробуйте:\n  1. Использовать diagnose_database('{query}') для проверки наличия объекта\n  2. Изменить запрос (использовать английское или русское название)\n  3. Уменьшить длину запроса"
+                    + (f"\n  4. Бизнес-описание в справке конфигурации: search_help(\"{query}\")" if HELP_ENABLED else ""))
 
         output = [f"Найдено объектов: {len(combined)}"
                   + (f" (по имени/синониму: {len(name_hits)})" if name_hits else "") + "\n"]
@@ -1996,7 +2015,11 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
             if original:
                 output.append(f"Копия: {payload['object_type']}.{original} (имя с суффиксом; "
                               f"может быть и рабочей версией - сверьте, какая используется)")
-            
+            if HELP_ENABLED:  # В1: назначение из справки - порядок и состав выдачи не меняются
+                mark = help_tools.search_mark(qdrant_client, payload['object_type'], payload['object_name'])
+                if mark:
+                    output.append(mark)
+
             if payload.get('has_modules'):
                 output.append(f"Модулей: {payload.get('modules_count', 0)}")
                 output.append(f"Всего строк кода: {payload.get('total_code_lines', 0)}")
@@ -2017,7 +2040,10 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
             first_module = first_modules[0].get('name', first_modules[0].get('type', 'МодульОбъекта'))
             output.append(f"   Например: get_module_full_code('{first.get('object_type', '')}', "
                           f"'{first.get('object_name', '')}', '{first_module}')")
-        
+        if HELP_ENABLED and not name_hits:  # В2: совпадений по имени нет - объект ищут по бизнес-описанию
+            output.append(f"📖 Совпадений по имени/синониму нет - бизнес-описание ищите в справке: "
+                          f"search_help(\"{query}\")")
+
         return "\n".join(output)
     except Exception as e:
         return f"Ошибка поиска: {str(e)}\n\n💡 Попробуйте:\n  - diagnose_database() для проверки состояния БД\n  - Проверьте, что эмбеддинг-сервис запущен"
@@ -3298,8 +3324,10 @@ def _wrapper_names() -> str:
 
 def _sql_call_pattern(name: str) -> "re.Pattern":
     """exec X, dbo.X(, from/join/into/update dbo.X и Обёртка("X" (SQL_PROC_WRAPPERS)."""
-    n = re.escape(name.strip().strip("[]"))
-    parts = [rf"\b(?:exec|execute)\s+(?:\[?dbo\]?\s*\.\s*)?\[?{n}\]?{_IDENT_END}",
+    n = re.escape(sql_tools.object_name(name) or name.strip())
+    # exec [база].[схема].X, exec @rc = X - как в парсере (config_extras._SQL_EXEC_RE)
+    parts = [rf"\b(?:exec|execute)\s+(?:@\w+\s*=\s*)?(?:\[?[A-Za-zА-Яа-яЁё_][\wА-Яа-яЁё]*\]?\s*\.\s*){{0,2}}"
+             rf"\[?{n}\]?{_IDENT_END}",
              rf"\[?dbo\]?\s*\.\s*\[?{n}\]?\s*\(",
              rf"\b(?:from|join|into|update)\s+\[?dbo\]?\s*\.\s*\[?{n}\]?{_IDENT_END}"]
     if SQL_PROC_WRAPPERS:
@@ -3360,6 +3388,8 @@ def find_sql_usage(name: str | None = None, object_name: str | None = None, limi
     """
     try:
         limit = max(1, min(int(limit or 60), 500))
+        if name:  # "[dbo].[X]", "dbo.X", "msdb.dbo.X" -> "X"
+            name = sql_tools.object_name(name) or name
         if not name:
             # (тип, объект, модуль, процедура) -> {имя: вид}: sql_calls парсера + вызовы обёрток по тексту кода
             # (обёртки задаются только серверу; парсер о них может не знать)
@@ -3476,7 +3506,10 @@ def find_sql_usage(name: str | None = None, object_name: str | None = None, limi
                        if matches else "🗄️ Процедур с таким началом в снимке SQL нет.")
             out.append("💡 Текст: get_sql_object_code(\"Имя\")")
         else:
-            out.append(f"💡 Текст: get_sql_object_code(\"{name}\")" if SQL_ENABLED else f"💡 Объект SQL: dbo.{name}")
+            if not SQL_ENABLED:
+                out.append(f"💡 Объект SQL: dbo.{name}")
+            elif sql_tools.find(qdrant_client, name):  # нет в снимке - подсказка вела бы в пустоту
+                out.append(f"💡 Текст: get_sql_object_code(\"{name}\")")
         return "\n".join(out)
     except Exception as e:
         logger.exception("find_sql_usage")
@@ -3538,7 +3571,7 @@ def get_sql_object_code(name: str, start_line: int | None = None, end_line: int 
         obj = sql_tools.find(qdrant_client, name)
         if not obj:
             similar = sorted(o["name"] for o in sql_tools.objects(qdrant_client)["items"]
-                             if name.lower().strip("[]").replace("dbo.", "") in o["name"].lower())[:20]
+                             if sql_tools.object_name(name).lower() in o["name"].lower())[:20]
             return (f"❌ Объекта SQL «{name}» в снимке нет ({sql_tools.snapshot_line(qdrant_client)})."
                     + (f"\nПохожие: {', '.join(similar)}" if similar else "")
                     + "\n💡 Поиск: search_sql_objects(\"описание\") или search_code_text(\"текст\", scope=\"sql\")")
@@ -3598,6 +3631,63 @@ def search_sql_objects(query: str, kind: Literal["procedure", "view", "function"
 if SQL_ENABLED:
     tool(get_sql_object_code)
     tool(search_sql_objects)
+
+
+# ========================================
+# Встроенная справка конфигурации (этап 5Б)
+# ========================================
+def get_object_help(object_type: str, object_name: str, form_name: str | None = None, lang: str | None = None,
+                    section: str | None = None) -> str:
+    """Встроенная справка объекта конфигурации (Ext/Help) в markdown: назначение, порядок заполнения,
+    бизнес-правила. Используйте, когда вопрос о назначении объекта, его реквизитов и табличных частей или о порядке
+    работы пользователя, а не о коде. Справка может устареть: при расхождении с кодом верен код.
+
+    Args:
+        object_type: Вид объекта (Справочник, Документ, Отчет, Обработка, Подсистема, Конфигурация ...)
+        object_name: Имя объекта; для вложенной подсистемы - имя верхней подсистемы
+        form_name: Форма со своей справкой (без него - справка объекта и перечень форм со справкой)
+        lang: Код языка (ru, uk ...); по умолчанию - основной язык конфигурации
+        section: Часть названия раздела (для больших страниц: сначала оглавление, затем раздел)
+
+    Examples:
+        get_object_help("Справочник", "Номенклатура")
+        get_object_help("Отчет", "ВаловаяПрибыль", form_name="ФормаНастройки")
+        get_object_help("Документ", "РеализацияТоваровУслуг", section="Закладка")
+    """
+    try:
+        return help_tools.format_help(qdrant_client, object_type, object_name, form_name, lang, section,
+                                      HELP_MAX_CHARS)
+    except Exception as e:
+        logger.exception("get_object_help")
+        if not qdrant_client.collection_exists(help_tools.COLLECTION_HELP):
+            return "❌ Справка конфигурации не загружена"
+        return f"❌ Ошибка чтения справки: {e}"
+
+
+def search_help(query: str, object_type: str | None = None, lang: str | None = None, limit: int = 8) -> str:
+    """Поиск объектов по бизнес-описанию во встроенной справке конфигурации (семантика по разделам справки +
+    совпадение слов). Результат сгруппирован по объекту: лучший раздел и 2-3 строки текста. Используйте, когда
+    объект ищут по смыслу («как оформить возврат от покупателя»), а search_1c_objects не нашёл совпадений по имени.
+
+    Args:
+        query: Описание на естественном языке
+        object_type: Фильтр по виду объекта (Документ, Справочник, Отчет ...)
+        lang: Код языка (ru, uk ...); по умолчанию - основной язык конфигурации
+        limit: Сколько объектов вернуть (по умолчанию 8)
+    """
+    try:
+        limit = max(1, min(int(limit or 8), 30))
+        return help_tools.search(qdrant_client, get_query_embedding(query), query, object_type, lang, limit)
+    except Exception as e:
+        logger.exception("search_help")
+        if not qdrant_client.collection_exists(help_tools.COLLECTION_HELP):
+            return "❌ Справка конфигурации не загружена"
+        return f"❌ Ошибка поиска в справке: {e}"
+
+
+if HELP_ENABLED:
+    tool(get_object_help)
+    tool(search_help)
 
 
 def _sql_object_section(object_type: str, object_name: str) -> List[str]:

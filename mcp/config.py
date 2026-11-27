@@ -226,6 +226,12 @@ SQL_TABLE_NAME_PATTERN = os.getenv("SQL_TABLE_NAME_PATTERN", "{type}_{name}")
 COLLECTION_SQL = os.getenv("COLLECTION_SQL", "1c_sql_objects")
 SQL_INDEX = os.getenv("SQL_INDEX", "auto").lower()
 
+# Встроенная справка конфигурации (этап 5Б): коллекция от loader (help.json парсера).
+# HELP_INDEX: auto - включено, если коллекция есть и не пуста (при старте MCP); on; off.
+COLLECTION_HELP = os.getenv("COLLECTION_HELP", "1c_help")
+HELP_INDEX = os.getenv("HELP_INDEX", "auto").lower()
+HELP_MAX_CHARS = int(os.getenv("HELP_MAX_CHARS", "12000"))  # get_object_help: дальше - по разделам
+
 # ========================================
 # Стандарты разработки (инструмент get_dev_standards)
 # ========================================

@@ -67,10 +67,21 @@ def objects(client) -> Dict[str, Any]:
     return _cache
 
 
+def object_name(raw: str) -> str:
+    """Имя объекта SQL без базы и схемы (как в парсере, config_extras.sql_object_name):
+    "[dbo].[X]", "dbo.X", "[X]", "msdb.dbo.X" -> "X"; "[a.b]" -> "a.b"; суффикс "*" сохраняется."""
+    raw = (raw or "").strip()
+    star = "*" if raw.endswith("*") else ""
+    raw = raw.rstrip("*").strip()
+    if raw.endswith(("[", ".")):
+        return star
+    parts = re.findall(r"\[([^\]]*)\]?|([^.\[\]]+)", raw)
+    names = [(a or b).strip() for a, b in parts if (a or b).strip()]
+    return (names[-1] if names else "") + star
+
+
 def find(client, name: str) -> Optional[Dict[str, Any]]:
-    n = (name or "").strip().strip("[]")
-    if n.lower().startswith("dbo."):
-        n = n[4:].strip("[]")
+    n = object_name(name)
     found = objects(client)["by_name"].get(n.lower())
     return found[0] if found else None
 

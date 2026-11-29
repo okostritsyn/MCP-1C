@@ -45,5 +45,15 @@
   {"id": "forms_АРМУпаковки", "tool": "get_form_structure", "args": {"object_type": "Обработка", "object_name": "АРМУпаковки"}},
   {"id": "form_УпаковкаКГТ_events", "tool": "get_form_structure", "args": {"object_type": "Обработка", "object_name": "АРМУпаковки", "form_name": "УпаковкаКГТ", "section": "events"}},
   {"id": "form_АРМУпаковки_Форма_commands", "tool": "get_form_structure", "args": {"object_type": "Обработка", "object_name": "АРМУпаковки", "form_name": "Форма", "section": "commands"}},
-  {"id": "calls_КнопкаЗавершитьНажатие", "tool": "analyze_procedure_calls", "args": {"object_type": "Обработка", "object_name": "АРМУпаковки", "procedure_name": "КнопкаЗавершитьНажатие", "module_name": "МодульФормы_УпаковкаКГТ", "direction": "callers"}}
+  {"id": "calls_КнопкаЗавершитьНажатие", "tool": "analyze_procedure_calls", "args": {"object_type": "Обработка", "object_name": "АРМУпаковки", "procedure_name": "КнопкаЗавершитьНажатие", "module_name": "МодульФормы_УпаковкаКГТ", "direction": "callers"}},
+  {"id": "7a_text_бонус", "tool": "search_code_text", "args": {"text": "бонус", "limit": 40}},
+  {"id": "7a_text_бонус_sql", "tool": "search_code_text", "args": {"text": "бонус", "scope": "sql", "limit": 40}},
+  {"id": "7a_text_sql_object_name", "tool": "search_code_text", "args": {"text": "Приведен", "scope": "sql", "object_name": "ЭкспортСтатистикаСортировки", "limit": 10}},
+  {"id": "7a_sql_short_ТоварРезерв", "tool": "find_sql_usage", "args": {"name": "ТоварРезерв"}},
+  {"id": "7a_sql_1c_name_ТоварРезерв", "tool": "find_sql_usage", "args": {"name": "РегистрСведений.ТоварРезерв", "limit": 15}},
+  {"id": "7a_module_range_cut", "tool": "get_module_full_code", "args": {"object_type": "Обработка", "object_name": "АРМУпаковки", "module_name": "МодульФормы_Форма", "from_line": 3575, "to_line": 3680}},
+  {"id": "7a_sqlcode_range", "tool": "get_sql_object_code", "args": {"name": "ОтменитьДвижениеТовара", "start_line": 1, "end_line": 40}},
+  {"id": "7a_help_бонус", "tool": "search_help", "args": {"query": "расчет бонусов по сборке"}},
+  {"id": "7a_help_возврат", "tool": "search_help", "args": {"query": "возврат товара от клиента"}},
+  {"id": "7a_xml_sub_source", "tool": "get_object_xml", "args": {"object_type": "ПодпискаНаСобытие", "object_name": "СправочникПередЗаписью", "section": "Source"}}
 ]

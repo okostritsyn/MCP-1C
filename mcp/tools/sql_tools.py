@@ -145,33 +145,84 @@ SQL_KIND_PREFIXES = ("РегистрСведений", "РегистрНакоп
                      "ЖурналДокументов")
 
 
-def table_names_for_object(client, object_type: str, object_name: str) -> Dict[str, List[str]]:
-    """Имена в SQL, под которыми встречается объект 1С: представление по шаблону (Документ_Счет), таблицы
-    табличных частей (Документ_Счет_Товары), таблицы 1С из определений этих представлений (_Document123)."""
+ARCHIVE_SUFFIX = "_АРХ"
+
+
+def object_tables(client, object_type: str, object_name: str,
+                  object_exists: Callable[[str, str], bool]) -> Dict[str, Any]:
+    """Объекты снимка SQL, через которые SQL-код работает с объектом 1С. Только то, что реально есть в снимке:
+    имя по шаблону SQL_TABLE_NAME_PATTERN - лишь кандидат, он проверяется по списку объектов снимка.
+
+    main - представление объекта (Документ_Счет) или None; parts - представления табличных частей
+    (Документ_Счет_Товары); archive - архивные таблицы (Документ_Счет_АРХ, Документ_Счет_Товары_АРХ);
+    other - прочие таблицы с именем объекта (созданные вручную копии); db_table - таблица 1С под main
+    (_Document123); db_tables - таблицы 1С всех представлений объекта (с таблицами ТЧ _Document123_VT45);
+    derived - прочие представления над теми же таблицами 1С или над представлением объекта (ТоварВАдресеОстаток)."""
+    empty = {"main": None, "parts": [], "archive": [], "other": [], "db_table": None, "db_tables": [],
+             "derived": []}
     if not SQL_TABLE_NAME_PATTERN:
-        return {"views": [], "db_tables": []}
+        return empty
     base = SQL_TABLE_NAME_PATTERN.format(type=object_type, name=object_name).lower()
-    data = objects(client)
-    # Имя из выгрузки важнее варианта написания в чужом тексте (Документ_Счет и Документ_счет - одно и то же)
-    names: Dict[str, str] = {}
-    for n in _referenced_names(data):
-        if n.lower() == base or n.lower().startswith(base + "_"):
-            names.setdefault(n.lower(), n)
-    for o in data["items"]:
-        if o["name"].lower() == base or o["name"].lower().startswith(base + "_"):
-            names[o["name"].lower()] = o["name"]
-    views = sorted(names.values())
-    db_tables = sorted({(o.get("table_1c") or {}).get("db_table") for o in data["items"]
-                        if o["name"] in views and (o.get("table_1c") or {}).get("db_table")})
-    return {"views": views, "db_tables": db_tables}
+    items = objects(client)["items"]
+    own = []
+    for o in items:
+        n = o["name"].lower()
+        if o.get("copy_of") or not (n == base or n.startswith(base + "_")):
+            continue
+        # Документ_Счет_Old_Товары может быть табличной частью объекта Счет_Old, а не Счет
+        mapped = object_for_view(o["name"], object_exists)
+        if mapped and (mapped[0], mapped[1].lower()) != (object_type, object_name.lower()):
+            continue
+        own.append(o)
+    if not own:
+        return empty
+    result = {k: (list(v) if isinstance(v, list) else v) for k, v in empty.items()}
+    for o in sorted(own, key=lambda x: x["name"].lower()):
+        if o["name"].lower() == base:
+            result["main"] = o["name"]
+            result["db_table"] = (o.get("table_1c") or {}).get("db_table")
+        elif o["name"].upper().endswith(ARCHIVE_SUFFIX):
+            result["archive"].append(o["name"])
+        elif o.get("kind") == "view":
+            result["parts"].append(o["name"])
+        else:
+            result["other"].append(o["name"])
+    own_names = {o["name"].lower() for o in own}
+    db_tables = {(o.get("table_1c") or {}).get("db_table") for o in own}
+    db_tables.discard(None)
+    db_lower = {t.lower() for t in db_tables}
+    derived = set()
+    for o in items:
+        if o.get("kind") != "view" or o.get("copy_of") or o["name"].lower() in own_names:
+            continue
+        if o.get("replaces_1c_table") or object_for_view(o["name"], object_exists):
+            continue  # «обратное» представление с именем таблицы 1С или представление другого объекта
+        t1c = ((o.get("table_1c") or {}).get("db_table") or "").lower()
+        reads = {r.lower() for r in o.get("reads") or []}
+        if (t1c and t1c in db_lower) or (result["main"] and result["main"].lower() in reads):
+            derived.add(o["name"])
+    result["db_tables"] = sorted(db_tables)
+    result["derived"] = sorted(derived)
+    return result
 
 
-def _referenced_names(data: Dict[str, Any]) -> List[str]:
-    names = set()
-    for o in data["items"]:
-        for key in ("reads", "writes", "functions", "calls"):
-            names.update(o.get(key) or [])
-    return sorted(names)
+def object_table_names(tables: Dict[str, Any]) -> List[str]:
+    """Имена SQL из object_tables, по которым ищутся обращения: представление, табличные части, архивы,
+    прочие таблицы с именем объекта."""
+    return ([tables["main"]] if tables["main"] else []) + tables["parts"] + tables["archive"] + tables["other"]
+
+
+def describe_object_tables(tables: Dict[str, Any]) -> List[str]:
+    """object_tables для ответа: ["представление X (над таблицей _Y)", "табличные части: ...", ...]."""
+    desc = []
+    if tables["main"]:
+        desc.append(f"представление {tables['main']}"
+                    + (f" (над таблицей {tables['db_table']})" if tables["db_table"] else ""))
+    for key, label in (("parts", "табличные части"), ("archive", "архивные таблицы"),
+                       ("other", "другие таблицы с именем объекта")):
+        if tables[key]:
+            desc.append(f"{label}: " + ", ".join(tables[key]))
+    return desc
 
 
 def object_for_view(view_name: str, object_exists: Callable[[str, str], bool]) -> Optional[Tuple[str, str, str]]:
@@ -273,35 +324,110 @@ def format_object(client, o: Dict[str, Any], start_line: Optional[int], end_line
     out += [f"{i:>{width}}: {lines[i - 1]}" for i in range(lo, hi + 1)]
     out.append("```")
     if hi < total:
-        out.append(f"… ещё {total - hi} строк: get_sql_object_code(\"{o['name']}\", start_line={hi + 1})")
+        out.append(f"⚠️ обрезано: показаны строки {lo}-{hi} из {total}, ещё {total - hi}: "
+                   f"get_sql_object_code(\"{o['name']}\", start_line={hi + 1})")
     return "\n".join(out)
 
 
-def search_text(client, pattern: "re.Pattern", limit: int, context: int = 0) -> Tuple[List[str], int, int]:
+def search_text(client, pattern: "re.Pattern", limit: int, context: int = 0, names: Optional[List[str]] = None,
+                exclude_copies: bool = False) -> Tuple[List[str], int, int]:
     """Строки текстов SQL-объектов по шаблону: (строки ответа, всего совпадений, объектов).
-    Показывается не больше limit совпадений; счёт - полный."""
-    out, total, objs, shown = [], 0, 0, 0
+
+    Разбивка «объект - число строк» - всегда по всем объектам с совпадениями (копии свёрнуты к оригиналу).
+    Строки кода (не больше limit) делятся между объектами: сначала оригиналы, поровну, затем копии - чтобы
+    один объект с копиями не занял весь limit. names - только объекты с этими именами ("X" или префикс "X*");
+    exclude_copies - копии (X_2024_01_01 при наличии X) не ищутся вовсе."""
+    hits_by_obj: List[Tuple[Dict[str, Any], List[str], List[int]]] = []
+    skipped_copies = 0
     for o in sorted(objects(client)["items"], key=lambda x: (x.get("kind", ""), x["name"].lower())):
+        if names and not _name_matches(o, names):
+            continue
         lines = (o.get("text") or "").split("\n")
         hits = [i for i, l in enumerate(lines) if pattern.search(l)]
         if not hits:
             continue
-        objs += 1
-        total += len(hits)
-        if shown >= limit:
+        if exclude_copies and o.get("copy_of"):
+            skipped_copies += len(hits)
+            continue
+        hits_by_obj.append((o, lines, hits))
+    total = sum(len(h) for _, _, h in hits_by_obj)
+    if not hits_by_obj:
+        return [], 0, 0
+
+    originals = [x for x in hits_by_obj if not x[0].get("copy_of")]
+    copies = [x for x in hits_by_obj if x[0].get("copy_of")]
+    # Квота строк: поровну между оригиналами (не меньше 2), остаток - по порядку, копии - в последнюю очередь
+    quota: Dict[str, int] = {}
+    budget = limit
+    per_obj = max(1, limit // max(1, len(originals)))
+    for o, _, hits in originals:
+        take = min(len(hits), per_obj, budget)
+        quota[o["name"]] = take
+        budget -= take
+    for o, _, hits in originals + copies:
+        if budget <= 0:
+            break
+        extra = min(len(hits) - quota.get(o["name"], 0), budget)
+        if extra > 0:
+            quota[o["name"]] = quota.get(o["name"], 0) + extra
+            budget -= extra
+    shown = sum(quota.values())
+
+    # Разбивка по объектам: оригинал и его копии - одной строкой
+    copies_by_orig: Dict[str, List[Tuple[Dict[str, Any], List[int]]]] = {}
+    for o, _, hits in copies:
+        copies_by_orig.setdefault(o["copy_of"].lower(), []).append((o, hits))
+    out = [f"Объекты ({len(hits_by_obj)}" + (f", из них копий {len(copies)}" if copies else "") + "):"]
+    listed_orig = set()
+    for o, _, hits in originals:
+        listed_orig.add(o["name"].lower())
+        line = f"   {o['name']} ({kind_label(o)}) - {len(hits)}"
+        cps = copies_by_orig.get(o["name"].lower())
+        if cps:
+            line += f"; + копий {len(cps)}: {sum(len(h) for _, h in cps)} строк ({', '.join(c['name'] for c, _ in cps)})"
+        out.append(line)
+    for orig, cps in copies_by_orig.items():
+        if orig in listed_orig:
+            continue
+        for c, h in cps:
+            out.append(f"   {c['name']} ({kind_label(c)}, копия {c['copy_of']}) - {len(h)}")
+    if skipped_copies:
+        out.append(f"   копии объектов пропущены: {skipped_copies} строк")
+    out.append("")
+
+    for o, lines, hits in originals + copies:
+        q = quota.get(o["name"], 0)
+        if not q:
             continue
         out.append(f"🗄️ {kind_label(o)} {o['name']}" + (f" [копия {o['copy_of']}]" if o.get("copy_of") else ""))
-        for i in hits:
-            if shown >= limit:
-                out.append(f"  … ещё {len(hits) - hits.index(i)} в этом объекте")
-                break
+        # Закомментированные строки (--) - в последнюю очередь: в квоту сначала попадает рабочий код
+        code_hits = [i for i in hits if not lines[i].lstrip().startswith("--")]
+        picked = sorted((code_hits + [i for i in hits if i not in code_hits])[:q])
+        for i in picked:
             for j in range(max(0, i - context), min(len(lines), i + context + 1)):
                 mark = ">" if j == i else " "
                 out.append(f"  {mark}{j + 1}: {lines[j].rstrip()[:220]}")
-            shown += 1
+        if len(hits) > q:
+            out.append(f"  … ещё {len(hits) - q} в этом объекте")
     if total > shown:
-        out.append(f"… показано {shown} из {total} строк, увеличьте limit")
-    return out, total, objs
+        out.append(f"⚠️ обрезано: показано {shown} из {total} строк (увеличьте limit или сузьте object_name)")
+    return out, total, len(hits_by_obj)
+
+
+def names_exist(client, names: List[str]) -> bool:
+    """Есть ли в снимке объект с одним из имён ("X" или префикс "X*")."""
+    return any(_name_matches(o, names) for o in objects(client)["items"])
+
+
+def _name_matches(o: Dict[str, Any], names: List[str]) -> bool:
+    n = o["name"].lower()
+    for raw in names:
+        want = object_name(raw).lower()
+        if want.endswith("*") and n.startswith(want[:-1]):
+            return True
+        if n == want:
+            return True
+    return False
 
 
 def semantic_search(client, vector: List[float], kind: Optional[str], limit: int):

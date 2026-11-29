@@ -260,24 +260,42 @@ def search(client, vector: List[float], query: str, object_type: Optional[str], 
     for h in hits:
         p = h.payload or {}
         key = (p.get("object_type"), p.get("object_name"))
-        text_low = (p.get("text") or "").lower()
-        # Точное совпадение слов поднимает фрагмент (основа - первые 5 букв)
+        text_low = " ".join([p.get("text") or "", page_label(p), p.get("section") or "", p.get("title") or ""]).lower()
+        # Совпадение основ слов запроса (первые 5 букв) - признак, что фрагмент по теме: оценки семантики
+        # у справки лежат в узком диапазоне (≈0.77-0.83) и сами по себе релевантность не отличают
         exact = sum(1 for w in words if w[:5] in text_low) / len(words) if words else 0
         score = h.score + 0.1 * exact
-        if key not in grouped or score > grouped[key]["score"]:
-            grouped[key] = {"score": score, "payload": p}
-    ranked = sorted(grouped.values(), key=lambda x: -x["score"])[:limit]
-    if not ranked:
+        if key not in grouped or (exact, score) > (grouped[key]["exact"], grouped[key]["score"]):
+            grouped[key] = {"score": score, "exact": exact, "payload": p}
+    if not grouped:
         return f"В справке по запросу '{query}' ничего не найдено" + (f" (язык {lang})" if lang else "")
-    out = [f"Справка: найдено объектов {len(ranked)} по запросу '{query}'" + (f", язык {lang}" if lang else ""), ""]
-    for i, r in enumerate(ranked, 1):
+    # По теме - фрагмент содержит не меньше половины основ слов запроса; остальные - «ближайшие по смыслу»
+    for r in grouped.values():
+        r["relevant"] = not words or r["exact"] >= 0.5
+    ranked = sorted(grouped.values(), key=lambda x: (not x["relevant"], -x["score"]))
+    relevant = [r for r in ranked if r["relevant"]][:limit]
+    weak = [r for r in ranked if not r["relevant"]][:2 if relevant else 3]
+    lang_note = f", язык {lang}" if lang else ""
+    if relevant:
+        out = [f"Справка: найдено объектов {len(relevant)} по запросу '{query}'{lang_note}", ""]
+    else:
+        out = [f"Справка: фрагментов со словами запроса '{query}' нет{lang_note} - похоже, в справке этой темы нет;",
+               "ищите по коду и метаданным (search_1c_objects, search_code_text).", ""]
+
+    def item(i: int, r: Dict) -> List[str]:
         p = r["payload"]
-        where = page_label(p)
         section = p.get("section") or p.get("title") or ""
         lines = [ln.replace("**", "").strip() for ln in (p.get("text") or "").split(NL) if ln.strip()]
         snippet = " ".join(lines)[:300]
-        out.append(f"{i}. {where}" + (f" — {section}" if section else "") + f" (оценка {r['score']:.3f})")
-        out.append(f"   {snippet}" + ("…" if len(" ".join(lines)) > 300 else ""))
+        return [f"{i}. {page_label(p)}" + (f" — {section}" if section else "") + f" (оценка {r['score']:.3f})",
+                f"   {snippet}" + ("…" if len(" ".join(lines)) > 300 else "")]
+
+    for i, r in enumerate(relevant, 1):
+        out += item(i, r)
+    if weak:
+        out += ([""] if relevant else []) + ["Ближайшие по смыслу, НИЗКАЯ уверенность (слов запроса в тексте нет или мало):"]
+        for i, r in enumerate(weak, len(relevant) + 1):
+            out += item(i, r)
     out += ["", "💡 Структура объекта: get_object_metadata(вид, имя); текст справки: get_object_help(вид, имя"
                 "[, form_name])"]
     return NL.join(out)

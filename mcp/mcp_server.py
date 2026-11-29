@@ -23,7 +23,7 @@ from config import (
     EMBEDDING_REQUEST_TIMEOUT, HEALTH_CHECK_TIMEOUT,
     COLLECTION_PROCEDURES, MAX_FULL_CODE_SIZE, MAX_RESPONSE_CHARS, NAME_INDEX_TTL, CODE_CACHE_TTL, COLLECTION_META,
     COLLECTION_SYNTAX, COLLECTION_OBJECTS, COLLECTION_MODULES, COLLECTION_CHUNKS, FILES_TOKEN,
-    SQL_PROC_WRAPPERS, COLLECTION_SQL, HELP_MAX_CHARS, QDRANT_WAIT_TIMEOUT
+    SQL_PROC_WRAPPERS, COLLECTION_SQL, HELP_MAX_CHARS, QDRANT_WAIT_TIMEOUT, SQL_TABLE_NAME_PATTERN
 )
 
 # Настройка логирования
@@ -72,9 +72,9 @@ def cap_response(text: str, limit: int = MAX_RESPONSE_CHARS) -> str:
     if cut < limit // 2:
         cut = limit
     return (text[:cut]
-            + f"\n\n[ОБРЕЗАНО: показано {cut} из {len(text)} символов. Сузьте запрос: "
+            + f"\n\n⚠️ обрезано: показано {cut} из {len(text)} символов. Сузьте запрос: "
               "фильтры object_type/object_name, меньший limit; для модулей - get_module_outline, "
-              "затем get_module_full_code(procedures=[...]) или from_line/to_line.]")
+              "затем get_module_full_code(procedures=[...]) или from_line/to_line.")
 
 
 def tool(fn):
@@ -717,6 +717,87 @@ def get_procedure_from_collection(object_type: str, object_name: str,
         logger.error(f"Ошибка получения процедуры {object_type}.{object_name}.{procedure_name}: {e}")
         return None
 
+
+OBJECT_XML_MAX_LINES = 400
+
+
+@tool
+def get_object_xml(object_type: str, object_name: str, section: str | None = None, file: str | None = None,
+                   start_line: int | None = None, end_line: int | None = None) -> str:
+    """Исходный XML объекта из выгрузки конфигурации - первоисточник, когда сводки других инструментов мало или
+    нужно проверить её: источники подписки (<v8:Type> или набор типов <v8:TypeSet>), свойства регламентного
+    задания, типы реквизитов, параметры макета. Строки пронумерованы как в файле.
+
+    Args:
+        object_type: Тип объекта (Справочник, Документ, ПодпискаНаСобытие, РегламентноеЗадание ...)
+        object_name: Имя объекта
+        section: Только этот элемент XML (имя тега без префикса): Source, Properties, Attribute, TabularSection,
+            Command, Form ... - первое вхождение; нет такого тега - список тегов верхнего уровня
+        file: Другой XML-файл внутри папки объекта: "Forms/ФормаЭлемента/Ext/Form.xml",
+            "Templates/Макет/Ext/Template.xml" (по умолчанию - описание объекта <Тип>/<Имя>.xml)
+        start_line, end_line: Диапазон строк (страницы по 400 строк)
+
+    Examples:
+        get_object_xml("ПодпискаНаСобытие", "ПроверкаПередЗаписью", section="Source")
+        get_object_xml("Справочник", "Номенклатура", section="Attribute")
+        get_object_xml("Отчет", "АнализПродаж", file="Templates/ОсновнаяСхема/Ext/Template.xml", start_line=1)
+    """
+    try:
+        display, paths = config_files.object_paths(f"{object_type}.{object_name}")
+        rel = paths[0]
+        if file:
+            sub = file.replace("\\", "/").strip("/")
+            if not sub.lower().endswith(".xml"):
+                return "❌ file: ожидается XML-файл внутри папки объекта (…/Ext/Form.xml, …/Ext/Template.xml)"
+            rel = f"{paths[1]}/{sub}"
+            folder = config_files.safe_path(paths[1]).resolve()
+            if folder not in config_files.safe_path(rel).resolve().parents:
+                return "❌ file: путь должен быть внутри папки объекта (без ..)"
+        path = config_files.safe_path(rel)
+        if not path.is_file():
+            listing = ""
+            folder = config_files.safe_path(paths[1])
+            if folder.is_dir():
+                xmls = sorted(p.resolve().relative_to(folder.resolve()).as_posix() for p in folder.rglob("*.xml"))
+                listing = "\nXML-файлы объекта: " + ", ".join(xmls[:60]) + (" …" if len(xmls) > 60 else "")
+            return f"❌ Файла {rel} нет в выгрузке.{listing}"
+        lines = path.read_text(encoding="utf-8-sig", errors="replace").split("\n")
+        total = len(lines)
+        lo, hi, sec_note = 1, total, ""
+        if section:
+            tag = re.escape(section.strip().strip("<>"))
+            open_re = re.compile(rf"<(?:[\w.-]+:)?{tag}(?=[\s>/])")
+            start = next((i for i, l in enumerate(lines) if open_re.search(l)), None)
+            if start is None:
+                top = sorted({m.group(1) for l in lines for m in re.finditer(r"^\s{0,8}<(?:[\w.-]+:)?([A-Za-z]\w*)[\s>]", l)})
+                return (f"Тега <{section}> в {rel} нет. Теги верхних уровней: {', '.join(top[:80])}")
+            close_re = re.compile(rf"</(?:[\w.-]+:)?{tag}>")
+            if re.search(rf"<(?:[\w.-]+:)?{tag}[^>]*/>", lines[start]) or close_re.search(lines[start]):
+                end = start
+            else:
+                end = next((i for i in range(start + 1, total) if close_re.search(lines[i])), total - 1)
+            lo, hi = start + 1, end + 1
+            sec_note = f", элемент <{section}> (строки {lo}-{hi})"
+        if start_line or end_line:
+            want_lo, want_hi = int(start_line or lo), int(end_line or hi)
+            if want_hi < lo or want_lo > hi:
+                return f"❌ Строки {want_lo}-{want_hi} вне {'элемента <' + section + '>' if section else 'файла'}: строки {lo}-{hi}"
+            lo, hi = max(lo, want_lo), min(hi, want_hi)
+        cut_hi = min(hi, lo + OBJECT_XML_MAX_LINES - 1)
+        width = len(str(cut_hi))
+        out = [f"# XML {display}", f"Файл: {rel}, строк {total}{sec_note}", "", "```xml"]
+        out += [f"{i:>{width}}: {lines[i - 1].rstrip()}" for i in range(lo, cut_hi + 1)]
+        out.append("```")
+        if cut_hi < hi:
+            out.append(f"⚠️ обрезано: показаны строки {lo}-{cut_hi} из {lo}-{hi}; далее: start_line={cut_hi + 1}")
+        return "\n".join(out)
+    except config_files.ConfigFilesError as e:
+        return f"❌ {e.message}"
+    except Exception as e:
+        logger.exception("get_object_xml")
+        return f"❌ Ошибка чтения XML: {e}"
+
+
 @tool
 def get_object_metadata(
     object_type: str,
@@ -817,7 +898,8 @@ def get_object_metadata(
             if sources:
                 output.append(f"**Источники ({len(sources)}):**")
                 for src in sources:
-                    output.append(f"- {src}{_all_of_kind_suffix(src)}")
+                    output.append(f"- {_source_label(src)}{_all_of_kind_suffix(src)}")
+                output.append(f"💡 Источники в XML: get_object_xml(\"{object_type}\", \"{object_name}\", section=\"Source\")")
             shown = {"Событие", "Обработчик", "Источники", "Метод"}
             for key, value in properties.items():
                 if key in shown or value in ("", None, []):
@@ -2475,7 +2557,26 @@ def _module_text_response(object_type: str, object_name: str, module: Dict[str, 
                "Запросите часть: procedures=['Имя', ...] или from_line/to_line (см. строки в оглавлении).", ""]
         return "\n".join(out + _format_outline(object_type, object_name, module))
     head = "Код модуля, выборка (" + "; ".join(selection) + ")" if selection else "Полный текст модуля (как в файле):"
-    return "\n".join([head] + out_head + ["", "```bsl", text, "```"])
+    tail = []
+    if from_line is not None or to_line is not None:
+        tail = _range_cut_notes(items, max(1, from_line or 1), min(len(lines), to_line or len(lines)))
+    return "\n".join([head] + out_head + ["", "```bsl", text, "```"] + tail)
+
+
+def _range_cut_notes(items: List[Dict[str, Any]], lo: int, hi: int) -> List[str]:
+    """Диапазон строк обрезает процедуру: где она на самом деле начинается или заканчивается."""
+    notes = []
+    for it in items:
+        s, e = it.get('start_line') or 0, it.get('end_line') or 0
+        if not s or not e:
+            continue
+        if s < lo <= e:
+            notes.append(f"⚠️ обрезано: {it.get('name')} начинается раньше - строки {s}-{e} "
+                         f"(from_line={s} или procedures=['{it.get('name')}'])")
+        if s <= hi < e:
+            notes.append(f"⚠️ обрезано: {it.get('name')} продолжается до строки {e} "
+                         f"(to_line={e} или procedures=['{it.get('name')}'])")
+    return notes
 
 
 @tool
@@ -3013,22 +3114,33 @@ def _find_callers(target: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 ALL_OF_KIND = " (все)"
-ALL_OF_KIND_SHOWN = 30
+ALL_OF_KIND_SHOWN = 300
 PROPERTY_LIST_SHOWN = 50
 
 
+def _source_label(source: str) -> str:
+    """Источник подписки для вывода: набор типов («Документ (все)») - явно «все объекты вида», а не перечень."""
+    if source.endswith(ALL_OF_KIND):
+        return f"{source[:-len(ALL_OF_KIND)]} - ВСЕ объекты вида (набор типов TypeSet)"
+    return source
+
+
 def _all_of_kind_suffix(source: str) -> str:
-    """Источник «Документ (все)» (подписка на набор типов): перечень объектов этого вида в индексе."""
+    """Источник «Документ (все)» (подписка на набор типов): что это значит и какие объекты вида сейчас в индексе.
+
+    Перечень - справочный: подписка срабатывает для любого объекта вида, в т.ч. добавленного позже."""
     if not source.endswith(ALL_OF_KIND):
         return ""
     kind = source[:-len(ALL_OF_KIND)]
     names = sorted(o.get("object_name") or "" for o in _name_index(COLLECTION_OBJECTS, ["object_type", "object_name"])
                    if o.get("object_type") == kind)
+    note = (f"\n  Подписка срабатывает для ЛЮБОГО объекта вида «{kind}», включая добавленные позже: в XML "
+            f"задан набор типов (TypeSet), а не перечень объектов.")
     if not names:
-        return ""
+        return note
     shown = ", ".join(names[:ALL_OF_KIND_SHOWN])
     rest = f" и ещё {len(names) - ALL_OF_KIND_SHOWN}" if len(names) > ALL_OF_KIND_SHOWN else ""
-    return f": {len(names)} - {shown}{rest}"
+    return f"{note}\n  Сейчас объектов этого вида в конфигурации: {len(names)} - {shown}{rest}"
 
 
 def _platform_callers(target: Dict[str, Any]) -> List[str]:
@@ -3047,7 +3159,7 @@ def _platform_callers(target: Dict[str, Any]) -> List[str]:
                           f"Использование в метаданных: {use} (расписание хранится в базе)")
         else:
             result.append(f"📨 Подписка {o.get('object_name')}: событие {o.get('event', '')}, "
-                          f"источники: {', '.join(o.get('sources') or [])}")
+                          f"источники: {', '.join(_source_label(s) for s in o.get('sources') or [])}")
     return result
 
 
@@ -3097,7 +3209,7 @@ def _walk_calls(root: Dict[str, Any], direction: str, depth: int, limit: int,
             return
         for call, child in children:
             if shown >= limit:
-                lines.append(f"{indent}… ещё есть, увеличьте limit")
+                lines.append(f"{indent}⚠️ обрезано: ещё есть, увеличьте limit")
                 return
             shown += 1
             if child is None:
@@ -3219,7 +3331,8 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
 
     Args:
         text: что искать
-        object_type, object_name, module_name: сузить поиск
+        object_type, object_name, module_name: сузить поиск; при scope="sql" object_name - имя SQL-объекта
+            ("ИмяПроцедуры" или префикс "Префикс*")
         mode: substring | words | regex
         limit: сколько строк показать (полный счёт и разбивка по модулям - всегда)
         context: строк контекста до и после (0-3)
@@ -3252,16 +3365,34 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
             pattern = re.compile(re.escape(text), re.IGNORECASE)
 
         sql_block = []
-        if SQL_ENABLED and scope != "1c" and not (object_type or object_name or module_name):
+        # SQL-объекты: без фильтров; при scope="sql" object_name - имя SQL-объекта ("X" или префикс "X*");
+        # при scope="all" с одним object_name - если такой SQL-объект есть (иначе это фильтр по объекту 1С)
+        sql_names, run_sql = None, False
+        if SQL_ENABLED and scope != "1c":
+            if scope == "sql":
+                run_sql, sql_names = True, ([object_name] if object_name else None)
+            elif not (object_type or object_name or module_name):
+                run_sql = True
+            elif object_name and not object_type and not module_name \
+                    and sql_tools.names_exist(qdrant_client, [object_name]):
+                run_sql, sql_names = True, [object_name]
+        if run_sql:
             sql_pattern = pattern if not extra else re.compile(
                 "".join(f"(?=.*{re.escape(w)})" for w in [words[0]] + extra), re.IGNORECASE)
-            sql_lines, sql_total, sql_objs = sql_tools.search_text(qdrant_client, sql_pattern, limit, context)
+            sql_lines, sql_total, sql_objs = sql_tools.search_text(qdrant_client, sql_pattern, limit, context,
+                                                                   names=sql_names, exclude_copies=exclude_copies)
+            where = f" в «{object_name}»" if sql_names else ""
             if sql_total:
-                sql_block = ["", f"🗄️ SQL-объекты базы: {sql_total} строк в {sql_objs} объектах "
+                sql_block = ["", f"🗄️ SQL-объекты базы{where}: {sql_total} строк в {sql_objs} объектах "
                                  f"({sql_tools.snapshot_line(qdrant_client)})"] + sql_lines
                 sql_block.append("💡 Текст объекта: get_sql_object_code(\"Имя\")")
+            elif sql_names and not sql_tools.names_exist(qdrant_client, sql_names):
+                sql_block = ["", f"🗄️ SQL-объекта «{object_name}» в снимке нет - проверьте имя "
+                                 f"(search_sql_objects) или уберите object_name."]
             else:
-                sql_block = ["", "🗄️ SQL-объекты базы: совпадений нет."]
+                sql_block = ["", f"🗄️ SQL-объекты базы{where}: совпадений нет."]
+            if scope == "sql" and (object_type or module_name):
+                sql_block.append("(object_type и module_name для SQL не применяются)")
         if scope == "sql":
             if not SQL_ENABLED:
                 return "SQL-объекты базы не загружены (INIT/sql_loader) - поиск по SQL недоступен."
@@ -3308,6 +3439,8 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
                 otype, oname = key.split(".")[:2]
                 original = _copy_of(otype, oname)
                 out.append(f"  {n:4d}  {key}" + (f"  (копия {otype}.{original})" if original else ""))
+        if len(hits) > limit:
+            out.append(f"⚠️ обрезано: строки кода показаны для {limit} из {len(hits)} совпадений, увеличьте limit")
         return "\n".join(out + sql_block)
     except Exception as e:
         logger.exception("search_code_text")
@@ -3347,14 +3480,17 @@ def _wrapper_names() -> str:
     return "|".join(re.escape(w) for w in SQL_PROC_WRAPPERS)
 
 
-def _sql_call_pattern(name: str) -> "re.Pattern":
-    """exec X, dbo.X(, from/join/into/update dbo.X и Обёртка("X" (SQL_PROC_WRAPPERS)."""
-    n = re.escape(sql_tools.object_name(name) or name.strip())
+def _sql_call_pattern(name) -> "re.Pattern":
+    """exec X, dbo.X(, from/join/into/update/delete/insert/merge [dbo.]X и Обёртка("X" (SQL_PROC_WRAPPERS).
+    name - имя или список имён (представление объекта и таблицы его табличных частей)."""
+    names = [name] if isinstance(name, str) else list(name)
+    n = "(?:" + "|".join(re.escape(sql_tools.object_name(x) or x.strip()) for x in names) + ")"
     # exec [база].[схема].X, exec @rc = X - как в парсере (config_extras._SQL_EXEC_RE)
     parts = [rf"\b(?:exec|execute)\s+(?:@\w+\s*=\s*)?(?:\[?[A-Za-zА-Яа-яЁё_][\wА-Яа-яЁё]*\]?\s*\.\s*){{0,2}}"
              rf"\[?{n}\]?{_IDENT_END}",
              rf"\[?dbo\]?\s*\.\s*\[?{n}\]?\s*\(",
-             rf"\b(?:from|join|into|update)\s+\[?dbo\]?\s*\.\s*\[?{n}\]?{_IDENT_END}"]
+             # в текстах запросов ADO схему часто не пишут: from Документ_Счет
+             rf"\b(?:from|join|into|update|delete|insert|merge)\s+(?:\[?dbo\]?\s*\.\s*)?\[?{n}\]?{_IDENT_END}"]
     if SQL_PROC_WRAPPERS:
         parts.append(rf"(?<![\wА-Яа-яЁё])(?:{_wrapper_names()})\s*\(\s*\"(?:\[?dbo\]?\.)?\[?{n}\]?\"")
     return re.compile("|".join(parts), re.IGNORECASE)
@@ -3402,8 +3538,10 @@ def find_sql_usage(name: str | None = None, object_name: str | None = None, limi
     Текст самой процедуры SQL здесь не показывается.
 
     Args:
-        name: имя объекта SQL без схемы (ИмяПроцедуры, udf_ИмяФункции, ИмяТаблицы); "Префикс_*" - вызовы
-              с именем, собранным из этого префикса
+        name: имя объекта SQL без схемы (ИмяПроцедуры, udf_ИмяФункции, ИмяТаблицы) - ищется как есть;
+              "Префикс_*" - вызовы с именем, собранным из этого префикса. Можно имя объекта 1С (Номенклатура,
+              Справочник.Номенклатура) или таблицы базы (_Reference12): если в снимке SQL есть представление
+              этого объекта, ищутся оно, таблицы его табличных частей и архивные таблицы; если нет - имя как есть
         object_name: только в этом объекте 1С
         limit: сколько строк (или объектов SQL в сводке) показать
 
@@ -3413,136 +3551,211 @@ def find_sql_usage(name: str | None = None, object_name: str | None = None, limi
     """
     try:
         limit = max(1, min(int(limit or 60), 500))
-        if name:  # "[dbo].[X]", "dbo.X", "msdb.dbo.X" -> "X"
-            name = sql_tools.object_name(name) or name
-        if not name:
-            # (тип, объект, модуль, процедура) -> {имя: вид}: sql_calls парсера + вызовы обёрток по тексту кода
-            # (обёртки задаются только серверу; парсер о них может не знать)
-            per_proc: Dict[tuple, Dict[str, Dict[str, str]]] = {}
-            for p in _name_index(COLLECTION_PROCEDURES, ["object_type", "object_name", "module_name",
-                                                         "procedure_name", "sql_calls"]):
-                if object_name and (p.get("object_name") or "").lower() != object_name.lower():
-                    continue
-                calls = per_proc.setdefault(_proc_key(p), {})
-                for call in _sql_call_entries(p.get("sql_calls")):
-                    calls.setdefault(call["name"].lower(), call)
-            if SQL_PROC_WRAPPERS:
-                pattern = re.compile(rf"(?<![\wА-Яа-яЁё])(?:{_wrapper_names()})\s*\(\s*\"(?:\[?dbo\]?\.)?\[?"
-                                     rf"([^\"\]]+)\]?\"\s*(\+)?", re.IGNORECASE)
-                for h in _code_search(pattern, object_name=object_name):
-                    if h["text"].strip().startswith("//") or not h["proc"]:
-                        continue
-                    for m in pattern.finditer(h["text"]):
-                        call_name = m.group(1).strip() + (SQL_DYNAMIC_SUFFIX if m.group(2) else "")
-                        key = (h["object_type"], h["object_name"], h["module_name"], h["proc"])
-                        per_proc.setdefault(key, {}).setdefault(call_name.lower(),
-                                                                {"name": call_name, "kind": "proc"})
-            counts: Dict[str, Dict[str, Any]] = {}
-            for key, calls in per_proc.items():
-                for call in calls.values():
-                    c = counts.setdefault(call["name"].lower(), {"name": call["name"], "kinds": {},
-                                                                 "procs": 0, "objects": set()})
-                    if call["kind"]:  # вид, под которым объект встречается чаще всего
-                        c["kinds"][call["kind"]] = c["kinds"].get(call["kind"], 0) + 1
-                    c["procs"] += 1
-                    c["objects"].add(f"{key[0]}.{key[1]}")
-            if not counts:
-                return ("Сводка недоступна: в индексе нет поля sql_calls (нужна переиндексация новым парсером). "
-                        "Места вызова конкретной процедуры: find_sql_usage(\"Имя\").")
-            for c in counts.values():
-                c["kind"] = max(c["kinds"], key=lambda k: (c["kinds"][k], -SQL_KIND_ORDER.get(k, 3))) if c["kinds"] else ""
-            rows = sorted(counts.values(), key=lambda c: (-c["procs"], c["name"].lower()))
-            by_kind: Dict[str, int] = {}
-            for c in rows:
-                by_kind[c["kind"]] = by_kind.get(c["kind"], 0) + 1
-            kinds = ", ".join(f"{SQL_KIND_LABELS.get(k, k)}: {n}" for k, n in
-                              sorted(by_kind.items(), key=lambda kv: SQL_KIND_ORDER.get(kv[0], 3)))
-            out = [f"Объекты SQL, используемые в 1С: {len(rows)} ({kinds})"
-                   + (f" (в {object_name})" if object_name else ""),
-                   "", "Процедур 1С | Объектов 1С | Вид       | Объект SQL"]
-            out += [f"{c['procs']:11d} | {len(c['objects']):11d} | "
-                    f"{SQL_KIND_LABELS.get(c['kind'], c['kind']):9s} | {c['name']}" for c in rows[:limit]]
-            if len(rows) > limit:
-                out.append(f"… ещё {len(rows) - limit}, увеличьте limit")
-            if any(not c["kind"] for c in rows):
-                out.append("«?» - вид не определён: индекс разобран парсером, который не различал процедуры, "
-                           "функции и таблицы (нужна переиндексация).")
-            if any(c["name"].endswith(SQL_DYNAMIC_SUFFIX) for c in rows):
-                out.append(f"«Имя{SQL_DYNAMIC_SUFFIX}» - имя собирается в коде, известно начало.")
-            out.append("")
-            out.append("💡 Места вызова: find_sql_usage(\"Имя\").")
-            return "\n".join(out)
-
-        hits = []
-        if not name.endswith(SQL_DYNAMIC_SUFFIX):
-            hits = _code_search(_sql_call_pattern(name), object_name=object_name)
-        known = {_hit_key(h) for h in hits}
-        hits += [h for h in _sql_dynamic_hits(name, object_name) if _hit_key(h) not in known]
-        hits = [h for h in hits if not h["text"].strip().startswith("//")]
-        hits.sort(key=lambda h: tuple(x or "" for x in _hit_key(h)[:3]) + (h["line"],))
-        corpus = _code_corpus()
-        sql_part = _sql_usage_section(name)
-        if not hits:
-            hint = ("" if SQL_PROC_WRAPPERS else
-                    "\nВызовы через процедуру-обёртку (Обёртка(\"Имя\", ...)) так находятся, только если обёртка "
-                    "задана в настройке сервера SQL_PROC_WRAPPERS; иначе ищите имя в кавычках через search_code_text.")
-            return (f"Обращений к объекту SQL «{name}» в коде 1С не найдено (источник: {corpus['source']}).\n"
-                    "Проверьте имя; динамический SQL (exec(@sql), имя в переменной) так не находится." + hint
-                    + ("\n" + "\n".join(sql_part) if sql_part else ""))
-        g = _call_graph()
-        by_key = {_proc_key(p): p for p in g["items"]}
-        groups: Dict[tuple, List[Dict[str, Any]]] = {}
-        for h in hits:
-            groups.setdefault((h["object_type"], h["object_name"], h["module_name"], h["proc"]), []).append(h)
-        out = [f"🗄️ Обращения к объекту SQL «{name}»: {len(hits)} строк в {len(groups)} процедурах 1С",
-               f"Источник: {corpus['source']}", ""]
-        wrappers = []
-        shown = 0
-        for key, lines in sorted(groups.items(), key=lambda kv: tuple(x or "" for x in kv[0])):
-            proc = by_key.get(key)
-            label = f"{key[0]}.{key[1]}.{key[2]}" + (f".{key[3]}" if key[3] else " (вне процедур)")
-            mark = ""
-            if proc and proc.get("is_export") and key[0] == "ОбщийМодуль" or (
-                    proc and proc.get("is_export") and key[2] == "МодульМенеджера"):
-                callers = _find_callers(proc)
-                mark = f"  ← обёртка, вызывающих: {len(callers)}"
-                wrappers.append((label, len(callers)))
-            out.append(f"📄 {label}{mark}")
-            for h in lines:
-                if shown >= limit:
-                    break
-                dyn = f"  [имя частично: {h['dynamic']}]" if h.get("dynamic") else ""
-                out.append(f"   {h['line']}: {h['text'].strip()[:200]}{dyn}")
-                shown += 1
-            if shown >= limit:
-                out.append(f"… показано {limit} строк, увеличьте limit")
-                break
-        if wrappers:
-            out.append("")
-            out.append("Обёртки (экспортные процедуры, через которые SQL вызывается косвенно):")
-            out += [f"   {w} - вызывающих {n}: analyze_procedure_calls(..., direction=\"callers\")" for w, n in wrappers]
-        out += sql_part
-        out.append("")
-        if SQL_ENABLED and name.endswith(SQL_DYNAMIC_SUFFIX):
-            prefix = name.rstrip(SQL_DYNAMIC_SUFFIX).lower()
-            matches = sorted(o["name"] for o in sql_tools.objects(qdrant_client)["items"]
-                             if o["name"].lower().startswith(prefix) and o.get("kind") == "procedure")
-            out.append(f"🗄️ Процедуры снимка с таким началом ({len(matches)}): " + ", ".join(matches[:40])
-                       if matches else "🗄️ Процедур с таким началом в снимке SQL нет.")
-            out.append("💡 Текст: get_sql_object_code(\"Имя\")")
-        else:
-            if not SQL_ENABLED:
-                out.append(f"💡 Объект SQL: dbo.{name}")
-            elif sql_tools.find(qdrant_client, name):  # нет в снимке - подсказка вела бы в пустоту
-                out.append(f"💡 Текст: get_sql_object_code(\"{name}\")")
-        return "\n".join(out)
+        note, extra = "", []
+        if name and not name.strip().endswith(SQL_DYNAMIC_SUFFIX):
+            # Имя объекта 1С (ТоварРезерв, РегистрСведений.ТоварРезерв) или таблицы базы (_InfoRg345) ->
+            # представление объекта в снимке SQL и таблицы его табличных частей
+            names, note = _resolve_sql_name(name)
+            if names is None:
+                return note
+            name, extra = names[0], names[1:]
+        result = _find_sql_usage(name, extra, object_name, limit)
+        return (note + "\n\n" + result) if note else result
     except Exception as e:
         logger.exception("find_sql_usage")
         return f"❌ Ошибка поиска вызовов SQL: {str(e)}"
 
 
-def _sql_usage_section(name: str) -> List[str]:
-    """find_sql_usage: какие SQL-объекты базы обращаются к name, есть ли name в снимке."""
+def _find_sql_usage(name: str | None, extra: List[str], object_name: str | None, limit: int) -> str:
+    """find_sql_usage после сопоставления имени: name - основное имя SQL, extra - таблицы табличных частей
+    и архивные таблицы того же объекта 1С (ищутся вместе с name)."""
+    if name:  # "[dbo].[X]", "dbo.X", "msdb.dbo.X" -> "X"
+        name = sql_tools.object_name(name) or name
+    if not name:
+        # (тип, объект, модуль, процедура) -> {имя: вид}: sql_calls парсера + вызовы обёрток по тексту кода
+        # (обёртки задаются только серверу; парсер о них может не знать)
+        per_proc: Dict[tuple, Dict[str, Dict[str, str]]] = {}
+        for p in _name_index(COLLECTION_PROCEDURES, ["object_type", "object_name", "module_name",
+                                                     "procedure_name", "sql_calls"]):
+            if object_name and (p.get("object_name") or "").lower() != object_name.lower():
+                continue
+            calls = per_proc.setdefault(_proc_key(p), {})
+            for call in _sql_call_entries(p.get("sql_calls")):
+                calls.setdefault(call["name"].lower(), call)
+        if SQL_PROC_WRAPPERS:
+            pattern = re.compile(rf"(?<![\wА-Яа-яЁё])(?:{_wrapper_names()})\s*\(\s*\"(?:\[?dbo\]?\.)?\[?"
+                                 rf"([^\"\]]+)\]?\"\s*(\+)?", re.IGNORECASE)
+            for h in _code_search(pattern, object_name=object_name):
+                if h["text"].strip().startswith("//") or not h["proc"]:
+                    continue
+                for m in pattern.finditer(h["text"]):
+                    call_name = m.group(1).strip() + (SQL_DYNAMIC_SUFFIX if m.group(2) else "")
+                    key = (h["object_type"], h["object_name"], h["module_name"], h["proc"])
+                    per_proc.setdefault(key, {}).setdefault(call_name.lower(),
+                                                            {"name": call_name, "kind": "proc"})
+        counts: Dict[str, Dict[str, Any]] = {}
+        for key, calls in per_proc.items():
+            for call in calls.values():
+                c = counts.setdefault(call["name"].lower(), {"name": call["name"], "kinds": {},
+                                                             "procs": 0, "objects": set()})
+                if call["kind"]:  # вид, под которым объект встречается чаще всего
+                    c["kinds"][call["kind"]] = c["kinds"].get(call["kind"], 0) + 1
+                c["procs"] += 1
+                c["objects"].add(f"{key[0]}.{key[1]}")
+        if not counts:
+            return ("Сводка недоступна: в индексе нет поля sql_calls (нужна переиндексация новым парсером). "
+                    "Места вызова конкретной процедуры: find_sql_usage(\"Имя\").")
+        for c in counts.values():
+            c["kind"] = max(c["kinds"], key=lambda k: (c["kinds"][k], -SQL_KIND_ORDER.get(k, 3))) if c["kinds"] else ""
+        rows = sorted(counts.values(), key=lambda c: (-c["procs"], c["name"].lower()))
+        by_kind: Dict[str, int] = {}
+        for c in rows:
+            by_kind[c["kind"]] = by_kind.get(c["kind"], 0) + 1
+        kinds = ", ".join(f"{SQL_KIND_LABELS.get(k, k)}: {n}" for k, n in
+                          sorted(by_kind.items(), key=lambda kv: SQL_KIND_ORDER.get(kv[0], 3)))
+        out = [f"Объекты SQL, используемые в 1С: {len(rows)} ({kinds})"
+               + (f" (в {object_name})" if object_name else ""),
+               "", "Процедур 1С | Объектов 1С | Вид       | Объект SQL"]
+        out += [f"{c['procs']:11d} | {len(c['objects']):11d} | "
+                f"{SQL_KIND_LABELS.get(c['kind'], c['kind']):9s} | {c['name']}" for c in rows[:limit]]
+        if len(rows) > limit:
+            out.append(f"⚠️ обрезано: показано {limit} из {len(rows)}, увеличьте limit")
+        if any(not c["kind"] for c in rows):
+            out.append("«?» - вид не определён: индекс разобран парсером, который не различал процедуры, "
+                       "функции и таблицы (нужна переиндексация).")
+        if any(c["name"].endswith(SQL_DYNAMIC_SUFFIX) for c in rows):
+            out.append(f"«Имя{SQL_DYNAMIC_SUFFIX}» - имя собирается в коде, известно начало.")
+        out.append("")
+        out.append("💡 Места вызова: find_sql_usage(\"Имя\").")
+        return "\n".join(out)
+
+    hits = []
+    if not name.endswith(SQL_DYNAMIC_SUFFIX):
+        hits = _code_search(_sql_call_pattern([name] + extra), object_name=object_name)
+    known = {_hit_key(h) for h in hits}
+    hits += [h for h in _sql_dynamic_hits(name, object_name) if _hit_key(h) not in known]
+    hits = [h for h in hits if not h["text"].strip().startswith("//")]
+    hits.sort(key=lambda h: tuple(x or "" for x in _hit_key(h)[:3]) + (h["line"],))
+    corpus = _code_corpus()
+    sql_part = _sql_usage_section(name, extra)
+    what = f"«{name}»" + (f" и таблицам объекта ({len(extra)}, перечислены выше)" if extra else "")
+    if not hits:
+        hint = ("" if SQL_PROC_WRAPPERS else
+                "\nВызовы через процедуру-обёртку (Обёртка(\"Имя\", ...)) так находятся, только если обёртка "
+                "задана в настройке сервера SQL_PROC_WRAPPERS; иначе ищите имя в кавычках через search_code_text.")
+        return (f"Обращений к объекту SQL {what} в коде 1С не найдено (источник: {corpus['source']}).\n"
+                "Проверьте имя; динамический SQL (exec(@sql), имя в переменной) так не находится." + hint
+                + ("\n" + "\n".join(sql_part) if sql_part else ""))
+    g = _call_graph()
+    by_key = {_proc_key(p): p for p in g["items"]}
+    groups: Dict[tuple, List[Dict[str, Any]]] = {}
+    for h in hits:
+        groups.setdefault((h["object_type"], h["object_name"], h["module_name"], h["proc"]), []).append(h)
+    out = [f"🗄️ Обращения к объекту SQL {what}: {len(hits)} строк в {len(groups)} процедурах 1С",
+           f"Источник: {corpus['source']}", ""]
+    wrappers = []
+    shown = 0
+    for key, lines in sorted(groups.items(), key=lambda kv: tuple(x or "" for x in kv[0])):
+        proc = by_key.get(key)
+        label = f"{key[0]}.{key[1]}.{key[2]}" + (f".{key[3]}" if key[3] else " (вне процедур)")
+        mark = ""
+        if proc and proc.get("is_export") and key[0] == "ОбщийМодуль" or (
+                proc and proc.get("is_export") and key[2] == "МодульМенеджера"):
+            callers = _find_callers(proc)
+            mark = f"  ← обёртка, вызывающих: {len(callers)}"
+            wrappers.append((label, len(callers)))
+        out.append(f"📄 {label}{mark}")
+        for h in lines:
+            if shown >= limit:
+                break
+            dyn = f"  [имя частично: {h['dynamic']}]" if h.get("dynamic") else ""
+            out.append(f"   {h['line']}: {h['text'].strip()[:200]}{dyn}")
+            shown += 1
+        if shown >= limit:
+            out.append(f"⚠️ обрезано: показано {limit} из {len(hits)} строк, увеличьте limit")
+            break
+    if wrappers:
+        out.append("")
+        out.append("Обёртки (экспортные процедуры, через которые SQL вызывается косвенно):")
+        out += [f"   {w} - вызывающих {n}: analyze_procedure_calls(..., direction=\"callers\")" for w, n in wrappers]
+    out += sql_part
+    out.append("")
+    if SQL_ENABLED and name.endswith(SQL_DYNAMIC_SUFFIX):
+        prefix = name.rstrip(SQL_DYNAMIC_SUFFIX).lower()
+        matches = sorted(o["name"] for o in sql_tools.objects(qdrant_client)["items"]
+                         if o["name"].lower().startswith(prefix) and o.get("kind") == "procedure")
+        out.append(f"🗄️ Процедуры снимка с таким началом ({len(matches)}): " + ", ".join(matches[:40])
+                   if matches else "🗄️ Процедур с таким началом в снимке SQL нет.")
+        out.append("💡 Текст: get_sql_object_code(\"Имя\")")
+    else:
+        if not SQL_ENABLED:
+            out.append(f"💡 Объект SQL: dbo.{name}")
+        elif sql_tools.find(qdrant_client, name):  # нет в снимке - подсказка вела бы в пустоту
+            out.append(f"💡 Текст: get_sql_object_code(\"{name}\")")
+    return "\n".join(out)
+
+
+def _resolve_sql_name(raw: str) -> tuple:
+    """find_sql_usage: имена в SQL для имени объекта 1С или таблицы базы - по объектам снимка SQL.
+
+    Имя по шаблону SQL_TABLE_NAME_PATTERN - только кандидат: подставляется, если такое представление есть
+    в снимке. ([имена], "") - имя уже SQL-имя или сопоставить нечего; ([представление, таблицы ТЧ и архивы],
+    пояснение) - сопоставлено однозначно; ([raw], пояснение) - объект 1С есть, представления в снимке нет;
+    (None, список вариантов) - несколько объектов 1С с представлениями."""
+    raw = (raw or "").strip()
+    if not SQL_TABLE_NAME_PATTERN or not SQL_ENABLED:
+        return [raw], ""
+    candidates, prefix = [], "объект 1С "
+    head, _, tail = raw.partition(".")
+    if tail and head in sql_tools.SQL_KIND_PREFIXES:  # РегистрСведений.ТоварРезерв
+        candidates = [(head, tail)]
+    else:
+        name = sql_tools.object_name(raw) or raw
+        if sql_tools.find(qdrant_client, name):
+            return [raw], ""
+        if re.match(r"^_[A-Za-z]+\d+", name):  # _InfoRg345 -> объект 1С по представлению над таблицей
+            views = [o["name"] for o in sql_tools.objects(qdrant_client)["items"]
+                     if ((o.get("table_1c") or {}).get("db_table") or "").lower() == name.lower()
+                     and not o.get("copy_of")]
+            mapped = {m[:2] for m in (sql_tools.object_for_view(v, _object_exists) for v in views)
+                      if m and not m[2] and _object_exists(m[0], m[1])}
+            if len(mapped) != 1:
+                if len(views) == 1:
+                    return views, f"ℹ️ «{name}» - таблица 1С в базе; представление над ней в снимке SQL: «{views[0]}»."
+                return [raw], ""
+            candidates = list(mapped)
+            prefix = "таблица в базе объекта 1С "
+        else:
+            candidates = [(o.get("object_type"), o.get("object_name"))
+                          for o in _name_index(COLLECTION_OBJECTS, ["object_type", "object_name"])
+                          if (o.get("object_name") or "").lower() == name.lower()
+                          and o.get("object_type") in sql_tools.SQL_KIND_PREFIXES]
+    if not candidates:
+        return [raw], ""
+    found = [(t, n, sql_tools.object_tables(qdrant_client, t, n, _object_exists)) for t, n in candidates]
+    with_sql = [(t, n, tables) for t, n, tables in found if sql_tools.object_table_names(tables)]
+    if not with_sql:
+        objs = ", ".join(f"{t}.{n}" for t, n, _ in found)
+        return [raw], (f"ℹ️ «{raw}» - {prefix}{objs}; представлений и таблиц этого объекта в снимке SQL "
+                       f"нет - ниже поиск по имени «{raw}» как есть.")
+    if len(with_sql) > 1:
+        return None, (f"«{raw}» - несколько объектов 1С с представлениями в снимке SQL; укажите имя:\n"
+                      + "\n".join(f"   {t}.{n} → find_sql_usage(\"{tables['main'] or sql_tools.object_table_names(tables)[0]}\")"
+                                  for t, n, tables in with_sql))
+    t, n, tables = with_sql[0]
+    names = sql_tools.object_table_names(tables)
+    note = (f"ℹ️ «{raw}» - {prefix}{t}.{n}; в снимке SQL: "
+            + ("" if tables["main"] else "представления объекта нет; ")
+            + "; ".join(sql_tools.describe_object_tables(tables)) + ". Ищутся все эти имена.")
+    if tables["derived"]:
+        note += (f"\n   Производные представления над теми же данными (ищите отдельно): "
+                 f"{', '.join(tables['derived'])}.")
+    note += "\n   Все обращения к объекту из 1С и SQL: find_object_references."
+    return names, note
+
+
+def _sql_usage_section(name: str, extra: List[str] | None = None) -> List[str]:
+    """find_sql_usage: какие SQL-объекты базы обращаются к name (и к таблицам extra), есть ли name в снимке."""
     if not SQL_ENABLED or name.endswith(SQL_DYNAMIC_SUFFIX):
         return []
     obj = sql_tools.find(qdrant_client, name)
@@ -3557,6 +3770,11 @@ def _sql_usage_section(name: str) -> List[str]:
     if users:
         out.append(f"   Обращаются из SQL ({len(users)}):")
         out += sql_tools._format_users(users, name)
+    for t in extra or []:
+        t_users = sql_tools.users_of(qdrant_client, t)
+        if t_users:
+            out.append(f"   {t} - обращаются из SQL ({len(t_users)}):")
+            out += ["   " + line for line in sql_tools._format_users(t_users, t, limit=15)]
     return out
 
 
@@ -3719,16 +3937,20 @@ def _sql_object_section(object_type: str, object_name: str) -> List[str]:
     """find_object_references: SQL-объекты, которые читают/изменяют таблицы объекта 1С."""
     if not SQL_ENABLED:
         return []
-    names = sql_tools.table_names_for_object(qdrant_client, object_type, object_name)
-    targets = names["views"] + names["db_tables"]
-    if not targets:
+    tables = sql_tools.object_tables(qdrant_client, object_type, object_name, _object_exists)
+    own = sql_tools.object_table_names(tables)
+    if not own:
         return []
     out = [f"## SQL-объекты базы ({sql_tools.snapshot_line(qdrant_client)})", "",
-           "Таблицы объекта в SQL: " + ", ".join(names["views"])
-           + (f" (в базе: {', '.join(names['db_tables'])})" if names["db_tables"] else ""), ""]
+           "Объект в снимке SQL: " + "; ".join(sql_tools.describe_object_tables(tables)), ""]
+    if tables["derived"]:
+        out += ["Производные представления над теми же данными: " + ", ".join(tables["derived"]), ""]
     any_users = False
-    for t in targets:
-        users = [(o, rel) for o, rel in sql_tools.users_of(qdrant_client, t) if o["name"] not in names["views"]]
+    own_lower = {t.lower() for t in own}
+    # Службовые таблицы (_InfoRg345) - на случай редкого обращения к ним мимо представления
+    for t in own + tables["derived"] + tables["db_tables"]:
+        users = [(o, rel) for o, rel in sql_tools.users_of(qdrant_client, t)
+                 if o["name"].lower() not in own_lower and o["name"] not in tables["derived"]]
         if users:
             any_users = True
             out.append(f"- **{t}**")
@@ -4078,7 +4300,7 @@ def analyze_procedure_calls(
                         output.append(f"   ← {h['object_type']}.{h['object_name']}.{h['module_name']}{proc} "
                                       f"стр. {h['line']}: {h['text'].strip()[:160]}")
                     if len(text_hits) > limit:
-                        output.append(f"   … ещё {len(text_hits) - limit}, увеличьте limit или задайте caller_filter")
+                        output.append(f"   ⚠️ обрезано: ещё {len(text_hits) - limit}, увеличьте limit или задайте caller_filter")
                     output.append("")
 
         if callers_count == 0:

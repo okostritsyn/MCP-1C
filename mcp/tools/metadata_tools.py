@@ -165,7 +165,8 @@ def _metadata_references(object_type: str, object_name: str) -> List[Dict[str, s
         # Подписка на событие с источником - сам объект (D4); обработчик - процедура общего модуля
         sources = obj.get("sources") or []
         if full_name in sources or f"{object_type} (все)" in sources:
-            refs.append({"source": source, "where": f"Подписка на событие {obj.get('event', '')} "
+            scope = "" if full_name in sources else f" (на ВСЕ объекты вида «{object_type}», набор типов)"
+            refs.append({"source": source, "where": f"Подписка на событие {obj.get('event', '')}{scope} "
                                                     f"→ {obj.get('handler', '')}"})
         if object_type == "ОбщийМодуль" and (obj.get("handler") or "").startswith(f"ОбщийМодуль.{object_name}."):
             refs.append({"source": source, "where": f"Обработчик {obj.get('handler')}"})
@@ -345,23 +346,28 @@ def find_object_references(object_type: str, object_name: str, include_code: boo
 
         meta_refs = _metadata_references(object_type, object_name)
         sources_count = len({ref["source"] for ref in meta_refs})
-        output.append(f"## Метаданные ({len(meta_refs)} ссылок в {sources_count} объектах)")
-        output.append("")
+        meta_block = []
         if meta_refs:
+            meta_block += [f"## Метаданные ({len(meta_refs)} ссылок в {sources_count} объектах)", ""]
             grouped = defaultdict(list)
             for ref in meta_refs:
                 grouped[ref["source"]].append(ref["where"])
             for source in sorted(grouped):
-                output.append(f"- **{source}**: {', '.join(grouped[source])}")
+                meta_block.append(f"- **{source}**: {', '.join(grouped[source])}")
         else:
-            output.append("Ссылок в метаданных не найдено.")
-        output.append("")
+            # Пустой блок метаданных - не первым: «0 ссылок» в начале ответа читается как «объект не используется»
+            hint = (" - для этого вида это обычно: на него не ссылаются типы реквизитов, обращения - в коде"
+                    if object_type not in SQL_TABLE_KINDS or object_type.startswith("Регистр") else "")
+            meta_block += [f"## Метаданные: ссылок в типах реквизитов, владельцах, основаниях, подписках нет{hint}"]
+        meta_block.append("")
 
+        code_block = []
         if include_code and code_search:
             limit = max(1, min(int(limit or DEFAULT_CODE_LIMIT), MAX_CODE_LIMIT))
             offset = max(0, int(offset or 0))
-            output += _format_code_section(code_references(object_type, object_name, code_search),
-                                           limit, offset, code_source)
+            code_block = _format_code_section(code_references(object_type, object_name, code_search),
+                                              limit, offset, code_source)
+        output += (meta_block + code_block) if meta_refs else (code_block + meta_block)
 
         output.append("💡 Код процедуры: find_procedure_code(тип, имя, процедура); строки с контекстом: "
                       "search_code_text(\"Имя\", object_name=...). Динамические обращения "

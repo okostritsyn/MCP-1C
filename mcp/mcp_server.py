@@ -8,7 +8,8 @@ import json
 import requests
 from qdrant_client import QdrantClient
 from qdrant_client.models import Filter, Prefetch, FusionQuery, Fusion, FieldCondition, MatchValue, MatchAny
-from typing import Dict, Any, List, Literal
+from typing import Dict, Any, List, Literal, Tuple
+import xml.etree.ElementTree as ET
 from pydantic import BaseModel, Field
 from datetime import datetime, timezone
 import functools
@@ -284,6 +285,7 @@ from tools import metadata_tools
 from tools import standards_tools
 from tools import config_files
 from tools import sql_tools
+from tools import template_tools
 
 # SQL-объекты базы (коллекция COLLECTION_SQL от INIT/sql_loader): SQL_INDEX=auto - если коллекция есть и не пуста.
 # Состояние определяется при запуске: после первой загрузки коллекции MCP нужно перезапустить.
@@ -798,6 +800,145 @@ def get_object_xml(object_type: str, object_name: str, section: str | None = Non
         return f"❌ Ошибка чтения XML: {e}"
 
 
+def _code_refs(pattern: "re.Pattern", object_type: str | None, object_name: str | None,
+               limit: int = 3, procs: set | None = None) -> Tuple[int, List[str]]:
+    """Обращения в коде: (число строк, ["Модуль:строка Процедура", ...] первые limit), без комментариев.
+    procs - только в этих процедурах ((модуль, процедура)), если там есть совпадения."""
+    hits = [h for h in _code_search(pattern, object_type, object_name) if not h["text"].strip().startswith("//")]
+    if procs:
+        own = [h for h in hits if (h["module_name"], h["proc"]) in procs]
+        hits = own or hits
+    refs = [f"{h['module_name']}:{h['line']}" + (f" {h['proc']}" if h["proc"] else "")
+            + ("" if object_name else f" ({h['object_type']}.{h['object_name']})") for h in hits[:limit]]
+    return len(hits), refs
+
+
+def _refs_text(count: int, refs: List[str]) -> str:
+    return (", ".join(refs) + (f" … всего {count}" if count > len(refs) else "")) if count else "в коде не найдено"
+
+
+@tool
+def get_template_structure(object_type: str, object_name: str, template: str | None = None,
+                           section: str | None = None) -> str:
+    """Структура макета объекта из выгрузки: табличного документа (MXL) или схемы компоновки данных (СКД),
+    с местами в коде, где макет используется. Замена чтению Template.xml вручную.
+
+    Без template - список макетов объекта (вид, синоним, где в коде ПолучитьМакет).
+    Табличный документ: именованные области (строки/колонки), параметры ячеек, параметры расшифровки
+    (detailParameter - что передаётся при клике по ячейке), шаблоны «Текст [Параметр]», тексты заголовков;
+    в коде - ПолучитьОбласть("Область"), заполнение Параметры.<Имя> для параметров расшифровки, обработчики
+    расшифровки (процедуры *Расшифровк*).
+    СКД: наборы данных (поля, роли, ограничения; текст запроса - модуль СКД_<Макет>), вычисляемые поля,
+    ресурсы (итоговые поля), параметры (тип, значение, выражение, видимость), макеты областей и параметры
+    расшифровки, варианты настроек (поля, отборы, параметры данных, структура группировок).
+    Текстовый макет: код - модуль Макет_<Макет>.
+
+    Args:
+        object_type: Тип объекта (Отчет, Обработка, Документ, ОбщийМакет ...)
+        object_name: Имя объекта
+        template: Имя макета (для ОбщийМакет не нужно)
+        section: СКД - datasets / fields / parameters / templates / variants; табличный документ - имя области
+
+    Examples:
+        get_template_structure("Отчет", "АнализПродаж")
+        get_template_structure("Отчет", "АнализПродаж", "ОсновнаяСхемаКомпоновкиДанных", section="variants")
+        get_template_structure("Документ", "Счет", "ПечатнаяФорма")
+    """
+    try:
+        display, paths = config_files.object_paths(f"{object_type}.{object_name}")
+        common = object_type in ("ОбщийМакет", "CommonTemplate", "CommonTemplates")
+        owner_type, owner_name = (None, None) if common else (object_type, display.split(".", 1)[1])
+        if common:
+            meta, name = config_files.safe_path(paths[0]), display.split(".", 1)[1]
+            body = config_files.safe_path(paths[1]) / "Ext" / "Template.xml"
+            get_re = re.compile(rf'ПолучитьОбщийМакет\(\s*"{re.escape(name)}"', re.IGNORECASE)
+        else:
+            tdir = config_files.safe_path(paths[1]) / "Templates"
+            items = template_tools.list_templates(tdir)
+            if not template:
+                if not items:
+                    return f"У {display} макетов нет."
+                out = [f"# Макеты {display} ({len(items)})", ""]
+                for t in items:
+                    count, refs = _code_refs(re.compile(rf'ПолучитьМакет\(\s*"{re.escape(t["name"])}"', re.IGNORECASE),
+                                             owner_type, owner_name, 2)
+                    out.append(f"- **{t['name']}** - {template_tools.TEMPLATE_TYPES.get(t['type'], t['type'])}"
+                               + (f" «{t['synonym']}»" if t["synonym"] and t["synonym"] != t["name"] else "")
+                               + f"; ПолучитьМакет: {_refs_text(count, refs)}")
+                out += ["", f"💡 Структура: get_template_structure(\"{object_type}\", \"{object_name}\", \"<Макет>\")"]
+                return "\n".join(out)
+            match = next((t for t in items if t["name"].lower() == template.strip().lower()), None)
+            if not match:
+                return (f"❌ Макета «{template}» у {display} нет. Макеты: "
+                        + (", ".join(t["name"] for t in items) or "нет"))
+            name = match["name"]
+            meta, body = tdir / f"{name}.xml", tdir / name / "Ext" / "Template.xml"
+            get_re = re.compile(rf'ПолучитьМакет\(\s*"{re.escape(name)}"', re.IGNORECASE)
+        kind = template_tools.template_type(meta)
+        label = template_tools.TEMPLATE_TYPES.get(kind, kind or "?")
+        out = [f"# Макет {display}" + ("" if common else f".{name}") + f" ({label})",
+               f"Файл: {body.relative_to(config_files.config_dir()).as_posix() if body.exists() else '-'}"]
+        count, refs = _code_refs(get_re, owner_type, owner_name)
+        out += [f"Получение макета в коде: {_refs_text(count, refs)}", ""]
+        # Области и параметры с тем же именем бывают в нескольких макетах объекта - сначала процедуры этого макета
+        tprocs = {(h["module_name"], h["proc"]) for h in _code_search(get_re, owner_type, owner_name) if h["proc"]}
+        scope = "модулях объекта" if owner_name else "коде конфигурации"
+        if kind == "TextDocument":
+            out.append(f"Текстовый макет: код - модуль Макет_{name} "
+                       f"(get_module_full_code(\"{object_type}\", \"{object_name}\", \"Макет_{name}\")).")
+            return "\n".join(out)
+        if not body.is_file():
+            out.append("Template.xml нет в выгрузке" + (f" (вид: {label})" if kind else "") + ".")
+            return "\n".join(out)
+        if kind == "SpreadsheetDocument":
+            data = template_tools.parse_spreadsheet(body)
+            if section:
+                data["areas"] = [a for a in data["areas"] if a["name"].lower() == section.strip().lower()]
+                data["outside"] = []
+                if not data["areas"]:
+                    return f"❌ Области «{section}» в макете нет."
+            out += template_tools.format_spreadsheet(data)
+            areas, params, details = template_tools.spreadsheet_names(data)
+            out += ["", f"## В коде (поиск по именам в {scope}; сначала процедуры, получающие этот макет)"]
+            for a in areas:
+                count, refs = _code_refs(re.compile(rf'ПолучитьОбласть\(\s*"(?:[^"]*\|)?{re.escape(a)}(?:\|[^"]*)?"',
+                                                    re.IGNORECASE), owner_type, owner_name, procs=tprocs)
+                out.append(f"- область {a}: {_refs_text(count, refs)}")
+            for d in details:
+                count, refs = _code_refs(re.compile(rf'Параметры\.{re.escape(d)}(?![\wА-Яа-яЁё])', re.IGNORECASE),
+                                         owner_type, owner_name, procs=tprocs)
+                out.append(f"- расшифровка {d} (заполнение Параметры.{d}): {_refs_text(count, refs)}")
+        elif kind == "DataCompositionSchema":
+            data = template_tools.parse_dcs(body)
+            if section and section not in ("datasets", "fields", "parameters", "templates", "variants"):
+                return "❌ section для СКД: datasets / fields / parameters / templates / variants"
+            out += template_tools.format_dcs(data, name, section)
+            objects = [ds["object"] for ds in data["datasets"] if ds["object"]]
+            if objects and not section:
+                out.append(f"## В коде (поиск в {scope})")
+                for obj in objects:
+                    count, refs = _code_refs(re.compile(rf'"{re.escape(obj)}"'), owner_type, owner_name)
+                    out.append(f"- набор-объект «{obj}» (ВнешниеНаборыДанных): {_refs_text(count, refs)}")
+        else:
+            out.append(f"Разбор макета вида «{label}» не поддерживается - XML: get_object_xml(..., "
+                       f"file=\"Templates/{name}/Ext/Template.xml\").")
+            return "\n".join(out)
+        if owner_name and not section:
+            handlers = sorted({f"{h['module_name']}.{h['proc']}" for h in
+                               _code_search(re.compile(r"(Процедура|Функция)\s+\w*Расшифровк\w*\s*\(", re.IGNORECASE),
+                                            owner_type, owner_name) if h["proc"]})
+            if handlers:
+                out.append("- обработчики расшифровки: " + ", ".join(handlers[:10]))
+        return "\n".join(out)
+    except config_files.ConfigFilesError as e:
+        return f"❌ {e.message}"
+    except ET.ParseError as e:
+        return f"❌ Template.xml не разбирается: {e}"
+    except Exception as e:
+        logger.exception("get_template_structure")
+        return f"❌ Ошибка разбора макета: {e}"
+
+
 @tool
 def get_object_metadata(
     object_type: str,
@@ -911,6 +1052,14 @@ def get_object_metadata(
                         output.append(f"- … ещё {len(value) - PROPERTY_LIST_SHOWN}")
                 else:
                     output.append(f"**{key}:** {value}")
+            if object_type == "РегламентноеЗадание":
+                predefined = str(properties.get("Предопределенное", "")).lower() in ("да", "true")
+                output.append("ℹ️ Расписание и фактическое включение хранятся в информационной базе, в выгрузке - только "
+                              "начальные значения" + ("" if predefined else
+                                                     "; задание не предопределённое - экземпляры создаются в коде"))
+                count, refs = _code_refs(re.compile(rf"РегламентныеЗадания\.{re.escape(object_name)}(?![\wА-Яа-яЁё])",
+                                                    re.IGNORECASE), None, None)
+                output.append(f"Обращения в коде (РегламентныеЗадания.{object_name}): {_refs_text(count, refs)}")
             output.append("")
 
         # ====================================================================
@@ -1134,9 +1283,21 @@ def get_object_metadata(
                 output.append("---")
                 output.append("")
                 output.append(" • ".join(flags))
-        
+
+        # Макеты - из выгрузки (структура: get_template_structure)
+        try:
+            _, obj_paths = config_files.object_paths(f"{object_type}.{object_name}")
+            templates = template_tools.list_templates(config_files.safe_path(obj_paths[1]) / "Templates")
+        except Exception:
+            templates = []
+        if templates:
+            output += ["", f"## 🧾 Макеты ({len(templates)})", ""]
+            output += [f"- {t['name']} ({template_tools.TEMPLATE_TYPES.get(t['type'], t['type'])})" for t in templates]
+            output += ["", f"💡 Структура макета (области, параметры, расшифровка, СКД): "
+                           f"get_template_structure(\"{object_type}\", \"{object_name}\", \"<Макет>\")"]
+
         return "\n".join(output)
-        
+
     except Exception as e:
         logger.error(f"Ошибка получения метаданных объекта {object_type}.{object_name}: {e}")
         import traceback
@@ -3490,10 +3651,26 @@ def _sql_call_pattern(name) -> "re.Pattern":
              rf"\[?{n}\]?{_IDENT_END}",
              rf"\[?dbo\]?\s*\.\s*\[?{n}\]?\s*\(",
              # в текстах запросов ADO схему часто не пишут: from Документ_Счет
-             rf"\b(?:from|join|into|update|delete|insert|merge)\s+(?:\[?dbo\]?\s*\.\s*)?\[?{n}\]?{_IDENT_END}"]
+             rf"\b(?:from|join|into|update|delete|insert|merge)\s+{_SQL_TOP}(?:\[?dbo\]?\s*\.\s*)?\[?{n}\]?{_IDENT_END}"]
     if SQL_PROC_WRAPPERS:
         parts.append(rf"(?<![\wА-Яа-яЁё])(?:{_wrapper_names()})\s*\(\s*\"(?:\[?dbo\]?\.)?\[?{n}\]?\"")
     return re.compile("|".join(parts), re.IGNORECASE)
+
+
+_SQL_TOP = r"(?:top\s*(?:\([^()]*\)|\d+)\s*(?:percent\s+)?)?"
+
+
+def _sql_access_kind(text: str, names: List[str]) -> str:
+    """Что делает строка кода 1С с объектом SQL: «пишет» (insert/update/delete/merge), «читает» (from/join)
+    или «вызывает» (exec, функция, обёртка)."""
+    n = "(?:" + "|".join(re.escape(sql_tools.object_name(x) or x.strip()) for x in names) + ")"
+    target = rf"(?:\[?dbo\]?\s*\.\s*)?\[?{n}\]?{_IDENT_END}"
+    if re.search(rf"\b(?:insert|update|delete|merge|truncate\s+table)\s+{_SQL_TOP}(?:into\s+|from\s+)?{target}",
+                 text, re.IGNORECASE) or re.search(rf"\binto\s+{target}", text, re.IGNORECASE):
+        return "пишет"
+    if re.search(rf"\b(?:from|join)\s+{target}", text, re.IGNORECASE):
+        return "читает"
+    return "вызывает"
 
 
 def _sql_dynamic_hits(name: str, object_name: str | None) -> List[Dict[str, Any]]:
@@ -3651,7 +3828,16 @@ def _find_sql_usage(name: str | None, extra: List[str], object_name: str | None,
     groups: Dict[tuple, List[Dict[str, Any]]] = {}
     for h in hits:
         groups.setdefault((h["object_type"], h["object_name"], h["module_name"], h["proc"]), []).append(h)
-    out = [f"🗄️ Обращения к объекту SQL {what}: {len(hits)} строк в {len(groups)} процедурах 1С",
+    all_names = [name] + extra
+    for h in hits:
+        h["access"] = ("вызывает" if h.get("dynamic") or name.endswith(SQL_DYNAMIC_SUFFIX)
+                       else _sql_access_kind(h["text"], all_names))
+    by_access: Dict[str, set] = {}
+    for key, lines in groups.items():
+        for h in lines:
+            by_access.setdefault(h["access"], set()).add(key)
+    access = ", ".join(f"{a}: {len(by_access[a])}" for a in ("пишет", "читает", "вызывает") if a in by_access)
+    out = [f"🗄️ Обращения к объекту SQL {what}: {len(hits)} строк в {len(groups)} процедурах 1С ({access})",
            f"Источник: {corpus['source']}", ""]
     wrappers = []
     shown = 0
@@ -3669,7 +3855,7 @@ def _find_sql_usage(name: str | None, extra: List[str], object_name: str | None,
             if shown >= limit:
                 break
             dyn = f"  [имя частично: {h['dynamic']}]" if h.get("dynamic") else ""
-            out.append(f"   {h['line']}: {h['text'].strip()[:200]}{dyn}")
+            out.append(f"   {h['line']} [{h['access']}]: {h['text'].strip()[:200]}{dyn}")
             shown += 1
         if shown >= limit:
             out.append(f"⚠️ обрезано: показано {limit} из {len(hits)} строк, увеличьте limit")

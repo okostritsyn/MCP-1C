@@ -241,6 +241,56 @@ def object_for_view(view_name: str, object_exists: Callable[[str, str], bool]) -
 
 
 # ------------------------------------------------------------------ ответы
+_WRITE_OP_NAMES = {"insert", "update", "delete", "merge", "truncate", "select into"}
+
+
+def _external_lines(o: Dict[str, Any]) -> List[str]:
+    """Внешние объекты (другие базы, linked server) по операции: пишет / вызывает / читает.
+    external_ops нет (снимок разобран старым парсером) - одной строкой, как раньше."""
+    refs = o.get("external_refs") or []
+    if not refs:
+        return []
+    ops = o.get("external_ops")
+    if not ops:
+        return ["**Внешние объекты** (другие базы/серверы, в снимке нет): " + ", ".join(refs)]
+    groups: Dict[str, List[str]] = {"write": [], "exec": [], "read": []}
+    for name in refs:
+        name_ops = ops.get(name) or ["read"]
+        writes = [x for x in name_ops if x in _WRITE_OP_NAMES]
+        if writes:
+            groups["write"].append(f"{name} ({', '.join(writes)})")
+        if set(name_ops) & {"exec", "function"}:
+            groups["exec"].append(name)
+        if "read" in name_ops:
+            groups["read"].append(name)
+    out = []
+    for key, label in (("write", "**Пишет во внешние базы**"), ("exec", "**Вызывает во внешних базах**"),
+                       ("read", "**Читает из внешних баз**")):
+        if groups[key]:
+            out.append(f"{label} (в снимке нет): " + ", ".join(groups[key]))
+    return out
+
+
+def _writes_via_calls(client, o: Dict[str, Any], limit: int = 8) -> List[str]:
+    """Что изменяют процедуры, которые вызывает объект (1 уровень): ["B → T1 (insert), T2", ...]."""
+    result = []
+    for name in o.get("calls") or []:
+        callee = find(client, name)
+        if not callee or callee["name"].lower() == o["name"].lower():
+            continue
+        targets = [w + (f" ({', '.join((callee.get('write_ops') or {}).get(w, []))})"
+                        if (callee.get("write_ops") or {}).get(w) else "")
+                   for w in callee.get("writes") or []]
+        targets += [f"{n} (внешняя база)" for n, ops in (callee.get("external_ops") or {}).items()
+                    if set(ops) & _WRITE_OP_NAMES]
+        if targets:
+            result.append(f"{callee['name']} → " + ", ".join(targets[:6])
+                          + (f" … ещё {len(targets) - 6}" if len(targets) > 6 else ""))
+        if len(result) >= limit:
+            break
+    return result
+
+
 def format_object(client, o: Dict[str, Any], start_line: Optional[int], end_line: Optional[int],
                   callers_1c: Callable[[str], List[str]], object_exists: Callable[[str, str], bool]) -> str:
     src = objects(client)["source"]
@@ -290,8 +340,10 @@ def format_object(client, o: Dict[str, Any], start_line: Optional[int], end_line
         deps.append("**Изменяет:** " + ", ".join(
             w + (f" ({', '.join((o.get('write_ops') or {}).get(w, []))})" if (o.get('write_ops') or {}).get(w) else "")
             for w in o["writes"]))
-    if o.get("external_refs"):
-        deps.append("**Внешние объекты** (другие базы/серверы, в снимке нет): " + ", ".join(o["external_refs"]))
+    deps += _external_lines(o)
+    via = _writes_via_calls(client, o)
+    if via:
+        deps.append("**Изменяет через вызовы:** " + "; ".join(via))
     if deps:
         out += [""] + deps
 
@@ -304,6 +356,19 @@ def format_object(client, o: Dict[str, Any], start_line: Optional[int], end_line
                        + (f" … ещё {len(callers) - 30}" if len(callers) > 30 else "")
                        + "  (подробно: find_sql_usage)")
         out += _format_users(users, o["name"])
+    elif o["kind"] == "procedure":
+        # Ни 1С, ни SQL-объекты снимка процедуру не вызывают: задания SQL Agent в снимок не входят
+        hint = ["", "**Кто использует:** вызывающих в 1С и в SQL-объектах снимка нет - вероятно, запускается "
+                    "заданием SQL Agent или внешней системой (задания SQL Agent в снимок не входят)."]
+        signs = []
+        ext_writes = [n for n, ops in (o.get("external_ops") or {}).items() if set(ops) & _WRITE_OP_NAMES]
+        if ext_writes:
+            signs.append("пишет во внешние базы: " + ", ".join(ext_writes[:5]))
+        if o.get("comment"):
+            signs.append("описание: " + o["comment"].replace("\n", " ")[:150])
+        if signs:
+            hint.append("   Косвенные признаки назначения - " + "; ".join(signs))
+        out += hint
 
     if o.get("columns"):
         out += ["", f"**Колонки ({len(o['columns'])}):** " + ", ".join(

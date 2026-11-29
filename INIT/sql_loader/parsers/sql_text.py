@@ -4,7 +4,7 @@
 Вход - скрипты, выгруженные вручную (SSMS Generate Scripts, export_sql_modules.ps1).
 Результат - словарь объекта для sql_structure.json:
   schema, name, kind, subkind, text, params, comment, calls, functions, reads, writes, write_ops,
-  external_refs, table_1c, fields_1c, replaces_1c_table, trigger, columns, indexes, clr, content_hash.
+  external_refs, external_ops, table_1c, fields_1c, replaces_1c_table, trigger, columns, indexes, clr, content_hash.
 """
 import hashlib
 import re
@@ -154,8 +154,13 @@ def external_name(raw: str) -> Optional[str]:
 _EXEC_RE = re.compile(rf'\bexec(?:ute)?\s+(?:@[\w]+\s*=\s*)?{_NAME}', re.IGNORECASE)
 _FUNC_RE = re.compile(rf'(?<![\w.\]\[]){_NAME}\s*\(', re.IGNORECASE)
 _READ_RE = re.compile(rf'\b(from|join|apply)\s+{_NAME}(\s*\(\s*(\w*))?', re.IGNORECASE)
-_WRITE_RE = re.compile(rf'\b(insert\s+(?:into\s+)?|update\s+|delete\s+(?:from\s+)?|merge\s+(?:into\s+)?|'
-                       rf'truncate\s+table\s+){_NAME}', re.IGNORECASE)
+# top (N) / top N / top (@n) [percent] после insert/update/delete/merge
+_TOP = r'(?:top\s*(?:\([^()]*\)|\d+)\s*(?:percent\s+)?)?'
+_WRITE_RE = re.compile(rf'\b(insert\s+{_TOP}(?:into\s+)?|update\s+{_TOP}|delete\s+{_TOP}(?:from\s+)?|'
+                       rf'merge\s+{_TOP}(?:into\s+)?|truncate\s+table\s+){_NAME}', re.IGNORECASE)
+_CTE_HEAD_RE = re.compile(rf'\bwith\s+(?=(?:{_PART})\s*(?:\([^()]*\))?\s*as\s*\()', re.IGNORECASE)
+_CTE_ITEM_RE = re.compile(rf'\s*,?\s*({_PART})\s*(?:\([^()]*\))?\s*as\s*\(', re.IGNORECASE)
+_EXT_WRITE_BEFORE_RE = re.compile(r'\b(insert|update|delete|merge)\s+(?:into\s+)?$', re.IGNORECASE)
 _SELECT_INTO_RE = re.compile(rf'(?<!insert)(?<!merge)\s+into\s+{_NAME}', re.IGNORECASE)
 _ALIAS_RE = re.compile(rf'\b(?:from|join|update)\s+{_NAME}(?:\s+with\s*\([^)]*\))?\s+(?:as\s+)?(\[[^\]]+\]|[\w]+)',
                        re.IGNORECASE)
@@ -182,8 +187,67 @@ def _literal_spans(body: str) -> List[Tuple[int, int]]:
     return spans
 
 
+def _close_paren(body: str, i: int) -> int:
+    """Позиция скобки, закрывающей body[i] == '(' (строковые литералы пропускаются); -1 - не закрыта."""
+    depth, n = 0, len(body)
+    while i < n:
+        c = body[i]
+        if c == "'":
+            j = body.find("'", i + 1)
+            while j >= 0 and j + 1 < n and body[j + 1] == "'":
+                j = body.find("'", j + 2)
+            if j < 0:
+                return -1
+            i = j
+        elif c == '(':
+            depth += 1
+        elif c == ')':
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def cte_targets(body: str) -> Dict[str, Optional[str]]:
+    """CTE (with c as (...)) -> таблица, над которой он построен: {имя_cte_lower: таблица | None}.
+    update/delete через CTE изменяют эту таблицу; None - CTE над несколькими таблицами (цель неизвестна)."""
+    ctes: Dict[str, Optional[str]] = {}
+    for head in _CTE_HEAD_RE.finditer(body):
+        pos, first = head.end(), True
+        while True:
+            if not first:
+                m = re.match(r'\s*,', body[pos:])
+                if not m:
+                    break
+                pos += m.end()
+            m = _CTE_ITEM_RE.match(body, pos)
+            if not m:
+                break
+            name = (name_parts(m.group(1)) or [""])[0].lower()
+            open_pos = m.end() - 1
+            close = _close_paren(body, open_pos)
+            if not name or close < 0:
+                break
+            sources = []
+            for r in _READ_RE.finditer(body[open_pos + 1:close]):
+                if r.group(3) and (r.group(4) or "").lower() not in _TABLE_HINTS:
+                    continue  # from dbo.f(...) - табличная функция
+                src = local_name(r.group(2))
+                if not src:
+                    continue
+                src = ctes.get(src.lower(), src) if src.lower() in ctes else src
+                if src and src not in sources:
+                    sources.append(src)
+            ctes[name] = sources[0] if len(sources) == 1 else None
+            pos, first = close + 1, False
+    return ctes
+
+
 def dependencies(text: str) -> Dict[str, Any]:
-    """calls (exec), functions (dbo.f(...), from dbo.tvf(...)), reads, writes + write_ops, external_refs.
+    """calls (exec), functions (dbo.f(...), from dbo.tvf(...)), reads, writes + write_ops, external_refs +
+    external_ops (что делается с объектом другой базы: read, insert, update, delete, merge, exec, function ...).
+    update/delete через CTE (with c as (select ... from dbo.T) update c) - запись в T; имена CTE не зависимости.
 
     Имена, найденные только внутри строковых литералов (динамический SQL, тексты сообщений), - в
     string_only: сборщик структуры оставляет их, только если такой объект есть в базе (иначе это слово
@@ -191,7 +255,9 @@ def dependencies(text: str) -> Dict[str, Any]:
     body = strip_comments(text)
     calls, functions, reads, writes, external = [], [], [], [], []
     write_ops: Dict[str, List[str]] = {}
+    external_ops: Dict[str, List[str]] = {}
     literals = _literal_spans(body)
+    ctes = cte_targets(body)
     in_code, in_literal = set(), set()
 
     def add(lst, value, pos=None):
@@ -201,6 +267,12 @@ def dependencies(text: str) -> Dict[str, Any]:
             (in_literal if any(a < pos < b for a, b in literals) else in_code).add(value)
         if value not in lst:
             lst.append(value)
+
+    def add_ext(value, op):
+        add(external, value)
+        ops = external_ops.setdefault(value, [])
+        if op not in ops:
+            ops.append(op)
 
     # Псевдонимы таблиц: from dbo.X as A / join dbo.X A / update dbo.X A
     aliases = {}
@@ -220,7 +292,7 @@ def dependencies(text: str) -> Dict[str, Any]:
             continue
         ext = external_name(raw)
         if ext:
-            add(external, ext)
+            add_ext(ext, "exec")
             continue
         name = local_name(raw)
         if name and name.lower() not in _SYSTEM_PROCS:
@@ -235,19 +307,29 @@ def dependencies(text: str) -> Dict[str, Any]:
         raw = m.group(2)
         ext = external_name(raw)
         if ext:
-            add(external, ext)
+            add_ext(ext, _WRITE_OPS[verb])
             continue
         name = local_name(raw)
         if not name:
             continue
         name = aliases.get(name.lower(), name)
+        if name.lower() in ctes:  # update c / delete c через CTE - запись в таблицу CTE
+            name = ctes[name.lower()]
+            if not name:
+                continue
         add(writes, name, m.start(2))
         ops = write_ops.setdefault(name, [])
         if _WRITE_OPS[verb] not in ops:
             ops.append(_WRITE_OPS[verb])
     for m in _SELECT_INTO_RE.finditer(body):
+        if any(a <= m.start(1) < b for a, b in write_spans):
+            continue  # insert top (N) into X - уже учтено как insert
+        ext = external_name(m.group(1))
+        if ext:
+            add_ext(ext, "select into")
+            continue
         name = local_name(m.group(1))
-        if name and not external_name(m.group(1)):
+        if name:
             add(writes, name, m.start(1))
             ops = write_ops.setdefault(name, [])
             if "select into" not in ops:
@@ -258,11 +340,13 @@ def dependencies(text: str) -> Dict[str, Any]:
         raw, paren, first = m.group(2), m.group(3), (m.group(4) or "").lower()
         ext = external_name(raw)
         if ext:
-            add(external, ext)
+            add_ext(ext, "read")
             continue
         name = local_name(raw)
         if not name:
             continue
+        if name.lower() in ctes and (ctes[name.lower()] or "").lower() != name.lower():
+            continue  # from c - имя CTE, а не таблица
         read_spans.append(m.span(2))
         if paren and first not in _TABLE_HINTS:
             add(functions, name, m.start(2))  # табличная функция: from dbo.f(...)
@@ -285,14 +369,16 @@ def dependencies(text: str) -> Dict[str, Any]:
             continue
         ext = external_name(raw)
         if ext:
-            add(external, ext)
+            add_ext(ext, "function")
             continue
         name = local_name(raw)
         if name:
             add(functions, name, m.start(1))
 
     for m in _OPENQUERY_RE.finditer(body):
-        add(external, f"{m.group(1).upper()} {name_parts(m.group(2))[0]}")
+        before = _EXT_WRITE_BEFORE_RE.search(body[max(0, m.start() - 40):m.start()])
+        add_ext(f"{m.group(1).upper()} {name_parts(m.group(2))[0]}",
+                _WRITE_OPS[before.group(1).lower()] if before else "read")
 
     # Объект не зависит от себя (рекурсия, ALTER внутри не бывает)
     own = local_name(create.group(2)) if create else None
@@ -300,7 +386,7 @@ def dependencies(text: str) -> Dict[str, Any]:
         if own in lst:
             lst.remove(own)
     return {"calls": calls, "functions": functions, "reads": reads, "writes": writes,
-            "write_ops": write_ops, "external_refs": external,
+            "write_ops": write_ops, "external_refs": external, "external_ops": external_ops,
             "string_only": sorted(in_literal - in_code)}
 
 

@@ -46,11 +46,17 @@ docker compose run --rm sql-loader python parse_sql.py in_sql/WMS --name WMS
 - вид объекта — из текста `CREATE PROCEDURE/VIEW/FUNCTION/TRIGGER/TABLE`, имя файла не важно;
 - база — из `USE [...]` (или `--database`), дата снимка — `Script Date` (или `--snapshot-date`);
 - для каждого объекта: параметры, комментарий в начале, что вызывает, читает, изменяет
-  (insert/update/delete/merge/select into), внешние объекты (другие базы, linked server, `OPENQUERY`),
+  (insert/update/delete/merge/select into, в т.ч. `top (N)`, через псевдоним и через CTE — запись в таблицу,
+  над которой построен CTE), внешние объекты (другие базы, linked server, `OPENQUERY`) с операцией
+  (`external_ops`: read / insert / update / delete / merge / exec / function),
   для представления — таблица и поля 1С (`_InfoRg345`, `_Fld346RRef → Товар`), копии
   (`X_2024_01_01`, `X_22_10_2020`, `X_old`, `X_sleptsov`, `X_WMSN-696` при наличии `X`);
 - таблицы и служебные объекты 1С, диаграммы SSMS отбрасываются;
 - результат — `out_sql/WMS/sql_structure.json` и `dump_report.txt` (статистика, внешние объекты, предупреждения).
+
+Тесты разбора зависимостей: `python -m unittest discover -s tests` (из `INIT/sql_loader`).
+Не находится: динамический SQL (`exec(@sql)`, `sp_executesql` с именем в переменной); запись вызываемой
+процедуры не переносится на вызывающую (в MCP — строка «Изменяет через вызовы», 1 уровень).
 
 ## 3. Загрузка в Qdrant
 

@@ -4,7 +4,7 @@
 Формат не зависит от СУБД:
   {source: {dbms, database, snapshot_date, mode, objects_by_kind},
    objects: [{schema, name, kind, subkind, text, params, comment, calls, functions, reads, writes, write_ops,
-              external_refs, table_1c, fields_1c, replaces_1c_table, trigger, columns, indexes, clr,
+              external_refs, external_ops, table_1c, fields_1c, replaces_1c_table, trigger, columns, indexes, clr,
               copy_of, content_hash, modify_date}]}
 """
 import json

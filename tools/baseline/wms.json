@@ -55,5 +55,14 @@
   {"id": "7a_sqlcode_range", "tool": "get_sql_object_code", "args": {"name": "ОтменитьДвижениеТовара", "start_line": 1, "end_line": 40}},
   {"id": "7a_help_бонус", "tool": "search_help", "args": {"query": "расчет бонусов по сборке"}},
   {"id": "7a_help_возврат", "tool": "search_help", "args": {"query": "возврат товара от клиента"}},
-  {"id": "7a_xml_sub_source", "tool": "get_object_xml", "args": {"object_type": "ПодпискаНаСобытие", "object_name": "СправочникПередЗаписью", "section": "Source"}}
+  {"id": "7a_xml_sub_source", "tool": "get_object_xml", "args": {"object_type": "ПодпискаНаСобытие", "object_name": "СправочникПередЗаписью", "section": "Source"}},
+  {"id": "7b_sqlcode_ПНВозврат", "tool": "get_sql_object_code", "args": {"name": "Экспорт_ПНВозвратКлиента", "end_line": 5}},
+  {"id": "7b_sqlcode_ЭкспортСтатистики", "tool": "get_sql_object_code", "args": {"name": "ЭкспортСтатистики", "end_line": 5}},
+  {"id": "7b_sqlcode_АвтоСорт", "tool": "get_sql_object_code", "args": {"name": "АвтоСортировкаПеремещений", "end_line": 5}},
+  {"id": "7b_sql_usage_ТЧСортировки", "tool": "find_sql_usage", "args": {"name": "РегистрСведений.ТЧСортировки", "limit": 20}},
+  {"id": "7g_templates_list", "tool": "get_template_structure", "args": {"object_type": "Отчет", "object_name": "КвоДокументовПоПриходуНаПоставщика"}},
+  {"id": "7g_mxl_неоприходовано", "tool": "get_template_structure", "args": {"object_type": "Отчет", "object_name": "КвоДокументовПоПриходуНаПоставщика", "template": "Неоприходовано"}},
+  {"id": "7g_mxl_печать", "tool": "get_template_structure", "args": {"object_type": "Документ", "object_name": "АктНесоответствияСВ", "template": "Печать"}},
+  {"id": "7g_dcs", "tool": "get_template_structure", "args": {"object_type": "Отчет", "object_name": "АктыНесоответствияПоПоставкам", "template": "ОсновнаяСхемаКомпоновкиДанных"}},
+  {"id": "7g_job", "tool": "get_object_metadata", "args": {"object_type": "РегламентноеЗадание", "object_name": "АвтоОтгрузкаПеремещений"}}
 ]

@@ -1,0 +1,94 @@
+# -*- coding: utf-8 -*-
+"""Зависимости SQL-объекта: чтение, запись (с top, через псевдоним и CTE), внешние базы с операцией.
+
+    python -m unittest discover -s tests      (из INIT/sql_loader)
+"""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from parsers.sql_text import cte_targets, dependencies  # noqa: E402
+
+
+def deps(body: str):
+    return dependencies("create procedure dbo.P as\nbegin\n" + body + "\nend")
+
+
+class WriteTest(unittest.TestCase):
+    def assertWrites(self, body, table, op):
+        d = deps(body)
+        self.assertIn(table, d["writes"], d)
+        self.assertEqual(d["write_ops"][table], [op], d)
+
+    def test_plain(self):
+        self.assertWrites("update dbo.T set a = 1", "T", "update")
+        self.assertWrites("delete from dbo.T where a = 1", "T", "delete")
+        self.assertWrites("insert into dbo.T (a) values (1)", "T", "insert")
+        self.assertWrites("merge into dbo.T as t using dbo.U as u on 1 = 1 when matched then delete;", "T", "merge")
+
+    def test_top(self):
+        self.assertWrites("update top (1) [dbo].[РегистрСведений_Товары] set Документ_TYPE = 0x00",
+                          "РегистрСведений_Товары", "update")
+        self.assertWrites("update top 5 dbo.T set a = 1", "T", "update")
+        self.assertWrites("update top (@n) percent dbo.T set a = 1", "T", "update")
+        self.assertWrites("delete top (100) from dbo.T where a = 1", "T", "delete")
+        self.assertWrites("delete top (100) dbo.T where a = 1", "T", "delete")
+
+    def test_insert_top_is_insert_not_select_into(self):
+        self.assertWrites("insert top (10) into dbo.T (a) select a from dbo.U", "T", "insert")
+
+    def test_select_into(self):
+        self.assertWrites("select a into dbo.T from dbo.U", "T", "select into")
+
+    def test_alias(self):
+        self.assertWrites("update t set a = 1 from dbo.T t join dbo.U u on u.id = t.id", "T", "update")
+        self.assertWrites("delete t from dbo.T as t join dbo.U u on u.id = t.id", "T", "delete")
+        self.assertWrites("update top (1) t set a = 1 from dbo.T t with (nolock)", "T", "update")
+
+    def test_cte_single_table(self):
+        d = deps(";with c as (select * from dbo.T (nolock) where a = 1)\nupdate c set a = 2")
+        self.assertEqual(d["writes"], ["T"], d)
+        self.assertEqual(d["write_ops"]["T"], ["update"])
+        self.assertNotIn("c", d["reads"])
+
+    def test_cte_chain_and_several(self):
+        body = (";with a as (select * from dbo.T), b as (select * from a where x = 1),\n"
+                "m as (select * from dbo.T join dbo.U on U.id = T.id)\n"
+                "delete from b; update m set x = 1")
+        self.assertEqual(cte_targets(body), {"a": "T", "b": "T", "m": None})
+        d = deps(body)
+        self.assertEqual(d["writes"], ["T"], d)  # m - над двумя таблицами, цель неизвестна
+        for cte in ("a", "b", "m"):
+            self.assertNotIn(cte, d["reads"])
+
+    def test_cte_with_columns_and_hint_not_cte(self):
+        self.assertEqual(cte_targets("with c (x, y) as (select x, y from dbo.T) select * from c"), {"c": "T"})
+        self.assertEqual(cte_targets("select * from dbo.T with (nolock)"), {})
+
+
+class ExternalTest(unittest.TestCase):
+    def test_ops(self):
+        d = deps("insert into wms_exchange.wms.ПриходнаяВозвратКлиента (a) select a from dbo.T\n"
+                 "update top (1) srv.db.dbo.X set a = 1\n"
+                 "select * from other_db.dbo.Y\n"
+                 "exec other_db.dbo.Proc 1\n"
+                 "select a into other_db.dbo.Z from dbo.T")
+        ops = d["external_ops"]
+        self.assertEqual(ops["wms_exchange.wms.ПриходнаяВозвратКлиента"], ["insert"])
+        self.assertEqual(ops["srv.db.dbo.X"], ["update"])
+        self.assertEqual(ops["other_db.dbo.Y"], ["read"])
+        self.assertEqual(ops["other_db.dbo.Proc"], ["exec"])
+        self.assertEqual(ops["other_db.dbo.Z"], ["select into"])
+        self.assertEqual(sorted(d["external_refs"]), sorted(ops))
+        self.assertEqual(d["writes"], [])
+
+    def test_openquery(self):
+        d = deps("select * from openquery(LNK, 'select 1')\ninsert into openquery(LNK2, 'select a from t') select 1")
+        self.assertEqual(d["external_ops"]["OPENQUERY LNK"], ["read"])
+        self.assertEqual(d["external_ops"]["OPENQUERY LNK2"], ["insert"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -39,10 +39,18 @@ def _xsi_type(el) -> str:
     return (el.get(_t(NS_XSI, "type")) or "").split(":")[-1]
 
 
+PREFERRED_LANGS = ("ru", "uk", "en")
+
+
 def _local_string(el) -> str:
-    """v8:LocalStringType (первый язык) или простой текст."""
+    """v8:LocalStringType (русский, иначе первый язык) или простой текст."""
     if el is None:
         return ""
+    items = el.findall(f".//{_t(NS_V8, 'item')}")
+    if items:
+        by_lang = {(i.findtext(_t(NS_V8, "lang")) or ""): (i.findtext(_t(NS_V8, "content")) or "") for i in items}
+        lang = next((l for l in PREFERRED_LANGS if l in by_lang), None)
+        return (by_lang[lang] if lang else next(iter(by_lang.values()))).strip()
     content = el.find(f".//{_t(NS_V8, 'content')}")
     if content is not None:
         return (content.text or "").strip()
@@ -94,7 +102,9 @@ def parse_spreadsheet(path: Path) -> Dict[str, Any]:
     Строки и колонки в результате - с 1 (как в конфигураторе); в XML - с 0."""
     root = ET.parse(path).getroot()
     q = lambda tag: _t(NS_SS, tag)
-    formats = [None] + [f.findtext(q("fillType")) for f in root.findall(q("format"))]  # 1-based
+    # Палитра форматов 1-based: (fillType, строка формата ЧДЦ=2 ...)
+    formats = [(None, "")] + [(f.findtext(q("fillType")), _local_string(f.find(q("format"))))
+                              for f in root.findall(q("format"))]
     cells = []  # {row, col, parameter, detail, text, fill}
     for item in root.findall(q("rowsItem")):
         r_from = int(item.findtext(q("index")) or 0)
@@ -102,6 +112,7 @@ def parse_spreadsheet(path: Path) -> Dict[str, Any]:
         row = item.find(q("row"))
         if row is None:
             continue
+        cols_id = (row.findtext(q("columnsID")) or "").strip()  # дополнительный набор колонок строки
         col = -1
         for group in row.findall(q("c")):
             i = group.findtext(q("i"))
@@ -110,10 +121,11 @@ def parse_spreadsheet(path: Path) -> Dict[str, Any]:
             if content is None:
                 continue
             f = content.findtext(q("f"))
-            fill = formats[int(f)] if f and f.isdigit() and int(f) < len(formats) else None
+            fill, fmt = formats[int(f)] if f and f.isdigit() and int(f) < len(formats) else (None, "")
             cell = {"col": col + 1, "parameter": (content.findtext(q("parameter")) or "").strip(),
                     "detail": (content.findtext(q("detailParameter")) or "").strip(),
-                    "text": _local_string(content.find(q("tl"))), "fill": fill or ""}
+                    "text": _local_string(content.find(q("tl"))), "fill": fill or "", "format": fmt,
+                    "columns": cols_id}
             if cell["parameter"] or cell["detail"] or cell["text"]:
                 for r in range(r_from, r_to + 1):
                     cells.append(dict(cell, row=r + 1))
@@ -128,15 +140,18 @@ def parse_spreadsheet(path: Path) -> Dict[str, Any]:
             continue
         num = lambda tag: int(area.findtext(q(tag)) or -1)
         areas.append({"name": name, "type": area.findtext(q("type")) or "",
-                      "rows": (num("beginRow"), num("endRow")), "cols": (num("beginColumn"), num("endColumn"))})
+                      "rows": (num("beginRow"), num("endRow")), "cols": (num("beginColumn"), num("endColumn")),
+                      "columns": (area.findtext(q("columnsID")) or "").strip()})
     for a in areas:
         if a["type"] == "Drawing":
             a["cells"] = []
             continue
         r0, r1 = a["rows"]
         c0, c1 = a["cols"]
+        # Номера колонок - в наборе колонок строки: область по колонкам берёт ячейки своего набора
         a["cells"] = [c for c in cells
-                      if (r0 < 0 or r0 + 1 <= c["row"] <= r1 + 1) and (c0 < 0 or c0 + 1 <= c["col"] <= c1 + 1)]
+                      if (r0 < 0 or r0 + 1 <= c["row"] <= r1 + 1)
+                      and (c0 < 0 or (c0 + 1 <= c["col"] <= c1 + 1 and c["columns"] == a["columns"]))]
     in_rows = {id(c) for a in areas if a["type"] == "Rows" for c in a["cells"]}
     outside = [c for c in cells if id(c) not in in_rows]
     height = int(root.findtext(q("height")) or 0)
@@ -156,7 +171,7 @@ def format_spreadsheet(data: Dict[str, Any], max_texts: int = 12) -> List[str]:
             where = f"R{c['row']}C{c['col']}"
             if c["parameter"]:
                 params.append(f"{c['parameter']}" + (f" [расшифровка: {c['detail']}]" if c["detail"] else "")
-                              + f" ({where})")
+                              + (f" {{{c['format']}}}" if c["format"] else "") + f" ({where})")
             elif c["fill"] == "Template" and _template_params(c["text"]):
                 params.append(f"шаблон «{c['text'][:80]}»" + (f" [расшифровка: {c['detail']}]" if c["detail"] else "")
                               + f" ({where})")
@@ -219,39 +234,128 @@ def _settings_items(parent, ns_set) -> List[Dict[str, Any]]:
             continue
         fields = [(g.findtext(_t(ns_set, "field")) or "").strip()
                   for g in item.findall(f"{_t(ns_set, 'groupItems')}/{_t(ns_set, 'item')}")]
-        node = {"kind": kind, "name": (item.findtext(_t(ns_set, "name")) or "").strip(),
-                "fields": [f for f in fields if f], "children": _settings_items(item, ns_set)}
+        node = {"kind": kind, "name": (item.findtext(_t(ns_set, "name")) or item.findtext(_t(ns_set, "objectID"))
+                                       or "").strip(),
+                "fields": [f for f in fields if f], "filters": _filters(item, ns_set),
+                "appearance": _conditional_appearance(item, ns_set), "children": _settings_items(item, ns_set)}
         for axis in ("row", "column", "point", "series"):
             for sub in item.findall(_t(ns_set, axis)):
                 f = [(g.findtext(_t(ns_set, "field")) or "").strip()
                      for g in sub.findall(f"{_t(ns_set, 'groupItems')}/{_t(ns_set, 'item')}")]
                 node["children"].append({"kind": axis, "name": (sub.findtext(_t(ns_set, "name")) or "").strip(),
-                                         "fields": [x for x in f if x], "children": _settings_items(sub, ns_set)})
+                                         "fields": [x for x in f if x], "filters": _filters(sub, ns_set),
+                                         "children": _settings_items(sub, ns_set)})
         result.append(node)
     return result
 
 
-def _filters(parent, ns_set) -> List[str]:
+def _value_text(el) -> str:
+    """Значение настройки: стандартный период, список значений, локализованная строка, пусто (xsi:nil)."""
+    if el is None:
+        return ""
+    if el.get(_t(NS_XSI, "nil")) == "true":
+        return "пусто"
+    variant = el.find(_t(NS_V8, "variant"))
+    if variant is not None:
+        return (variant.text or "").strip()
+    values = [(v.text or "").strip() for v in el.iter(_t(NS_V8, "value")) if (v.text or "").strip()]
+    if values:
+        return "[" + ", ".join(values[:5]) + (" …" if len(values) > 5 else "") + "]"
+    if el.find(f".//{_t(NS_V8, 'content')}") is not None:
+        return _local_string(el)
+    return (el.text or "").strip()
+
+
+_GROUP_LABELS = {"AndGroup": "И", "OrGroup": "ИЛИ", "NotGroup": "НЕ"}
+
+
+def _filter_items(flt, ns_set) -> List[str]:
+    """Отбор: сравнения и группы И / ИЛИ / НЕ (рекурсивно); верхний уровень - через И."""
     out = []
-    flt = parent.find(_t(ns_set, "filter"))
-    if flt is None:
-        return out
-    for it in flt.iter(_t(ns_set, "item")):
-        if _xsi_type(it) != "FilterItemComparison":
-            continue
-        left = (it.findtext(_t(ns_set, "left")) or "").strip()
-        comp = (it.findtext(_t(ns_set, "comparisonType")) or "").strip()
-        right_el = it.find(_t(ns_set, "right"))
-        right = (right_el.text or "").strip() if right_el is not None and right_el.text else ""
+    for it in flt.findall(_t(ns_set, "item")):
         use = (it.findtext(_t(ns_set, "use")) or "true").strip()
+        off = " (выключен)" if use == "false" else ""
         view = (it.findtext(_t(ns_set, "viewMode")) or "").strip()
-        out.append(f"{left} {comp}{' ' + right[:40] if right else ''}" + (" (выключен)" if use == "false" else "")
-                   + (f" [{view}]" if view and view != "Normal" else ""))
+        view = f" [{view}]" if view and view != "Normal" else ""
+        if _xsi_type(it) == "FilterItemGroup":
+            label = _GROUP_LABELS.get((it.findtext(_t(ns_set, "groupType")) or "").strip(), "И")
+            out.append(f"{label}({'; '.join(_filter_items(it, ns_set))}){off}{view}")
+        elif _xsi_type(it) == "FilterItemComparison":
+            left = (it.findtext(_t(ns_set, "left")) or "").strip()
+            comp = (it.findtext(_t(ns_set, "comparisonType")) or "").strip()
+            right = _value_text(it.find(_t(ns_set, "right")))
+            out.append(f"{left} {comp}{' ' + right[:40] if right else ''}{off}{view}")
+    return out
+
+
+def _filters(parent, ns_set) -> List[str]:
+    flt = parent.find(_t(ns_set, "filter"))
+    return _filter_items(flt, ns_set) if flt is not None else []
+
+
+def _selection(sel, ns_set) -> List[str]:
+    """Выбранные поля, включая поля в папках (SelectedItemFolder); SelectedItemAuto - «Авто»."""
+    out = []
+    if sel is None:
+        return out
+    for i in sel.findall(_t(ns_set, "item")):
+        kind = _xsi_type(i)
+        if kind == "SelectedItemField":
+            out.append((i.findtext(_t(ns_set, "field")) or "").strip())
+        elif kind == "SelectedItemFolder":
+            title = _local_string(i.find(_t(ns_set, "lwsTitle"))) or "папка"
+            out.append(f"{title}: (" + ", ".join(_selection(i, ns_set)) + ")")
+        elif kind == "SelectedItemAuto":
+            out.append("Авто")
+    return [x for x in out if x]
+
+
+def _order(parent, ns_set) -> List[str]:
+    order = parent.find(_t(ns_set, "order"))
+    out = []
+    if order is None:
+        return out
+    for i in order.findall(_t(ns_set, "item")):
+        if _xsi_type(i) == "OrderItemField":
+            desc = (i.findtext(_t(ns_set, "orderType")) or "").strip() == "Desc"
+            out.append((i.findtext(_t(ns_set, "field")) or "").strip() + (" ↓" if desc else ""))
+        elif _xsi_type(i) == "OrderItemAuto":
+            out.append("Авто")
+    return out
+
+
+def _conditional_appearance(parent, ns_set) -> List[str]:
+    """Условное оформление: поля: условие → параметры оформления."""
+    ca = parent.find(_t(ns_set, "conditionalAppearance"))
+    out = []
+    if ca is None:
+        return out
+    for it in ca.findall(_t(ns_set, "item")):
+        if (it.findtext(_t(ns_set, "use")) or "true").strip() == "false":
+            continue
+        fields = [(f.findtext(_t(ns_set, "field")) or "").strip()
+                  for f in it.findall(f"{_t(ns_set, 'selection')}/{_t(ns_set, 'item')}")]
+        cond = _filters(it, ns_set)
+        app = it.find(_t(ns_set, "appearance"))
+        params = []
+        if app is not None:
+            for p in app.findall(_t(NS_DCSCOR, "item")):
+                if (p.findtext(_t(NS_DCSCOR, "use")) or "true").strip() == "false":
+                    continue
+                name = (p.findtext(_t(NS_DCSCOR, "parameter")) or "").strip()
+                value = _value_text(p.find(_t(NS_DCSCOR, "value")))
+                params.append(f"{name}={value[:30]}" if value else name)
+        out.append((", ".join(f for f in fields if f) or "все поля") + ": " + ("; ".join(cond) or "всегда")
+                   + " → " + ", ".join(params))
     return out
 
 
 def parse_dcs(path: Path) -> Dict[str, Any]:
-    root = ET.parse(path).getroot()
+    return _parse_dcs_element(ET.parse(path).getroot())
+
+
+def _parse_dcs_element(root) -> Dict[str, Any]:
+    """Схема компоновки: корень DataCompositionSchema или <schema> вложенной схемы (nestedSchema)."""
     q = lambda tag: _t(NS_DCS, tag)
 
     def field_info(f) -> Dict[str, Any]:
@@ -262,12 +366,19 @@ def parse_dcs(path: Path) -> Dict[str, Any]:
                 if (r.text or "").strip() not in ("", "false"):
                     tag = r.tag.split("}")[-1]
                     roles.append(tag if (r.text or "").strip() == "true" else f"{tag}={r.text.strip()}")
-        restr = f.find(q("useRestriction"))
-        banned = [r.tag.split("}")[-1] for r in restr if (r.text or "").strip() == "true"] if restr is not None else []
+        def banned(tag):
+            restr = f.find(q(tag))
+            return [r.tag.split("}")[-1] for r in restr if (r.text or "").strip() == "true"] if restr is not None else []
+        fmt = ""
+        app = f.find(q("appearance"))
+        if app is not None:
+            for p in app.findall(_t(NS_DCSCOR, "item")):
+                if (p.findtext(_t(NS_DCSCOR, "parameter")) or "").strip() == "Формат":
+                    fmt = _value_text(p.find(_t(NS_DCSCOR, "value")))
         return {"path": (f.findtext(q("dataPath")) or "").strip(), "field": (f.findtext(q("field")) or "").strip(),
                 "title": _local_string(f.find(q("title"))), "types": _types(f.find(q("valueType"))),
-                "roles": roles, "restricted": banned,
-                "presentation": (f.findtext(q("presentationExpression")) or "").strip()}
+                "roles": roles, "restricted": banned("useRestriction"), "attr_restricted": banned("attributeUseRestriction"),
+                "format": fmt, "presentation": (f.findtext(q("presentationExpression")) or "").strip()}
 
     def dataset(ds) -> Dict[str, Any]:
         info = {"name": (ds.findtext(q("name")) or "").strip(), "kind": _xsi_type(ds),
@@ -294,7 +405,7 @@ def parse_dcs(path: Path) -> Dict[str, Any]:
             variant = value.find(_t(NS_V8, "variant"))
             val = (variant.text if variant is not None else value.text) or ""
         params.append({"name": (p.findtext(q("name")) or "").strip(), "title": _local_string(p.find(q("title"))),
-                       "types": _types(p.find(q("valueType"))), "value": val.strip(),
+                       "types": _types(p.find(q("valueType"))), "value": val.strip() or _value_text(value),
                        "expression": (p.findtext(q("expression")) or "").strip(),
                        "hidden": (p.findtext(q("useRestriction")) or "").strip() == "true",
                        "use": (p.findtext(q("use")) or "").strip()})
@@ -325,21 +436,22 @@ def parse_dcs(path: Path) -> Dict[str, Any]:
         settings = v.find(_t(NS_DCSSET, "settings"))
         var = {"name": (v.findtext(_t(NS_DCSSET, "name")) or "").strip(),
                "presentation": _local_string(v.find(_t(NS_DCSSET, "presentation"))),
-               "selection": [], "filters": [], "data_parameters": [], "structure": [], "title": ""}
+               "selection": [], "filters": [], "order": [], "appearance": [], "data_parameters": [], "structure": [],
+               "title": ""}
         if settings is not None:
-            sel = settings.find(_t(NS_DCSSET, "selection"))
-            if sel is not None:
-                var["selection"] = [(i.findtext(_t(NS_DCSSET, "field")) or "").strip()
-                                    for i in sel.findall(_t(NS_DCSSET, "item"))
-                                    if _xsi_type(i) == "SelectedItemField"]
+            var["selection"] = _selection(settings.find(_t(NS_DCSSET, "selection")), NS_DCSSET)
             var["filters"] = _filters(settings, NS_DCSSET)
+            var["order"] = _order(settings, NS_DCSSET)
+            var["appearance"] = _conditional_appearance(settings, NS_DCSSET)
             dp = settings.find(_t(NS_DCSSET, "dataParameters"))
             if dp is not None:
                 for i in dp.findall(_t(NS_DCSCOR, "item")):
                     name = (i.findtext(_t(NS_DCSCOR, "parameter")) or "").strip()
                     use = (i.findtext(_t(NS_DCSCOR, "use")) or "true").strip()
                     view = (i.findtext(_t(NS_DCSSET, "viewMode")) or "").strip()
-                    var["data_parameters"].append(name + (" (выключен)" if use == "false" else "")
+                    value = _value_text(i.find(_t(NS_DCSCOR, "value")))
+                    var["data_parameters"].append(name + (f" = {value[:40]}" if value else "")
+                                                  + (" (выключен)" if use == "false" else "")
                                                   + (f" [{view}]" if view and view != "Normal" else ""))
             op = settings.find(_t(NS_DCSSET, "outputParameters"))
             if op is not None:
@@ -348,8 +460,12 @@ def parse_dcs(path: Path) -> Dict[str, Any]:
                         var["title"] = _local_string(i.find(_t(NS_DCSCOR, "value")))
             var["structure"] = _settings_items(settings, NS_DCSSET)
         variants.append(var)
+    nested = [{"name": (n.findtext(q("name")) or "").strip(), "title": _local_string(n.find(q("title"))),
+               "schema": _parse_dcs_element(n.find(q("schema")))}
+              for n in root.findall(q("nestedSchema")) if n.find(q("schema")) is not None]
     return {"datasets": datasets, "links": links, "calculated": calculated, "totals": totals, "parameters": params,
-            "area_templates": area_templates, "group_templates": group_templates, "variants": variants}
+            "area_templates": area_templates, "group_templates": group_templates, "variants": variants,
+            "nested": nested}
 
 
 def _structure_lines(nodes: List[Dict[str, Any]], depth: int = 0) -> List[str]:
@@ -361,7 +477,9 @@ def _structure_lines(nodes: List[Dict[str, Any]], depth: int = 0) -> List[str]:
         fields = ", ".join(n["fields"]) if n["fields"] else ("детальные записи" if n["kind"] in
                                                              ("StructureItemGroup", "row", "column") else "")
         out.append("     " + "  " * depth + f"- {labels.get(n['kind'], n['kind'])}"
-                   + (f" «{n['name']}»" if n["name"] else "") + (f": {fields}" if fields else ""))
+                   + (f" «{n['name']}»" if n["name"] else "") + (f": {fields}" if fields else "")
+                   + (f"; отбор: {'; '.join(n['filters'][:10])}" if n.get("filters") else "")
+                   + (f"; условное оформление: {' | '.join(n['appearance'][:5])}" if n.get("appearance") else ""))
         out += _structure_lines(n["children"], depth + 1)
     return out
 
@@ -386,8 +504,12 @@ def format_dcs(data: Dict[str, Any], template: str, section: Optional[str] = Non
                 attrs.append(", ".join(f["types"]))
             if f["roles"]:
                 attrs.append("роль: " + ", ".join(f["roles"]))
+            if f.get("format"):
+                attrs.append(f"формат {f['format']}")
             if f["restricted"]:
                 attrs.append("запрещено: " + ", ".join(f["restricted"]))
+            if f.get("attr_restricted"):
+                attrs.append("реквизиты запрещено: " + ", ".join(f["attr_restricted"]))
             if f["presentation"]:
                 attrs.append(f"представление: {f['presentation'][:80]}")
             lines.append(f"{pad}   {f['path']}" + (f" - {'; '.join(attrs)}" if attrs else ""))
@@ -448,10 +570,20 @@ def format_dcs(data: Dict[str, Any], template: str, section: Optional[str] = Non
                 out.append("   Поля: " + ", ".join(v["selection"][:40]))
             if v["filters"]:
                 out.append("   Отбор: " + "; ".join(v["filters"][:20]))
+            if v.get("order"):
+                out.append("   Сортировка: " + ", ".join(v["order"][:20]))
+            if v.get("appearance"):
+                out.append(f"   Условное оформление ({len(v['appearance'])}): " + " | ".join(v["appearance"][:10])
+                           + (f" … ещё {len(v['appearance']) - 10}" if len(v["appearance"]) > 10 else ""))
             if v["data_parameters"]:
                 out.append("   Параметры данных: " + ", ".join(v["data_parameters"][:20]))
             if v["structure"]:
                 out.append("   Структура:")
                 out += _structure_lines(v["structure"])
         out.append("")
+    for n in data.get("nested") or []:
+        # Вложенная схема (nestedSchema): выводится в структуре как «вложенный отчёт» с тем же именем
+        out.append(f"# Вложенная схема «{n['name']}»" + (f" ({n['title']})" if n["title"] and n["title"] != n["name"] else ""))
+        out += [line.replace("## ", "### ", 1) if line.startswith("## ") else line
+                for line in format_dcs(n["schema"], template, section)]
     return out

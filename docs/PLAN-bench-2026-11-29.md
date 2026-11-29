@@ -186,6 +186,30 @@
   `/inspect` mxl-info / skd-info — лише для оформлення і trace полів СКД.
 - Еталон 66 запитів (+5), `post7b` → `post7g`: змінились лише 5 нових.
 
+**Перевірка покриття специфікацій (29.11).** Звірка розібраного з «сирими» лічильниками XML по всіх 167 макетах
+WMS: MXL — параметри (з розгортанням `indexTo`), `detailParameter`, `namedItem` — збіг у 100%; СКД — набори, поля,
+обчислювані поля, ресурси, параметри, варіанти, макети областей — збіг після додавання вкладених схем.
+
+| Специфікація | Що є в WMS | У `get_template_structure` |
+|---|---|---|
+| MXL: `namedItem` Rows / Columns / Rectangle / Drawing | 84 / 6 / 13 / 6 файлів | так |
+| MXL: `rowsItem` + `indexTo`, `<i>`, `parameter`, `detailParameter`, `tl`, `fillType` (палітра 1-based) | усі | так |
+| MXL: строка формату ячейки (`ЧДЦ=2`, `ДФ=…`) | 11 | так — `{формат}` біля параметра |
+| MXL: додаткові набори колонок (`columnsID`) | 1 (лише Rows) | так — колонки рахуються в наборі рядка |
+| MXL: кілька мов у `tl` | 1 | так — ru, далі uk / en |
+| MXL: `merge`, `drawing`, `line`, `font`, ширини/висоти | — | ні (оформлення, не логіка) |
+| СКД: `dataSet` Query / Object / Union, `field` (dataPath, field, title, role, useRestriction, valueType, presentationExpression) | 96 | так |
+| СКД: `attributeUseRestriction`, оформлення поля `Формат` | 32 / 14 | так |
+| СКД: `dataSetLink`, `calculatedField`, `totalField` (+ `group`), `parameter` | 14 / 26 / 196 / 206 | так |
+| СКД: `template` + `ExpressionAreaTemplateParameter` / `DetailsAreaTemplateParameter`, `groupTemplate`, `fieldTemplate` | 11 / 1 / 1 / 10 | так |
+| СКД: варіант — selection (+ `SelectedItemFolder`), filter (+ групи И/ИЛИ/НЕ), order, conditionalAppearance, dataParameters зі значеннями, outputParameters «Заголовок» | 108 варіантів | так |
+| СКД: структура — групування, таблиця, діаграма, вкладений звіт; відбори й умовне оформлення групувань | 2 таблиці, 1 вкладений | так |
+| СКД: `nestedSchema` (у специфікації немає) | 2 | так — окремим розділом |
+| СКД: `inputParameters` (зв'язки параметрів вибору), `dataSource`, інші `outputParameters` | 10 / 96 / — | ні |
+
+Після доповнення еталон `post7g` → `post7g2`: змінились 2 відповіді (формати в MXL; формат поля, умовне оформлення
+і значення параметрів даних у СКД).
+
 ## Етап 7Д. Правила агента (`CLAUDE.template.md`, п. 12)
 
 Не сервер, але без цього T005/T007 не піднімуться. Після зміни скопіювати в `1c-code-bench/candidates/wms-ai-rag/CLAUDE.md`.

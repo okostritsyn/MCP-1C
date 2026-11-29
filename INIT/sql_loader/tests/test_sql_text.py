@@ -84,6 +84,21 @@ class ExternalTest(unittest.TestCase):
         self.assertEqual(sorted(d["external_refs"]), sorted(ops))
         self.assertEqual(d["writes"], [])
 
+    def test_alias_update_of_external_table(self):
+        d = deps("update x set a = 1 from OtherDb.dbo.T x")
+        self.assertIn("update", d["external_ops"]["OtherDb.dbo.T"])
+        self.assertNotIn("x", d["writes"])
+
+    def test_delete_from_openquery(self):
+        d = deps("delete from openquery(LS, 'select * from t')")
+        self.assertEqual(d["external_ops"]["OPENQUERY LS"], ["delete"])
+
+    def test_cte_over_unknown_cte_is_unknown(self):
+        body = ("with a as (select * from dbo.T join dbo.U on 1 = 1), b as (select * from a join dbo.V on 1 = 1)\n"
+                "delete b")
+        self.assertEqual(cte_targets(body)["b"], None)
+        self.assertEqual(deps(body)["writes"], [])
+
     def test_openquery(self):
         d = deps("select * from openquery(LNK, 'select 1')\ninsert into openquery(LNK2, 'select a from t') select 1")
         self.assertEqual(d["external_ops"]["OPENQUERY LNK"], ["read"])

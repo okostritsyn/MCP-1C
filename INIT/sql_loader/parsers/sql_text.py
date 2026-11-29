@@ -160,7 +160,7 @@ _WRITE_RE = re.compile(rf'\b(insert\s+{_TOP}(?:into\s+)?|update\s+{_TOP}|delete\
                        rf'merge\s+{_TOP}(?:into\s+)?|truncate\s+table\s+){_NAME}', re.IGNORECASE)
 _CTE_HEAD_RE = re.compile(rf'\bwith\s+(?=(?:{_PART})\s*(?:\([^()]*\))?\s*as\s*\()', re.IGNORECASE)
 _CTE_ITEM_RE = re.compile(rf'\s*,?\s*({_PART})\s*(?:\([^()]*\))?\s*as\s*\(', re.IGNORECASE)
-_EXT_WRITE_BEFORE_RE = re.compile(r'\b(insert|update|delete|merge)\s+(?:into\s+)?$', re.IGNORECASE)
+_EXT_WRITE_BEFORE_RE = re.compile(r'\b(insert|update|delete|merge)\s+(?:into\s+|from\s+)?$', re.IGNORECASE)
 _SELECT_INTO_RE = re.compile(rf'(?<!insert)(?<!merge)\s+into\s+{_NAME}', re.IGNORECASE)
 _ALIAS_RE = re.compile(rf'\b(?:from|join|update)\s+{_NAME}(?:\s+with\s*\([^)]*\))?\s+(?:as\s+)?(\[[^\]]+\]|[\w]+)',
                        re.IGNORECASE)
@@ -229,17 +229,21 @@ def cte_targets(body: str) -> Dict[str, Optional[str]]:
             close = _close_paren(body, open_pos)
             if not name or close < 0:
                 break
-            sources = []
+            sources, unknown = [], False
             for r in _READ_RE.finditer(body[open_pos + 1:close]):
                 if r.group(3) and (r.group(4) or "").lower() not in _TABLE_HINTS:
                     continue  # from dbo.f(...) - табличная функция
                 src = local_name(r.group(2))
                 if not src:
                     continue
-                src = ctes.get(src.lower(), src) if src.lower() in ctes else src
-                if src and src not in sources:
+                if src.lower() in ctes:
+                    src = ctes[src.lower()]
+                    if src is None:  # CTE над CTE с неизвестной целью - цель тоже неизвестна
+                        unknown = True
+                        continue
+                if src not in sources:
                     sources.append(src)
-            ctes[name] = sources[0] if len(sources) == 1 else None
+            ctes[name] = sources[0] if len(sources) == 1 and not unknown else None
             pos, first = close + 1, False
     return ctes
 
@@ -275,12 +279,16 @@ def dependencies(text: str) -> Dict[str, Any]:
             ops.append(op)
 
     # Псевдонимы таблиц: from dbo.X as A / join dbo.X A / update dbo.X A
-    aliases = {}
+    aliases, ext_aliases = {}, {}
     for m in _ALIAS_RE.finditer(body):
         alias = name_parts(m.group(2))[0] if m.group(2) else ""
+        if not alias or alias.lower() in _KEYWORDS:
+            continue
         name = local_name(m.group(1))
-        if name and alias and alias.lower() not in _KEYWORDS:
+        if name:
             aliases[alias.lower()] = name
+        elif external_name(m.group(1)):  # update x ... from OtherDb.dbo.T x - запись во внешнюю таблицу
+            ext_aliases[alias.lower()] = external_name(m.group(1))
 
     # Объявление самого объекта (CREATE ... [dbo].[X]) - не зависимость
     create = _CREATE_RE.search(body)
@@ -311,6 +319,11 @@ def dependencies(text: str) -> Dict[str, Any]:
             continue
         name = local_name(raw)
         if not name:
+            continue
+        # Псевдоним внешней таблицы: только update/delete x (insert в псевдоним не бывает) и имя без схемы
+        if (verb in ("update", "delete") and len(name_parts(raw)) == 1 and name.lower() in ext_aliases
+                and name.lower() not in aliases):
+            add_ext(ext_aliases[name.lower()], _WRITE_OPS[verb])
             continue
         name = aliases.get(name.lower(), name)
         if name.lower() in ctes:  # update c / delete c через CTE - запись в таблицу CTE

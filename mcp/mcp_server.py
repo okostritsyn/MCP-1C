@@ -813,14 +813,21 @@ def get_object_xml(object_type: str, object_name: str, section: str | None = Non
                 top = sorted({m.group(1) for l in lines for m in re.finditer(r"^\s{0,8}<(?:[\w.-]+:)?([A-Za-z]\w*)[\s>]", l)})
                 return (f"Тега <{section}> в {rel} нет. Теги верхних уровней: {', '.join(top[:80])}")
             close_re = re.compile(rf"</(?:[\w.-]+:)?{tag}>")
-            if re.search(rf"<(?:[\w.-]+:)?{tag}[^>]*/>", lines[start]) or close_re.search(lines[start]):
-                end = start
-            else:
-                end = next((i for i in range(start + 1, total) if close_re.search(lines[i])), total - 1)
+            self_close_re = re.compile(rf"<(?:[\w.-]+:)?{tag}(?=[\s>/])[^>]*/>")
+            # Глубина: элемент с тем же именем бывает вложен (ChildItems в ChildItems)
+            depth, end = 0, total - 1
+            for i in range(start, total):
+                depth += (len(open_re.findall(lines[i])) - len(self_close_re.findall(lines[i]))
+                          - len(close_re.findall(lines[i])))
+                if depth <= 0:
+                    end = i
+                    break
             lo, hi = start + 1, end + 1
             sec_note = f", элемент <{section}> (строки {lo}-{hi})"
         if start_line or end_line:
             want_lo, want_hi = int(start_line or lo), int(end_line or hi)
+            if want_lo > want_hi:
+                return f"❌ start_line ({want_lo}) больше end_line ({want_hi})"
             if want_hi < lo or want_lo > hi:
                 return f"❌ Строки {want_lo}-{want_hi} вне {'элемента <' + section + '>' if section else 'файла'}: строки {lo}-{hi}"
             lo, hi = max(lo, want_lo), min(hi, want_hi)
@@ -927,7 +934,10 @@ def get_template_structure(object_type: str, object_name: str, template: str | N
                        f"(get_module_full_code(\"{object_type}\", \"{object_name}\", \"Макет_{name}\")).")
             return "\n".join(out)
         if not body.is_file():
-            out.append("Template.xml нет в выгрузке" + (f" (вид: {label})" if kind else "") + ".")
+            # Тело не XML (Template.bin, Template.htm ...) или его нет
+            files = sorted(p.name for p in body.parent.glob("Template.*")) if body.parent.is_dir() else []
+            out.append((f"Тело макета: {', '.join(files)} - не XML, структура не разбирается" if files
+                        else "Тела макета в выгрузке нет") + (f" (вид: {label})" if kind else "") + ".")
             return "\n".join(out)
         if kind == "SpreadsheetDocument":
             data = template_tools.parse_spreadsheet(body)
@@ -3321,17 +3331,39 @@ ALL_OF_KIND_SHOWN = 300
 PROPERTY_LIST_SHOWN = 50
 
 
+def _defined_type_name(source: str) -> str | None:
+    """Источник подписки - определяемый тип (<v8:TypeSet>cfg:DefinedType.X</v8:TypeSet>): имя X или None."""
+    for prefix in ("ОпределяемыйТип.", "DefinedType."):
+        if source.startswith(prefix):
+            return source[len(prefix):]
+    return None
+
+
 def _source_label(source: str) -> str:
-    """Источник подписки для вывода: набор типов («Документ (все)») - явно «все объекты вида», а не перечень."""
+    """Источник подписки для вывода: набор типов («Документ (все)») - явно «все объекты вида», а не перечень;
+    определяемый тип - «все типы определяемого типа»."""
     if source.endswith(ALL_OF_KIND):
         return f"{source[:-len(ALL_OF_KIND)]} - ВСЕ объекты вида (набор типов TypeSet)"
+    if _defined_type_name(source):
+        return f"ОпределяемыйТип.{_defined_type_name(source)} - все типы, входящие в определяемый тип (TypeSet)"
     return source
 
 
 def _all_of_kind_suffix(source: str) -> str:
     """Источник «Документ (все)» (подписка на набор типов): что это значит и какие объекты вида сейчас в индексе.
+    Источник - определяемый тип: его текущий состав.
 
     Перечень - справочный: подписка срабатывает для любого объекта вида, в т.ч. добавленного позже."""
+    dt = _defined_type_name(source)
+    if dt:
+        obj = next((o for o in _name_index(COLLECTION_OBJECTS, ["object_type", "object_name", "properties"])
+                    if o.get("object_type") == "ОпределяемыйТип" and o.get("object_name") == dt), None)
+        types = (obj.get("properties") or {}).get("Тип") if obj else None
+        if isinstance(types, list):
+            types = ", ".join(str(t) for t in types)
+        return ("\n  Подписка срабатывает для каждого типа из определяемого типа; состав меняется в его свойствах, "
+                "а не в подписке." + (f"\n  Сейчас в определяемом типе: {types}" if types else
+                                      f"\n  Состав: get_object_metadata(\"ОпределяемыйТип\", \"{dt}\")"))
     if not source.endswith(ALL_OF_KIND):
         return ""
     kind = source[:-len(ALL_OF_KIND)]
@@ -3702,14 +3734,41 @@ def _sql_call_pattern(name) -> "re.Pattern":
 _SQL_TOP = r"(?:top\s*(?:\([^()]*\)|\d+)\s*(?:percent\s+)?)?"
 
 
-def _sql_access_kind(text: str, names: List[str]) -> str:
+def _sql_access_kind(text: str, names: List[str], before: List[str] | None = None) -> str:
     """Что делает строка кода 1С с объектом SQL: «пишет» (insert/update/delete/merge), «читает» (from/join)
-    или «вызывает» (exec, функция, обёртка)."""
+    или «вызывает» (exec, функция, обёртка). before - предыдущие строки того же запроса: update/delete через
+    псевдоним (update TZ ... join X as TZ) и глагол на строке выше (|DELETE / |FROM X) - тоже «пишет»."""
     n = "(?:" + "|".join(re.escape(sql_tools.object_name(x) or x.strip()) for x in names) + ")"
     target = rf"(?:\[?dbo\]?\s*\.\s*)?\[?{n}\]?{_IDENT_END}"
     if re.search(rf"\b(?:insert|update|delete|merge|truncate\s+table)\s+{_SQL_TOP}(?:into\s+|from\s+)?{target}",
                  text, re.IGNORECASE) or re.search(rf"\binto\s+{target}", text, re.IGNORECASE):
         return "пишет"
+    m = re.search(rf"\b(?:from|join)\s+{target}(?:\s+with\s*\([^)]*\))?(?:\s+as)?\s+\[?([\wА-Яа-яЁё]+)\]?",
+                  text, re.IGNORECASE)
+    if before:
+        # Строки запроса выше: без «|», без закомментированных (// в 1С, -- в SQL)
+        prev = [re.sub(r"--.*$", "", re.sub(r"^\s*\|", "", l)).strip() for l in before
+                if not l.strip().startswith("//")]
+        prev = [l for l in prev if l]
+        # Только текущий оператор: вверх до ближайшего update/delete или до начала другого оператора
+        boundary = re.compile(r"^(?:select|insert|exec|execute|declare|begin|end|if|while|go|return|drop|create|"
+                              r"truncate|merge)\b|;$", re.IGNORECASE)
+        for k in range(len(prev) - 1, -1, -1):
+            if re.match(r"(?:update|delete)\b", prev[k], re.IGNORECASE):
+                prev = prev[k:]
+                break
+            if boundary.search(prev[k]):
+                prev = prev[k + 1:]
+                break
+        verb = rf"\b(?:update|delete)\s+{_SQL_TOP}"
+        alias = m.group(1) if m and m.group(1).lower() not in ("with", "where", "on", "inner", "left", "join",
+                                                              "set", "order", "group") else None
+        if alias and any(re.search(rf"{verb}\[?{re.escape(alias)}\]?(?![\wА-Яа-яЁё])", l, re.IGNORECASE)
+                         for l in prev[-12:]):
+            return "пишет"
+        if prev and re.fullmatch(rf"(?:delete|update)\s*{_SQL_TOP}(?:from)?", prev[-1], re.IGNORECASE) and \
+                re.search(rf"\bfrom\s+{target}", text, re.IGNORECASE):
+            return "пишет"
     if re.search(rf"\b(?:from|join)\s+{target}", text, re.IGNORECASE):
         return "читает"
     return "вызывает"
@@ -3853,7 +3912,9 @@ def _find_sql_usage(name: str | None, extra: List[str], object_name: str | None,
         hits = _code_search(_sql_call_pattern([name] + extra), object_name=object_name)
     known = {_hit_key(h) for h in hits}
     hits += [h for h in _sql_dynamic_hits(name, object_name) if _hit_key(h) not in known]
-    hits = [h for h in hits if not h["text"].strip().startswith("//")]
+    call_re = None if name.endswith(SQL_DYNAMIC_SUFFIX) else _sql_call_pattern([name] + extra)
+    hits = [h for h in hits if not h["text"].strip().startswith("//")
+            and not (call_re and not h.get("dynamic") and _in_sql_comment(h["text"], call_re))]
     hits.sort(key=lambda h: tuple(x or "" for x in _hit_key(h)[:3]) + (h["line"],))
     corpus = _code_corpus()
     sql_part = _sql_usage_section(name, extra)
@@ -3872,8 +3933,10 @@ def _find_sql_usage(name: str | None, extra: List[str], object_name: str | None,
         groups.setdefault((h["object_type"], h["object_name"], h["module_name"], h["proc"]), []).append(h)
     all_names = [name] + extra
     for h in hits:
+        idx = h["line"] - h["first"] if h.get("lines") else 0
+        before = h["lines"][max(0, idx - 15):idx] if h.get("lines") else None
         h["access"] = ("вызывает" if h.get("dynamic") or name.endswith(SQL_DYNAMIC_SUFFIX)
-                       else _sql_access_kind(h["text"], all_names))
+                       else _sql_access_kind(h["text"], all_names, before))
     by_access: Dict[str, set] = {}
     for key, lines in groups.items():
         for h in lines:
@@ -3899,7 +3962,7 @@ def _find_sql_usage(name: str | None, extra: List[str], object_name: str | None,
             dyn = f"  [имя частично: {h['dynamic']}]" if h.get("dynamic") else ""
             out.append(f"   {h['line']} [{h['access']}]: {h['text'].strip()[:200]}{dyn}")
             shown += 1
-        if shown >= limit:
+        if shown >= limit and shown < len(hits):
             out.append(f"⚠️ обрезано: показано {limit} из {len(hits)} строк, увеличьте limit")
             break
     if wrappers:
@@ -3936,6 +3999,8 @@ def _resolve_sql_name(raw: str) -> tuple:
     candidates, prefix = [], "объект 1С "
     head, _, tail = raw.partition(".")
     if tail and head in sql_tools.SQL_KIND_PREFIXES:  # РегистрСведений.ТоварРезерв
+        if not _object_exists(head, tail):
+            return [tail], f"ℹ️ Объекта 1С {head}.{tail} в конфигурации нет - ниже поиск по имени «{tail}» как есть."
         candidates = [(head, tail)]
     else:
         name = sql_tools.object_name(raw) or raw
@@ -4006,9 +4071,19 @@ def _sql_usage_section(name: str, extra: List[str] | None = None) -> List[str]:
     return out
 
 
+def _in_sql_comment(text: str, pattern: "re.Pattern") -> bool:
+    """Строка кода 1С, где все совпадения стоят после «--» - комментарий внутри текста SQL-запроса
+    (|--exec [dbo].[X]), а не обращение."""
+    matches = list(pattern.finditer(text))
+    return bool(matches) and all("--" in text[:m.start()] for m in matches)
+
+
 def _sql_callers_1c(name: str) -> List[str]:
     labels = []
-    for h in _code_search(_sql_call_pattern(name)):
+    pattern = _sql_call_pattern(name)
+    hits = [h for h in _code_search(pattern) if not _in_sql_comment(h["text"], pattern)]
+    hits += _sql_dynamic_hits(name, None)  # Обёртка("Префикс_" + ...) - имя собирается в коде
+    for h in hits:
         if h["text"].strip().startswith("//"):
             continue
         label = f"{h['object_type']}.{h['object_name']}.{h['module_name']}" + (f".{h['proc']}" if h["proc"] else "")

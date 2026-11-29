@@ -24,7 +24,7 @@ NS_DCSAT = "http://v8.1c.ru/8.1/data-composition-system/area-template"
 
 TEMPLATE_TYPES = {"SpreadsheetDocument": "табличный документ", "DataCompositionSchema": "схема компоновки данных",
                   "TextDocument": "текстовый документ", "BinaryData": "двоичные данные", "AddIn": "внешняя компонента",
-                  "HTMLDocument": "HTML-документ", "GeographicalSchema": "географическая схема",
+                  "HTMLDocument": "HTML-документ", "ActiveDocument": "активный документ", "GeographicalSchema": "географическая схема",
                   "GraphicalSchema": "графическая схема", "DataCompositionAppearanceTemplate": "макет оформления СКД"}
 
 _TYPE_RE = re.compile(r"<TemplateType>([^<]+)</TemplateType>")

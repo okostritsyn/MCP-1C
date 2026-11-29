@@ -77,6 +77,7 @@ qdrant-1c  (./qdrant_storage) ◄──────────── сеть m
 | [INIT/](INIT/README.md) | Контейнеры загрузки данных: parser, loader, syntax-loader |
 | `qdrant_storage/` | Данные Qdrant (переносимы между машинами) |
 | [standards/](standards/) | Стандарты команды для `get_dev_standards` |
+| [specs/](specs/1c-specs-index.md) | Спецификации XML-формата выгрузки 1С для `get_format_spec` (индекс — `1c-specs-index.md`) |
 | [projects/](projects/) | **Единая папка выгрузок конфигурации**: `projects/<Имя>/Configuration.xml`. Её разбирает парсер (INIT, как `in_conf`), из неё MCP-сервер отдаёт файлы (`/config/...`) и проверяет `.bsl` (`/workspaces`) |
 | [tools/config-fetch.ps1](tools/config-fetch.ps1) | Скрипт для скилов: забирает файлы выгрузки с MCP-сервера в локальный кеш и печатает путь |
 | [standards/1C_DEVELOPMENT_RULES.md](standards/1C_DEVELOPMENT_RULES.md) | Правила разработки (отдаются через `get_dev_standards`, идут первыми). Лежат в `standards/`, отдельно не монтируются |
@@ -226,6 +227,7 @@ claude mcp add --transport http --scope user mssql http://localhost:9001/mcp
 - **`bslcheck_format`** - Форматирование кода, результат возвращается текстом
 - **`get_dev_standards`** - Стандарты разработки: [1C_DEVELOPMENT_RULES.md](standards/1C_DEVELOPMENT_RULES.md) + [standards/](standards/)
 - MCP-ресурс `standards://<файл>` и MCP-промпт `develop_1c`
+- **`get_format_spec`** - Спецификации XML-формата выгрузки 1С из [specs/](specs/1c-specs-index.md) (формы, СКД, макеты, роли, подсистемы…), ресурс `specs://<файл>`
 
 ### MCP 1C — синтакс-помощник
 

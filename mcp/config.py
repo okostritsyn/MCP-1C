@@ -242,3 +242,8 @@ HELP_MAX_CHARS = int(os.getenv("HELP_MAX_CHARS", "12000"))  # get_object_help: �
 DEV_RULES_PATH = os.getenv("DEV_RULES_PATH", "/standards/1C_DEVELOPMENT_RULES.md")
 # Папка с собственными стандартами команды (*.md)
 STANDARDS_DIR = os.getenv("STANDARDS_DIR", "/standards")
+
+# ========================================
+# Спецификации XML-формата выгрузки 1С (инструмент get_format_spec, папка specs/)
+# ========================================
+SPECS_DIR = os.getenv("SPECS_DIR", "/specs")

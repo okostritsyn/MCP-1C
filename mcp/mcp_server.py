@@ -283,6 +283,7 @@ from tools import bsl_syntax_tools
 from tools import bsl_check_tools
 from tools import metadata_tools
 from tools import standards_tools
+from tools import spec_tools
 from tools import config_files
 from tools import sql_tools
 from tools import template_tools
@@ -468,6 +469,42 @@ def dev_standard_resource(name: str) -> str:
     if content is None:
         available = ", ".join(file_name for file_name, _ in standards_tools.list_standard_files())
         raise ValueError(f"Стандарт {name} не найден. Доступны: {available}")
+    return content
+
+
+@tool
+def get_format_spec(topic: str | None = None, file: str | None = None, section: str | None = None) -> str:
+    """
+    Спецификации XML-формата выгрузки 1С (папка specs/): что означает элемент/атрибут XML, допустимые значения,
+    где лежит файл. Используй, когда читаешь сырой XML (get_object_xml) или пишешь/правишь файлы выгрузки:
+    объекты метаданных, Configuration.xml, формы (Form.xml, Form.bin), СКД, табличный документ (макеты),
+    роли (Rights.xml), подсистемы и командный интерфейс, справка, расширения, внешние обработки/отчёты.
+
+    Args:
+        topic: Поиск по разделам всех спецификаций (имя тега/атрибута или слова): "dataSetLink", "Rights",
+            "ChoiceParameterLinks", "условное оформление". Без параметров - оглавление всех файлов
+        file: Файл спецификации: полное имя или короткое - "dcs", "form", "form-ordinary", "spreadsheet", "role",
+            "config-objects", "configuration", "subsystem", "extension", "epf", "erf", "help", "specs-index".
+            Без section - оглавление файла; с topic - поиск только в этом файле
+        section: Раздел файла (с подразделами): номер ("4.4") или часть заголовка ("Вычисляемые поля")
+
+    Examples:
+        get_format_spec()
+        get_format_spec("dataSetLink")
+        get_format_spec(file="dcs")
+        get_format_spec(file="dcs", section="11.3")
+        get_format_spec(file="specs-index")
+    """
+    return spec_tools.get_format_spec(topic, file, section)
+
+
+@mcp.resource("specs://{name}", mime_type="text/markdown")
+def format_spec_resource(name: str) -> str:
+    """Файл спецификации XML-формата выгрузки 1С из specs/ (1c-specs-index.md - сводный индекс)."""
+    content = spec_tools.read_spec_file(name)
+    if content is None:
+        available = ", ".join(file_name for file_name, _ in spec_tools.list_spec_files())
+        raise ValueError(f"Спецификация {name} не найдена. Доступны: {available}")
     return content
 
 
@@ -743,6 +780,8 @@ def get_object_xml(object_type: str, object_name: str, section: str | None = Non
         get_object_xml("ПодпискаНаСобытие", "ПроверкаПередЗаписью", section="Source")
         get_object_xml("Справочник", "Номенклатура", section="Attribute")
         get_object_xml("Отчет", "АнализПродаж", file="Templates/ОсновнаяСхема/Ext/Template.xml", start_line=1)
+
+    Значение элементов и атрибутов XML - get_format_spec("<тег>").
     """
     try:
         display, paths = config_files.object_paths(f"{object_type}.{object_name}")
@@ -913,7 +952,10 @@ def get_template_structure(object_type: str, object_name: str, template: str | N
             if section and section not in ("datasets", "fields", "parameters", "templates", "variants"):
                 return "❌ section для СКД: datasets / fields / parameters / templates / variants"
             out += template_tools.format_dcs(data, name, section)
-            objects = [ds["object"] for ds in data["datasets"] if ds["object"]]
+            def ds_objects(d):
+                return ([ds["object"] for ds in d["datasets"] if ds["object"]]
+                        + [o for n in d.get("nested") or [] for o in ds_objects(n["schema"])])
+            objects = ds_objects(data)
             if objects and not section:
                 out.append(f"## В коде (поиск в {scope})")
                 for obj in objects:

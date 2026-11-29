@@ -114,6 +114,8 @@ services:
     volumes:
       # Код береться з образу (без ./mcp:/app), монтуються лише дані
       - ./standards:/standards:ro
+      # Специфікації XML-формату вивантаження 1С (get_format_spec)
+      - ./specs:/specs:ro
       # Єдина папка вивантажень конфігурації: її ж бачить парсер (INIT) як in_conf.
       # CONFIG_ROOT у .env - абсолютний шлях, якщо вивантаження лежить не в ./projects
       - ${CONFIG_ROOT:-./projects}:/workspaces:ro

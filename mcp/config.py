@@ -10,6 +10,9 @@ load_dotenv()
 # ========================================
 QDRANT_HOST = os.getenv("QDRANT_HOST", "localhost")
 QDRANT_PORT = int(os.getenv("QDRANT_PORT", "6333"))
+# Сколько секунд при старте ждать готовности Qdrant (/readyz), прежде чем определять SQL_ENABLED/HELP_ENABLED.
+# После перезапуска Docker Qdrant открывает HTTP только после загрузки всех коллекций.
+QDRANT_WAIT_TIMEOUT = int(os.getenv("QDRANT_WAIT_TIMEOUT", "300"))
 
 # Имена коллекций
 COLLECTION_OBJECTS = os.getenv("COLLECTION_OBJECTS", "1c_objects_meta")

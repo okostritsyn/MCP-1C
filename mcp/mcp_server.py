@@ -23,7 +23,7 @@ from config import (
     EMBEDDING_REQUEST_TIMEOUT, HEALTH_CHECK_TIMEOUT,
     COLLECTION_PROCEDURES, MAX_FULL_CODE_SIZE, MAX_RESPONSE_CHARS, NAME_INDEX_TTL, CODE_CACHE_TTL, COLLECTION_META,
     COLLECTION_SYNTAX, COLLECTION_OBJECTS, COLLECTION_MODULES, COLLECTION_CHUNKS, FILES_TOKEN,
-    SQL_PROC_WRAPPERS, COLLECTION_SQL, HELP_MAX_CHARS
+    SQL_PROC_WRAPPERS, COLLECTION_SQL, HELP_MAX_CHARS, QDRANT_WAIT_TIMEOUT
 )
 
 # Настройка логирования
@@ -32,7 +32,32 @@ logger = logging.getLogger(__name__)
 
 mcp = FastMCP(name=SERVER_NAME)
 
+def wait_for_qdrant(timeout: int = QDRANT_WAIT_TIMEOUT) -> bool:
+    """Дождаться готовности Qdrant (/readyz = 200). После перезапуска Docker контейнеры стартуют одновременно
+    (depends_on не действует), а Qdrant открывает HTTP только после загрузки коллекций. Без ожидания
+    SQL_ENABLED/HELP_ENABLED при старте становятся False, и SQL-инструменты и справка пропадают до перезапуска MCP."""
+    url = f"http://{QDRANT_HOST}:{QDRANT_PORT}/readyz"
+    deadline = time.monotonic() + max(timeout, 0)
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            if requests.get(url, timeout=5).status_code == 200:
+                if attempt > 1:
+                    logger.info("Qdrant готов (попытка %d)", attempt)
+                return True
+        except requests.RequestException:
+            pass
+        if time.monotonic() >= deadline:
+            logger.error("Qdrant не готов за %d с (%s) - SQL и справка будут определены как недоступные", timeout, url)
+            return False
+        if attempt == 1:
+            logger.info("Ожидание готовности Qdrant (%s, до %d с)...", url, timeout)
+        time.sleep(2)
+
+
 # Подключение к Qdrant
+wait_for_qdrant()
 qdrant_client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT)
 
 

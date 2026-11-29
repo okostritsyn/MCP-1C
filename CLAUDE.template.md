@@ -23,7 +23,10 @@
 2. `get_object_metadata` — структура объекта (реквизиты, ТЧ, модули).
 3. `search_procedures_direct` / `search_1c_code` — найти код; `find_procedure_code` / `get_module_full_code` — получить его.
 4. Перед изменением процедуры — `analyze_procedure_calls`; перед изменением объекта — `find_object_references`.
-5. Встроенные функции, методы и свойства платформы — проверяй через `bslsyntax_search_global_function`,
+   Для процедуры модуля формы `analyze_procedure_calls` показывает, к какому элементу и событию формы она привязана.
+5. Формы объекта и их обработчики (элементы, кнопки, команды, события, реквизиты, где форма открывается) —
+   `get_form_structure(вид, имя)` — список форм, `get_form_structure(вид, имя, форма)` — структура формы.
+6. Встроенные функции, методы и свойства платформы — проверяй через `bslsyntax_search_global_function`,
    `bslsyntax_search_method`, `bslsyntax_search_property`, `bslsyntax_get_details`.
 
 ## Стандарты разработки

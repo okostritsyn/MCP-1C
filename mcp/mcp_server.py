@@ -776,20 +776,60 @@ def search_in_procedures(query: str, object_type: str = None, object_name: str =
         raise
 
 
+# 5В-B: окна хвостов длинных процедур (procedure_window; в старом индексе - procedure_part)
+WINDOW_CHUNK_TYPES = ["procedure_window", "procedure_part"]
+
+
+def semantic_procedure_hits(query: str, object_type: str | None = None, object_name: str | None = None,
+                            is_export_only: bool = False, limit: int = 10) -> List[Dict[str, Any]]:
+    """Процедуры по смыслу: векторы процедур (начало кода) + окна их хвостов (5В-B), одна процедура - одна
+    запись в порядке лучшей оценки. [{key, score, payload (точка процедуры или None), window: (с, по) | None}]."""
+    hits: Dict[tuple, Dict[str, Any]] = {}
+    for r in search_in_procedures(query, object_type, object_name, is_export_only, limit):
+        key = _proc_key(r.payload)
+        if key not in hits:
+            hits[key] = {"key": key, "score": r.score, "payload": r.payload, "window": None}
+    try:
+        windows = search_in_chunks(query, object_type, object_name, None, limit, chunk_types=WINDOW_CHUNK_TYPES)
+    except Exception:
+        windows = []
+    for r in windows:
+        pl = r.payload
+        if not pl.get('procedure_name'):
+            continue
+        if is_export_only and not any(x.get('is_export') for x in
+                                      (pl.get('procedures_in_chunk') or []) + (pl.get('functions_in_chunk') or [])):
+            continue
+        key = _proc_key(pl)
+        entry = hits.get(key)
+        if entry is None:
+            hits[key] = {"key": key, "score": r.score, "payload": None,
+                         "window": (pl.get('start_line'), pl.get('end_line'))}
+        elif r.score > entry["score"]:
+            entry["score"] = r.score
+            entry["window"] = (pl.get('start_line'), pl.get('end_line'))
+    return sorted(hits.values(), key=lambda h: -h["score"])[:limit]
+
+
+def procedure_payload(key: tuple) -> Dict[str, Any] | None:
+    """Точка процедуры по ключу (вид, объект, модуль, процедура)."""
+    found = find_procedures_by_name(key[3], key[0], key[1], module_name=key[2])
+    return get_procedure_by_id(found[0]['_id']) if found else None
+
+
 def _procedure_modules(query: str, object_type: str | None, object_name: str | None, module_name: str | None,
                        limit: int) -> List[Dict[str, Any]]:
     """search_1c_procedures (5В-A): модули с найденными по смыслу процедурами в порядке лучшего ранга.
     [{key: (вид, объект, модуль), score, found: {имя: оценка}, module: payload модуля (перечни процедур)}]."""
     modules: Dict[tuple, Dict[str, Any]] = {}
-    for r in search_in_procedures(query, object_type, object_name, False, max(limit * 6, 30)):
-        pl = r.payload
-        if module_name and pl.get('module_name') != module_name:
+    for h in semantic_procedure_hits(query, object_type, object_name, False, max(limit * 6, 30)):
+        if module_name and h["key"][2] != module_name:
             continue
-        key = (pl.get('object_type'), pl.get('object_name'), pl.get('module_name'))
+        key = h["key"][:3]
         if key not in modules and len(modules) >= limit:
             continue  # модулей уже достаточно - дальше только найденные процедуры в них
-        mod = modules.setdefault(key, {"key": key, "score": r.score, "found": {}})
-        mod["found"].setdefault(pl.get('procedure_name'), r.score)
+        mod = modules.setdefault(key, {"key": key, "score": h["score"], "found": {}})
+        mod["found"].setdefault(h["key"][3], h["score"])
     if not modules:
         return []
     index = {(m.get('object_type'), m.get('object_name'), m.get('module_name')): m
@@ -2508,7 +2548,7 @@ def search_1c_code(query: str, object_type: str | None = None, object_name: str 
                 continue
             hits.append(("procedure", r))
         for r in search_in_chunks(query, object_type, object_name, module_type, limit * 3,
-                                  chunk_types=["procedure_part", "full"]):
+                                  chunk_types=["procedure_window", "procedure_part", "full"]):
             hits.append(("chunk", r))
         hits.sort(key=lambda h: -h[1].score)
         shown, seen = [], set()
@@ -2545,7 +2585,8 @@ def search_1c_code(query: str, object_type: str | None = None, object_name: str 
             else:
                 total_chunks = payload.get('total_chunks')
                 chunk_number = payload.get('chunk_index', 0) + 1
-                part = "часть длинной процедуры" if payload.get('chunk_type') == "procedure_part" else "модуль"
+                part = ("часть длинной процедуры" if payload.get('chunk_type') in WINDOW_CHUNK_TYPES
+                        else "модуль")
                 output.append(f"Чанк: {chunk_number}/{total_chunks} ({part})" if total_chunks
                               else f"Чанк: {chunk_number} ({part})")
                 procedures = payload.get('procedures_in_chunk', [])
@@ -3274,23 +3315,24 @@ def search_procedures_direct(
         results = []
         if len(name_hits) < limit:
             seen = {_proc_key(p) for p, _ in name_hits}
-            semantic = [r for r in search_in_procedures(query, object_type, object_name, is_export_only, limit * 2)
-                        if _proc_key(r.payload) not in seen]
+            semantic = [h for h in semantic_procedure_hits(query, object_type, object_name, is_export_only, limit * 2)
+                        if h["key"] not in seen]
             lexical = [] if name_hits else [
                 x for x in lexical_procedure_search(query, object_type, object_name, is_export_only, limit * 2)
                 if _proc_key(x[0]) not in seen]
             fused: Dict[tuple, Dict[str, Any]] = {}
-            for rank, r in enumerate(semantic, 1):
-                fused.setdefault(_proc_key(r.payload), {"rrf": 0.0, "payload": r.payload, "sem": r.score,
-                                                        "lex": None})["rrf"] += 1 / (LEX_RRF_K + rank)
+            for rank, h in enumerate(semantic, 1):
+                fused.setdefault(h["key"], {"rrf": 0.0, "payload": h["payload"], "sem": h["score"], "lex": None,
+                                             "window": h["window"]})["rrf"] += 1 / (LEX_RRF_K + rank)
             for rank, (item, _, matched) in enumerate(lexical, 1):
                 entry = fused.setdefault(_proc_key(item), {"rrf": 0.0, "payload": None, "sem": None, "id": item["_id"]})
                 entry["rrf"] += 1 / (LEX_RRF_K + rank)
                 entry["lex"] = matched
-            for entry in sorted(fused.values(), key=lambda e: -e["rrf"]):
+            for key, entry in sorted(fused.items(), key=lambda kv: -kv[1]["rrf"]):
                 if len(name_hits) + len(results) >= limit:
                     break
-                payload = entry["payload"] or get_procedure_by_id(entry["id"])
+                payload = entry["payload"] or (get_procedure_by_id(entry["id"]) if entry.get("id")
+                                                 else procedure_payload(key))
                 if not payload:
                     continue
                 info = []
@@ -3298,6 +3340,8 @@ def search_procedures_direct(
                     info.append(f"релевантность: {entry['sem']:.3f}")
                 if entry.get("lex"):
                     info.append("совпадение по названию: " + ", ".join(entry["lex"]))
+                if entry.get("window"):
+                    info.append(f"фрагмент: строки {entry['window'][0]}-{entry['window'][1]}")
                 results.append((payload, "; ".join(info)))
         combined = (name_hits + results)[:limit]
 

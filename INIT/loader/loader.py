@@ -55,7 +55,8 @@ from config import (
     CHUNK_SIZE, MIN_LINES_FOR_CHUNKING
 )
 from rag_extras import (
-    ensure_payload_indexes, procedure_embedding_text, read_build_info, write_index_meta, now_utc
+    ensure_payload_indexes, procedure_embedding_text, read_build_info, write_index_meta, now_utc,
+    PROC_EMBED_MAX_CHARS, CHUNK_WINDOW_OVERLAP, code_windows, window_embedding_text
 )
 from help_indexer import load_help, COLLECTION_HELP
 
@@ -896,151 +897,64 @@ def extract_module_context(code: str, max_lines: int = 50) -> str:
     return '\n'.join(context_lines) if context_lines else ''
 
 
-def chunk_by_procedures(code: str, parsed_items: Dict, max_chunk_lines: int = 500, 
+def chunk_by_procedures(code: str, parsed_items: Dict, max_chunk_lines: int = 500,
                         overlap_lines: int = 50, max_context_lines: int = 50) -> List[Dict]:
     """
-    СЕМАНТИЧЕСКОЕ чанкование кода по процедурам/функциям.
-    
-    Стратегия:
-    1. Каждая процедура/функция = отдельный чанк
-    2. Длинные процедуры (>max_chunk_lines) разбиваются с overlap
-    3. Код вне процедур = отдельные чанки
-    4. К каждому чанку добавляется контекст модуля
-    
-    Args:
-        code: Полный код модуля
-        parsed_items: Словарь с ключами 'procedures' и 'functions' из modules_metadata.json
-        max_chunk_lines: Максимум строк в чанке процедуры
-        overlap_lines: Overlap для длинных процедур
-        max_context_lines: Размер контекста модуля (строки из начала)
-    
-    Returns:
-        Список чанков с метаданными
+    Фрагменты кода для 1c_code_chunks (5В-B): только то, чего нет в векторах процедур.
+
+    - Процедура не длиннее PROC_EMBED_MAX_CHARS - фрагментов нет (её целиком покрывает вектор в 1c_procedures).
+    - Длиннее - окна по хвосту (chunk_type "procedure_window"): ~CHUNK_WINDOW_CHARS символов с перекрытием
+      CHUNK_WINDOW_OVERLAP, границы по строкам, от конца «головы» процедуры до конца.
+    - Модуль без процедур - окна по всему коду (chunk_type "full").
+    Параметры max_chunk_lines / overlap_lines / max_context_lines оставлены для совместимости вызовов.
     """
-    lines = code.split('\n')
-    total_lines = len(lines)
     chunks = []
-    chunk_index = 0
-    
-    # Извлекаем контекст модуля (imports, переменные)
-    module_context = extract_module_context(code, max_context_lines)
-    
-    # Собираем все процедуры и функции в один список с позициями
-    all_items = []
-    
-    for proc in parsed_items.get('procedures', []):
-        all_items.append({
-            'type': 'Процедура',
-            'name': proc['name'],
-            'start_line': proc['start_line'],
-            'end_line': proc['end_line'],
-            'is_export': proc['is_export'],
-            'signature': proc['signature'],
-            'comments': proc.get('comments', ''),
-            'full_code': proc.get('full_code', ''),
-            'calls_to': proc.get('calls_to', [])
-        })
-    
-    for func in parsed_items.get('functions', []):
-        all_items.append({
-            'type': 'Функция',
-            'name': func['name'],
-            'start_line': func['start_line'],
-            'end_line': func['end_line'],
-            'is_export': func['is_export'],
-            'signature': func['signature'],
-            'comments': func.get('comments', ''),
-            'full_code': func.get('full_code', ''),
-            'calls_to': func.get('calls_to', [])
-        })
-    
-    # Сортируем по start_line
-    all_items.sort(key=lambda x: x['start_line'])
-    
-    # Обрабатываем каждую процедуру/функцию
-    for item in all_items:
-        proc_lines = item['end_line'] - item['start_line'] + 1
-        
-        # Если процедура короткая - один чанк
-        if proc_lines <= max_chunk_lines:
-            # Код БЕЗ контекста модуля (переменные не нужны)
-            chunk_code = item['full_code']
-            
+    items = ([dict(p, type=p.get('type', 'Процедура')) for p in parsed_items.get('procedures', [])]
+             + [dict(f, type=f.get('type', 'Функция')) for f in parsed_items.get('functions', [])])
+    items.sort(key=lambda x: x.get('start_line', 0))
+
+    for item in items:
+        proc_code = item.get('full_code', '') or ''
+        if len(proc_code) <= PROC_EMBED_MAX_CHARS:
+            continue
+        windows = code_windows(proc_code, PROC_EMBED_MAX_CHARS - CHUNK_WINDOW_OVERLAP)
+        for part_index, (cs, ce) in enumerate(windows):
+            first_line = item['start_line'] + proc_code.count(chr(10), 0, cs)
+            text = proc_code[cs:ce]
             chunks.append({
-                "chunk_index": chunk_index,
-                "chunk_type": "procedure",
-                "start_line": item['start_line'],
-                "end_line": item['end_line'],
-                "code": chunk_code,
-                "context": module_context,
+                "chunk_type": "procedure_window",
+                "start_line": first_line,
+                "end_line": first_line + text.rstrip(chr(10)).count(chr(10)),
+                "code": text,
                 "procedure_name": item['name'],
                 "procedure_type": item['type'],
-                "procedure_signature": item['signature'],
-                "is_export": item['is_export'],
-                "comments": item['comments'],
-                "calls_to": item['calls_to'],
-                "is_partial": False
+                "procedure_signature": item.get('signature', ''),
+                "is_export": item.get('is_export', False),
+                "is_partial": True,
+                "part_index": part_index,
+                "total_parts": len(windows),
             })
-            chunk_index += 1
-        else:
-            # Длинная процедура - разбиваем на части с overlap
-            proc_start = item['start_line'] - 1  # 0-based
-            proc_end = item['end_line']  # 1-based, exclusive при slice
-            
-            part_index = 0
-            current_pos = proc_start
-            
-            while current_pos < proc_end:
-                part_end = min(current_pos + max_chunk_lines, proc_end)
-                
-                part_code = '\n'.join(lines[current_pos:part_end])
-                
-                # Контекст модуля НЕ добавляем (переменные не нужны)
-                
-                chunks.append({
-                    "chunk_index": chunk_index,
-                    "chunk_type": "procedure_part",
-                    "start_line": current_pos + 1,
-                    "end_line": part_end,
-                    "code": part_code,
-                    "context": module_context if part_index == 0 else "",
-                    "procedure_name": item['name'],
-                    "procedure_type": item['type'],
-                    "procedure_signature": item['signature'],
-                    "is_export": item['is_export'],
-                    "is_partial": True,
-                    "part_index": part_index,
-                    "total_parts": 0  # Обновим после
-                })
-                chunk_index += 1
-                part_index += 1
-                
-                # Overlap для следующей части
-                current_pos = part_end - overlap_lines if part_end < proc_end else part_end
-            
-            # Обновляем total_parts
-            for i in range(len(chunks) - part_index, len(chunks)):
-                chunks[i]["total_parts"] = part_index
-    
-    # Если нет процедур вообще - весь код одним чанком
-    if not all_items:
-        chunks.append({
-            "chunk_index": 0,
-            "chunk_type": "full",
-            "start_line": 1,
-            "end_line": total_lines,
-            "code": code,
-            "context": "",
-            "procedure_name": None,
-            "procedure_type": None,
-            "is_export": False
-        })
-    
-    # Обновляем total_chunks
-    total_chunks = len(chunks)
-    for chunk in chunks:
-        chunk["total_chunks"] = total_chunks
-    
+
+    if not items and code.strip():
+        windows = code_windows(code, 0)
+        for part_index, (cs, ce) in enumerate(windows):
+            first_line = 1 + code.count(chr(10), 0, cs)
+            text = code[cs:ce]
+            chunks.append({
+                "chunk_type": "full",
+                "start_line": first_line,
+                "end_line": first_line + text.rstrip(chr(10)).count(chr(10)),
+                "code": text,
+                "procedure_name": None,
+                "procedure_type": None,
+                "is_export": False,
+                "part_index": part_index,
+                "total_parts": len(windows),
+            })
+
+    for i, chunk in enumerate(chunks):
+        chunk["chunk_index"] = i
+        chunk["total_chunks"] = len(chunks)
     return chunks
 
 
@@ -1362,7 +1276,8 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
                     "relationships": VectorParams(size=vector_size, distance=Distance.COSINE)
                 },
                 optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=0  # Отключить индексацию во время загрузки
+                    indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
                 )
             )
             st.success(f"✅ Коллекция {COLLECTION_OBJECTS} пересоздана (5 векторов, индексация отключена)")
@@ -1379,7 +1294,8 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
                 "relationships": VectorParams(size=vector_size, distance=Distance.COSINE)
             },
             optimizers_config=OptimizersConfigDiff(
-                indexing_threshold=0  # Отключить индексацию во время загрузки
+                indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
             )
         )
         st.success(f"✅ Коллекция {COLLECTION_OBJECTS} создана (5 векторов, индексация отключена)")
@@ -1394,7 +1310,8 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
                     "code": VectorParams(size=vector_size, distance=Distance.COSINE)
                 },
                 optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=0  # Отключить индексацию во время загрузки
+                    indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
                 )
             )
             st.success(f"✅ Коллекция {COLLECTION_MODULES} пересоздана (индексация отключена)")
@@ -1407,7 +1324,8 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
                 "code": VectorParams(size=vector_size, distance=Distance.COSINE)
             },
             optimizers_config=OptimizersConfigDiff(
-                indexing_threshold=0  # Отключить индексацию во время загрузки
+                indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
             )
         )
         st.success(f"✅ Коллекция {COLLECTION_MODULES} создана (индексация отключена)")
@@ -1422,7 +1340,8 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
                     "code": VectorParams(size=vector_size, distance=Distance.COSINE)
                 },
                 optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=0  # Отключить индексацию во время загрузки
+                    indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
                 )
             )
             st.success(f"✅ Коллекция {COLLECTION_CHUNKS} пересоздана (индексация отключена)")
@@ -1435,7 +1354,8 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
                 "code": VectorParams(size=vector_size, distance=Distance.COSINE)
             },
             optimizers_config=OptimizersConfigDiff(
-                indexing_threshold=0  # Отключить индексацию во время загрузки
+                indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
             )
         )
         st.success(f"✅ Коллекция {COLLECTION_CHUNKS} создана (индексация отключена)")
@@ -1450,7 +1370,8 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
                     "code": VectorParams(size=vector_size, distance=Distance.COSINE)
                 },
                 optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=0  # Отключить индексацию во время загрузки
+                    indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
                 )
             )
             st.success(f"✅ Коллекция {COLLECTION_PROCEDURES} пересоздана (индексация отключена)")
@@ -1463,7 +1384,8 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
                 "code": VectorParams(size=vector_size, distance=Distance.COSINE)
             },
             optimizers_config=OptimizersConfigDiff(
-                indexing_threshold=0  # Отключить индексацию во время загрузки
+                indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
             )
         )
         st.success(f"✅ Коллекция {COLLECTION_PROCEDURES} создана (индексация отключена)")
@@ -2312,7 +2234,7 @@ def process_objects_chunk_with_embeddings(
                         continue
                 
                 # Для остальных чанков генерируем новый эмбеддинг
-                chunk_idx = batcher.add(chunk['code'], {'type': 'chunk', 'module_key': module_key})
+                chunk_idx = batcher.add(window_embedding_text(obj_data['obj_type'], obj_data['obj_name'], mod['module_name'], proc_name, chunk['code']), {'type': 'chunk', 'module_key': module_key})
                 chunk_indices.append(chunk_idx)
             
             chunk_embedding_indices[module_key] = chunk_indices
@@ -2374,6 +2296,8 @@ def process_objects_chunk_with_embeddings(
             chunk_embeddings = [all_embeddings[i] for i in chunk_indices if i is not None]
             
             # Эмбеддинг модуля (среднее по чанкам)
+            # 5В-B: среднее по процедурам и окнам - у модуля из коротких процедур окон нет
+            chunk_embeddings = chunk_embeddings + [all_embeddings[i] for i in procedure_embedding_indices.get(module_key, [])]
             if chunk_embeddings:
                 module_embedding = np.mean(chunk_embeddings, axis=0).tolist()
             else:
@@ -2400,12 +2324,14 @@ def process_objects_chunk_with_embeddings(
                 # Находим процедуры/функции в чанке
                 proc_in_chunk = []
                 for proc in mod['parsed'].get('procedures', []):
-                    if chunk.get('start_line', 0) <= proc.get('start_line', 0) <= chunk.get('end_line', 0):
+                    if (proc.get('name') == chunk.get('procedure_name') if chunk.get('procedure_name') else
+                            chunk.get('start_line', 0) <= proc.get('start_line', 0) <= chunk.get('end_line', 0)):
                         proc_in_chunk.append(proc)
                 
                 func_in_chunk = []
                 for func in mod['parsed'].get('functions', []):
-                    if chunk.get('start_line', 0) <= func.get('start_line', 0) <= chunk.get('end_line', 0):
+                    if (func.get('name') == chunk.get('procedure_name') if chunk.get('procedure_name') else
+                            chunk.get('start_line', 0) <= func.get('start_line', 0) <= chunk.get('end_line', 0)):
                         func_in_chunk.append(func)
                 
                 chunk_content_hash = calculate_content_hash(chunk.get('code', ''))
@@ -2426,6 +2352,8 @@ def process_objects_chunk_with_embeddings(
                         "code": chunk.get('code', ''),
                         "chunk_type": chunk.get('chunk_type', 'unknown'),
                         "procedure_name": chunk.get('procedure_name'),
+                        "part_index": chunk.get('part_index'),
+                        "total_parts": chunk.get('total_parts'),
                         "procedures_in_chunk": [
                             {
                                 "name": p["name"],

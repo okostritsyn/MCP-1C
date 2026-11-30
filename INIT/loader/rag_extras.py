@@ -6,7 +6,7 @@ import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Any, Iterable, Optional
+from typing import Dict, Any, Iterable, List, Optional, Tuple
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import PayloadSchemaType, PointStruct
@@ -42,6 +42,44 @@ def ensure_payload_indexes(client: QdrantClient, log=print) -> None:
             client.create_payload_index(collection, field_name=field, field_schema=PayloadSchemaType.KEYWORD,
                                         wait=True)
             log(f"  индекс {collection}.{field} (keyword) создан")
+
+
+# 5В-B: окна для хвостов длинных процедур - вектор процедуры видит лишь первые PROC_EMBED_MAX_CHARS символов.
+# Окно ~CHUNK_WINDOW_CHARS символов с перекрытием CHUNK_WINDOW_OVERLAP, границы - по строкам; первое окно
+# начинается за CHUNK_WINDOW_OVERLAP до конца «головы» процедуры.
+CHUNK_WINDOW_CHARS = int(os.getenv("CHUNK_WINDOW_CHARS", "1600"))
+CHUNK_WINDOW_OVERLAP = int(os.getenv("CHUNK_WINDOW_OVERLAP", "300"))
+
+
+def code_windows(code: str, start: int = 0, size: int = CHUNK_WINDOW_CHARS,
+                 overlap: int = CHUNK_WINDOW_OVERLAP) -> List[Tuple[int, int]]:
+    """Окна [(начало, конец)] по символам code начиная с start; границы окон - начала строк."""
+    windows = []
+    n = len(code)
+    pos = max(0, start)
+    if pos:
+        pos = code.rfind("\n", 0, pos) + 1  # к началу строки
+    step = max(1, size - overlap)
+    while pos < n:
+        end = min(n, pos + size)
+        if end < n:
+            nl = code.rfind("\n", pos + 1, end)
+            if nl > pos:
+                end = nl + 1  # окно заканчивается целой строкой
+        windows.append((pos, end))
+        if end >= n:
+            break
+        nxt = pos + step
+        nxt = code.rfind("\n", 0, nxt) + 1
+        pos = nxt if nxt > pos else end
+    return windows
+
+
+def window_embedding_text(obj_type: str, obj_name: str, module_name: str, procedure_name: str | None,
+                          code: str) -> str:
+    """Текст для вектора окна: путь процедуры (или модуля) + код окна, без номеров строк."""
+    head = f"{obj_type}.{obj_name}.{module_name}" + (f".{procedure_name}" if procedure_name else "")
+    return f"{head}\n{code}"
 
 
 def procedure_embedding_text(obj_type: str, obj_name: str, module_name: str, proc: Dict[str, Any]) -> str:

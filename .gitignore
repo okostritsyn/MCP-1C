@@ -43,3 +43,6 @@ projects/*
 # Синтакс-помічник: розпакований shcntx_ru.hbk і зібраний з нього structure.json (дані платформи 1С)
 INIT/syntax_loader/shcntx_ru/
 INIT/syntax_loader/structure.json
+
+# Локальні плани й нотатки (не в репозиторії)
+/docs/

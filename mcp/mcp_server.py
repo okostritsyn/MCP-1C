@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from datetime import datetime, timezone
 import functools
 import logging
+import math
 import re
 import time
 
@@ -152,6 +153,88 @@ def find_procedures_by_name(name: str, object_type: str | None = None, object_na
     found.sort(key=lambda p: ((p.get("procedure_name") or "").lower() != needle,
                               len(p.get("procedure_name") or "")))
     return found
+
+
+# ---------------------------------------------------------------- 7Е-2: поиск процедур по словам в названии
+# Семантика не находит процедуру, если её код не похож на описание (СлужебныйВносВыносДенег на «служебный внос или
+# вынос наличных»), а название - похоже. Основы слов запроса сравниваются со словами имени процедуры (CamelCase) и
+# её комментария; редкие основы весят больше (IDF), результат сливается с семантикой (Reciprocal Rank Fusion).
+_NAME_WORD_RE = re.compile(r"[А-ЯЁA-Z]+(?=[А-ЯЁA-Z][а-яёa-z]|\b|_|\d)|[А-ЯЁA-Z]?[а-яёa-z]+|\d+")
+_LEX_STOP_STEMS = {"проце", "функц", "котор", "чтобы", "также", "нужно", "найти", "должн", "какой", "какая",
+                   "этого", "через", "когда", "сдела", "место", "реали"}
+_lex_index_cache: Dict[str, Any] = {}
+LEX_RRF_K = 60
+
+
+def _name_words(name: str) -> List[str]:
+    """«СлужебныйВносВыносДенег» -> [служебный, внос, вынос, денег]; «Выполнить_Z_Отчет» -> [выполнить, z, отчет]."""
+    return [w.lower() for w in _NAME_WORD_RE.findall(name or "")]
+
+
+def _lex_index() -> Dict[str, Any]:
+    """Слова имён и комментариев процедур; пересобирается вместе с индексом имён."""
+    items = _name_index(COLLECTION_PROCEDURES, ["object_type", "object_name", "module_name", "procedure_name",
+                                                "is_export", "comments"])
+    if _lex_index_cache.get("items") is items:
+        return _lex_index_cache
+    entries = []
+    for p in items:
+        comment = (p.get("comments") or "").split("\n")[0].lower()
+        # Слова вида и имени объекта: одноимённые процедуры разных объектов (ПриЗаписи у каждого документа)
+        # различаются по объекту из запроса («при записи документа Волна»)
+        entries.append((p, set(_name_words(p.get("procedure_name"))),
+                        {w for w in re.split(r"[^\wА-Яа-яЁё]+", comment) if len(w) >= 3},
+                        set(_name_words(p.get("object_name"))) | set(_name_words(p.get("object_type")))))
+    _lex_index_cache.clear()
+    _lex_index_cache.update({"items": items, "entries": entries, "df": {}})
+    return _lex_index_cache
+
+
+def _stem_df(index: Dict[str, Any], stem: str) -> int:
+    df = index["df"].get(stem)
+    if df is None:
+        df = sum(1 for _, words, _, _ in index["entries"] if any(w.startswith(stem) for w in words))
+        index["df"][stem] = df
+    return df
+
+
+def lexical_procedure_search(query: str, object_type: str | None = None, object_name: str | None = None,
+                             is_export_only: bool = False, limit: int = 10) -> List[tuple]:
+    """Процедуры, в имени (или первой строке комментария, имени объекта) которых есть основы слов запроса.
+
+    [(элемент индекса имён, оценка, [совпавшие основы])] по убыванию оценки. Оценка - сумма IDF основ, совпавших
+    со словами имени (совпавшие только в комментарии - вполовину). Отбор: две основы и больше или одна редкая
+    (не больше 10 имён с ней), если в запросе одна-две основы."""
+    words = [w for w in re.split(r"[^\wА-Яа-яЁё]+", (query or "").lower()) if w]
+    stems = [st for st in _query_stems([w for w in words if len(w) >= 4]) if st not in _LEX_STOP_STEMS]
+    if not stems:
+        return []
+    index = _lex_index()
+    total = len(index["entries"]) or 1
+    idf = {st: math.log((total + 1) / (_stem_df(index, st) + 1)) for st in stems}
+    rare = {st for st in stems if _stem_df(index, st) <= 10}
+    scored = []
+    for p, name_words, comment_words, object_words in index["entries"]:
+        if object_type and p.get("object_type") != object_type:
+            continue
+        if object_name and (p.get("object_name") or "").lower() != object_name.lower():
+            continue
+        if is_export_only and not p.get("is_export"):
+            continue
+        in_name = [st for st in stems if any(w.startswith(st) for w in name_words)]
+        in_comment = [st for st in stems if st not in in_name and any(w.startswith(st) for w in comment_words)]
+        in_object = [st for st in stems if st not in in_name and st not in in_comment
+                     and any(w.startswith(st) for w in object_words)]
+        matched = in_name + in_comment + in_object
+        if not in_name:
+            continue  # хотя бы одна основа - в имени самой процедуры
+        if len(matched) < 2 and not (len(stems) <= 2 and set(in_name) & rare):
+            continue
+        score = (sum(idf[st] for st in in_name) + 0.5 * sum(idf[st] for st in in_comment)
+                 + 0.3 * sum(idf[st] for st in in_object))  # объект - лишь различает одноимённые процедуры
+        scored.append((p, score, in_name + in_comment + [f"объект: {st}" for st in in_object]))
+    scored.sort(key=lambda x: (-x[1], len(x[0].get("procedure_name") or "")))
+    return scored[:limit]
 
 
 # Оформление и интерфейс без данных и кода: в search_1c_objects - только при явном object_type
@@ -561,8 +644,9 @@ def get_query_embedding(query: str) -> List[float]:
         raise Exception(f"Ошибка получения эмбеддинга: {str(e)}")
 
 
-def search_in_chunks(query: str, object_type: str = None, object_name: str = None, module_type: str = None, limit: int = 20):
-    """Поиск в чанках кода"""
+def search_in_chunks(query: str, object_type: str = None, object_name: str = None, module_type: str = None, limit: int = 20,
+                     chunk_types: List[str] | None = None):
+    """Поиск в чанках кода; chunk_types - только чанки этих типов (procedure_part, full ...)"""
     try:
         query_embedding = get_query_embedding(query)
         
@@ -573,6 +657,8 @@ def search_in_chunks(query: str, object_type: str = None, object_name: str = Non
             filter_conditions.append(FieldCondition(key="object_name", match=MatchValue(value=object_name)))
         if module_type:
             filter_conditions.append(FieldCondition(key="module_type", match=MatchValue(value=module_type)))
+        if chunk_types:
+            filter_conditions.append(FieldCondition(key="chunk_type", match=MatchAny(any=chunk_types)))
         
         query_filter = Filter(must=filter_conditions) if filter_conditions else None
         
@@ -688,6 +774,32 @@ def search_in_procedures(query: str, object_type: str = None, object_name: str =
     except Exception as e:
         logger.error(f"Ошибка поиска в процедурах: {e}")
         raise
+
+
+def _procedure_modules(query: str, object_type: str | None, object_name: str | None, module_name: str | None,
+                       limit: int) -> List[Dict[str, Any]]:
+    """search_1c_procedures (5В-A): модули с найденными по смыслу процедурами в порядке лучшего ранга.
+    [{key: (вид, объект, модуль), score, found: {имя: оценка}, module: payload модуля (перечни процедур)}]."""
+    modules: Dict[tuple, Dict[str, Any]] = {}
+    for r in search_in_procedures(query, object_type, object_name, False, max(limit * 6, 30)):
+        pl = r.payload
+        if module_name and pl.get('module_name') != module_name:
+            continue
+        key = (pl.get('object_type'), pl.get('object_name'), pl.get('module_name'))
+        if key not in modules and len(modules) >= limit:
+            continue  # модулей уже достаточно - дальше только найденные процедуры в них
+        mod = modules.setdefault(key, {"key": key, "score": r.score, "found": {}})
+        mod["found"].setdefault(pl.get('procedure_name'), r.score)
+    if not modules:
+        return []
+    index = {(m.get('object_type'), m.get('object_name'), m.get('module_name')): m
+             for m in _name_index(COLLECTION_MODULES, ["object_type", "object_name", "module_name", "lines_count",
+                                                       "procedures", "functions"])}
+    result = []
+    for key, mod in list(modules.items())[:limit]:
+        mod["module"] = index.get(key, {})
+        result.append(mod)
+    return result
 
 
 def get_module_by_id(module_id: int) -> Dict[str, Any]:
@@ -2372,7 +2484,8 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
 @tool
 def search_1c_code(query: str, object_type: str | None = None, object_name: str | None = None, 
                    module_type: str | None = None, limit: int = DEFAULT_SEARCH_LIMIT) -> str:
-    """Поиск в коде модулей конфигурации 1С.
+    """Поиск в коде модулей конфигурации 1С: процедуры целиком (по их векторам) и части длинных процедур / код
+    модулей без процедур; одна процедура - один результат.
 
     Используйте для поиска конкретных функций, процедур или фрагментов кода.
 
@@ -2387,46 +2500,72 @@ def search_1c_code(query: str, object_type: str | None = None, object_name: str 
         Фрагменты кода с контекстом.
     """
     try:
-        chunk_results = search_in_chunks(query, object_type, object_name, module_type, limit * 3)
-        
-        if not chunk_results:
+        # 5В-A: процедуры целиком - из 1c_procedures; из 1c_code_chunks - лишь свои фрагменты (части длинных
+        # процедур, модули без процедур): чанк «процедура целиком» дублирует вектор процедуры
+        hits = []
+        for r in search_in_procedures(query, object_type, object_name, False, limit * 3):
+            if module_type and r.payload.get('module_name') != module_type:
+                continue
+            hits.append(("procedure", r))
+        for r in search_in_chunks(query, object_type, object_name, module_type, limit * 3,
+                                  chunk_types=["procedure_part", "full"]):
+            hits.append(("chunk", r))
+        hits.sort(key=lambda h: -h[1].score)
+        shown, seen = [], set()
+        for kind, r in hits:
+            pl = r.payload
+            proc = pl.get('procedure_name')
+            key = (pl.get('object_type'), pl.get('object_name'), pl.get('module_name'), proc)
+            if proc and key in seen:
+                continue  # та же процедура уже показана (целиком или другой частью)
+            seen.add(key)
+            shown.append((kind, r))
+            if len(shown) >= limit:
+                break
+
+        if not shown:
             return f"По запросу '{query}' в коде ничего не найдено"
-        
-        shown = chunk_results[:limit]
+
         output = [f"Найдено фрагментов кода: {len(shown)}\n"]
 
-        for i, result in enumerate(shown, 1):
+        for i, (kind, result) in enumerate(shown, 1):
             payload = result.payload
-            
+
             output.append(f"\n{'=' * 60}")
             output.append(f"Результат {i} (релевантность: {result.score:.3f})")
             output.append(f"Объект: {payload.get('object_type')}.{payload.get('object_name')}")
             module_display = payload.get('module_name', payload.get('module_type', 'Unknown'))
             output.append(f"Модуль: {module_display}")
-            total_chunks = payload.get('total_chunks')
-            chunk_number = payload.get('chunk_index', 0) + 1
-            output.append(f"Чанк: {chunk_number}/{total_chunks}" if total_chunks else f"Чанк: {chunk_number}")
+            if kind == "procedure":
+                output.append("Фрагмент: процедура целиком")
+                procedures, functions = [], []
+                entry = {"name": payload.get('procedure_name'), "is_export": payload.get('is_export')}
+                (functions if payload.get('procedure_type') == "Функция" else procedures).append(entry)
+                code = payload.get('full_code') or ''
+            else:
+                total_chunks = payload.get('total_chunks')
+                chunk_number = payload.get('chunk_index', 0) + 1
+                part = "часть длинной процедуры" if payload.get('chunk_type') == "procedure_part" else "модуль"
+                output.append(f"Чанк: {chunk_number}/{total_chunks} ({part})" if total_chunks
+                              else f"Чанк: {chunk_number} ({part})")
+                procedures = payload.get('procedures_in_chunk', [])
+                functions = payload.get('functions_in_chunk', [])
+                # Лоадер пишет текст фрагмента в 'code'; 'code_chunk' - старый формат
+                code = payload.get('code') or payload.get('code_chunk') or ''
             output.append(f"Строки: {payload.get('start_line', 0)}-{payload.get('end_line', 0)}")
-            
-            procedures = payload.get('procedures_in_chunk', [])
-            functions = payload.get('functions_in_chunk', [])
-            
+
             if procedures:
                 output.append(f"\nПроцедуры ({len(procedures)}):")
                 for proc in procedures:
-                    # Теперь proc содержит только {name, type, is_export}
                     export_mark = " [ЭКСПОРТ]" if proc.get('is_export') else ""
                     output.append(f"  - {proc.get('name', 'Unknown')}{export_mark}")
-            
+
             if functions:
                 output.append(f"\nФункции ({len(functions)}):")
                 for func in functions:
-                    # Теперь func содержит только {name, type, is_export}
                     export_mark = " [ЭКСПОРТ]" if func.get('is_export') else ""
                     output.append(f"  - {func.get('name', 'Unknown')}{export_mark}")
-            
-            # Лоадер пишет текст фрагмента в 'code'; 'code_chunk' - старый формат
-            code = payload.get('code') or payload.get('code_chunk') or ''
+
             if code:
                 code_lines = code.split('\n')
                 output.append(f"\nКод:")
@@ -2436,7 +2575,7 @@ def search_1c_code(query: str, object_type: str | None = None, object_name: str 
                     output.append(f"... еще {len(code_lines) - 40} строк (find_procedure_code или "
                                   f"get_module_full_code с from_line/to_line)")
                 output.append("```")
-        
+
         return "\n".join(output)
     except Exception as e:
         return f"Ошибка поиска: {str(e)}"
@@ -2445,7 +2584,8 @@ def search_1c_code(query: str, object_type: str | None = None, object_name: str 
 @tool
 def search_1c_procedures(query: str, object_type: str | None = None, object_name: str | None = None,
                         module_type: str | None = None, limit: int = DEFAULT_SEARCH_LIMIT) -> str:
-    """Поиск процедур и функций по их названию или назначению.
+    """Поиск процедур и функций по их названию или назначению (блок «Совпадение по названию» - основы слов
+    запроса в имени процедуры, далее модули по смыслу).
 
     Используйте для поиска конкретных процедур/функций.
     
@@ -2478,47 +2618,58 @@ def search_1c_procedures(query: str, object_type: str | None = None, object_name
                     exact_block.append(f"  ... и ещё {len(hits) - 20}")
                 exact_block.append("")
 
-        module_results = search_in_modules(query, object_type, object_name, module_type, limit * 2)
+        # Слова запроса в названии процедуры (7Е-2) - отдельным блоком перед семантикой
+        if not exact_block:
+            lexical = lexical_procedure_search(query, object_type, object_name, limit=5)
+            if module_type:
+                lexical = [x for x in lexical if x[0].get("module_name") == module_type]
+            if lexical:
+                exact_block.append(f"🔤 Совпадение по названию ({len(lexical)}):")
+                for item, _, matched in lexical:
+                    exact_block.append(f"  - {item['object_type']}.{item['object_name']} → {item['module_name']} → "
+                                       f"{item['procedure_name']}  ({', '.join(matched)})")
+                exact_block.append("")
 
-        if not module_results:
+        # 5В-A: поиск по векторам процедур (а не по среднему вектору модуля), группировка по модулю в порядке
+        # ранга; в модуле сначала найденные процедуры, потом остальные - всего до 15
+        modules = _procedure_modules(query, object_type, object_name, module_type, limit)
+
+        if not modules:
             if exact_block:
                 return "\n".join(exact_block)
             return f"По запросу '{query}' процедуры не найдены"
 
-        output = exact_block + [f"Найдено модулей с подходящими процедурами: {len(module_results[:limit])}\n"]
-        
-        for i, result in enumerate(module_results[:limit], 1):
-            payload = result.payload
-            
+        output = exact_block + [f"Найдено модулей с подходящими процедурами: {len(modules)}\n"]
+
+        for i, mod in enumerate(modules, 1):
+            payload = mod["module"]
             output.append(f"\n{'=' * 60}")
-            output.append(f"Результат {i} (релевантность: {result.score:.3f})")
-            output.append(f"Объект: {payload.get('object_type')}.{payload.get('object_name')}")
-            module_display = payload.get('module_name', payload.get('module_type', 'Unknown'))
-            output.append(f"Модуль: {module_display}")
+            output.append(f"Результат {i} (релевантность: {mod['score']:.3f})")
+            output.append(f"Объект: {mod['key'][0]}.{mod['key'][1]}")
+            output.append(f"Модуль: {mod['key'][2]}")
             output.append(f"Строк кода: {payload.get('lines_count', 0)}")
-            
-            procedures = payload.get('procedures', [])
-            if procedures:
-                output.append(f"\nПроцедуры ({len(procedures)}):")
-                for proc in procedures[:15]:
-                    export_mark = " [ЭКСПОРТ]" if proc.get('is_export') else ""
-                    output.append(f"  - {proc['signature']}{export_mark}")
-            
-            functions = payload.get('functions', [])
-            if functions:
-                output.append(f"\nФункции ({len(functions)}):")
-                for func in functions[:15]:
-                    export_mark = " [ЭКСПОРТ]" if func.get('is_export') else ""
-                    output.append(f"  - {func['signature']}{export_mark}")
-        
+            for label, items in (("Процедуры", payload.get('procedures') or []),
+                                 ("Функции", payload.get('functions') or [])):
+                if not items:
+                    continue
+                ordered = ([x for x in items if x.get('name') in mod["found"]]
+                           + [x for x in items if x.get('name') not in mod["found"]])
+                output.append(f"\n{label} ({len(items)}):")
+                for item in ordered[:15]:
+                    export_mark = " [ЭКСПОРТ]" if item.get('is_export') else ""
+                    hit = (f"  ← найдено ({mod['found'][item['name']]:.3f})"
+                           if item.get('name') in mod["found"] else "")
+                    output.append(f"  - {item.get('signature') or item.get('name')}{export_mark}{hit}")
+                if len(items) > 15:
+                    output.append(f"  ... и ещё {len(items) - 15}")
+
         output.append(f"\n{'=' * 60}")
         output.append("💡 Для получения полного кода процедуры используйте:")
-        first_result = module_results[0].payload
-        module_name = first_result.get('module_name', first_result.get('module_type', 'Unknown'))
-        output.append(f"   get_module_full_code('{first_result.get('object_type')}', '{first_result.get('object_name')}', '{module_name}')")
+        first = modules[0]["key"]
+        output.append(f"   get_module_full_code('{first[0]}', '{first[1]}', '{first[2]}')")
         output.append("   или")
-        output.append(f"   find_procedure_code('{first_result.get('object_type')}', '{first_result.get('object_name')}', 'имя_процедуры')")
-        
+        output.append(f"   find_procedure_code('{first[0]}', '{first[1]}', 'имя_процедуры')")
+
         return "\n".join(output)
     except Exception as e:
         return f"Ошибка поиска: {str(e)}"
@@ -3076,7 +3227,8 @@ def search_procedures_direct(
     limit: int = DEFAULT_SEARCH_LIMIT
 ) -> str:
     """
-    Прямой поиск процедур/функций в специализированной коллекции.
+    Прямой поиск процедур/функций в специализированной коллекции: по смыслу и по словам в названии процедуры
+    (основы слов запроса ↔ слова имени, напр. «служебный внос вынос» → СлужебныйВносВыносДенег).
     
     **ПРЕИМУЩЕСТВА:**
     - ⚡ В 5-10 раз быстрее обычного поиска
@@ -3118,17 +3270,35 @@ def search_procedures_direct(
                     exact = (proc_point.get('procedure_name') or '').lower() == ident.lower()
                     name_hits.append((proc_point, "точное совпадение имени" if exact else "имя содержит запрос"))
 
-        # 2. Семантический поиск - добираем до limit, без дублей
+        # 2. Семантический поиск + слова запроса в названии процедуры (7Е-2), слияние по рангам (RRF)
         results = []
         if len(name_hits) < limit:
-            seen = {(p.get('object_type'), p.get('object_name'), p.get('module_name'), p.get('procedure_name'))
-                    for p, _ in name_hits}
-            for r in search_in_procedures(query, object_type, object_name, is_export_only, limit):
-                key = (r.payload.get('object_type'), r.payload.get('object_name'),
-                       r.payload.get('module_name'), r.payload.get('procedure_name'))
-                if key not in seen:
-                    results.append((r.payload, f"релевантность: {getattr(r, 'score', 0):.3f}"))
-                    seen.add(key)
+            seen = {_proc_key(p) for p, _ in name_hits}
+            semantic = [r for r in search_in_procedures(query, object_type, object_name, is_export_only, limit * 2)
+                        if _proc_key(r.payload) not in seen]
+            lexical = [] if name_hits else [
+                x for x in lexical_procedure_search(query, object_type, object_name, is_export_only, limit * 2)
+                if _proc_key(x[0]) not in seen]
+            fused: Dict[tuple, Dict[str, Any]] = {}
+            for rank, r in enumerate(semantic, 1):
+                fused.setdefault(_proc_key(r.payload), {"rrf": 0.0, "payload": r.payload, "sem": r.score,
+                                                        "lex": None})["rrf"] += 1 / (LEX_RRF_K + rank)
+            for rank, (item, _, matched) in enumerate(lexical, 1):
+                entry = fused.setdefault(_proc_key(item), {"rrf": 0.0, "payload": None, "sem": None, "id": item["_id"]})
+                entry["rrf"] += 1 / (LEX_RRF_K + rank)
+                entry["lex"] = matched
+            for entry in sorted(fused.values(), key=lambda e: -e["rrf"]):
+                if len(name_hits) + len(results) >= limit:
+                    break
+                payload = entry["payload"] or get_procedure_by_id(entry["id"])
+                if not payload:
+                    continue
+                info = []
+                if entry["sem"] is not None:
+                    info.append(f"релевантность: {entry['sem']:.3f}")
+                if entry.get("lex"):
+                    info.append("совпадение по названию: " + ", ".join(entry["lex"]))
+                results.append((payload, "; ".join(info)))
         combined = (name_hits + results)[:limit]
 
         if not combined:

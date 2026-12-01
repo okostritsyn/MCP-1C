@@ -194,7 +194,11 @@ def parse_dcs(template_xml: Path, normalize: Callable[[str], str]) -> Optional[D
         return [normalize_any_type(t.text, normalize) for t in vt.iter(f"{{{NS_V8}}}Type") if t.text]
 
     fields, queries, seen = [], [], set()
-    for ds in root.iter(q("dataSet")):
+    # Наборы данных: <dataSet> и вложенные <item> объединения (DataSetUnion -> item xsi:type="DataSetQuery"),
+    # в т.ч. item внутри item; root.iter охватывает и наборы вложенных схем (nestedSchema)
+    data_sets = [el for el in root.iter() if el.tag in (q("dataSet"), q("item"))
+                 and (el.find(q("query")) is not None or el.find(q("field")) is not None)]
+    for ds in data_sets:
         ds_name = (ds.findtext(q("name")) or "").strip()
         query = ds.findtext(q("query"))
         if query and query.strip():

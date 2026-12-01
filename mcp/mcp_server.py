@@ -567,7 +567,8 @@ def get_format_spec(topic: str | None = None, file: str | None = None, section: 
         topic: Поиск по разделам всех спецификаций (имя тега/атрибута или слова): "dataSetLink", "Rights",
             "ChoiceParameterLinks", "условное оформление". Без параметров - оглавление всех файлов
         file: Файл спецификации: полное имя или короткое - "dcs", "form", "form-ordinary", "spreadsheet", "role",
-            "config-objects", "configuration", "subsystem", "extension", "epf", "erf", "help", "specs-index".
+            "config-objects", "configuration", "subsystem", "extension", "epf", "erf", "help", "support-state",
+            "xdto", "specs-index".
             Без section - оглавление файла; с topic - поиск только в этом файле
         section: Раздел файла (с подразделами): номер ("4.4") или часть заголовка ("Вычисляемые поля")
 
@@ -1088,8 +1089,14 @@ def get_template_structure(object_type: str, object_name: str, template: str | N
         if not body.is_file():
             # Тело не XML (Template.bin, Template.htm ...) или его нет
             files = sorted(p.name for p in body.parent.glob("Template.*")) if body.parent.is_dir() else []
-            out.append((f"Тело макета: {', '.join(files)} - не XML, структура не разбирается" if files
-                        else "Тела макета в выгрузке нет") + (f" (вид: {label})" if kind else "") + ".")
+            if files:
+                out.append(f"Тело макета: {', '.join(files)} - не XML, структура не разбирается"
+                           + (f" (вид: {label})" if kind else "") + ".")
+            elif kind == "SpreadsheetDocument":
+                # Пустой табличный документ выгружается одним дескриптором, без папки Templates/<Имя>/
+                out.append("Пустой табличный документ: тела макета в выгрузке нет (только описание).")
+            else:
+                out.append("Тела макета в выгрузке нет" + (f" (вид: {label})" if kind else "") + ".")
             return "\n".join(out)
         if kind == "SpreadsheetDocument":
             data = template_tools.parse_spreadsheet(body)
@@ -1124,8 +1131,12 @@ def get_template_structure(object_type: str, object_name: str, template: str | N
                     count, refs = _code_refs(re.compile(rf'"{re.escape(obj)}"'), owner_type, owner_name)
                     out.append(f"- набор-объект «{obj}» (ВнешниеНаборыДанных): {_refs_text(count, refs)}")
         else:
-            out.append(f"Разбор макета вида «{label}» не поддерживается - XML: get_object_xml(..., "
-                       f"file=\"Templates/{name}/Ext/Template.xml\").")
+            # Тело общего макета - CommonTemplates/<Имя>/Ext/Template.xml (без Templates/<Имя>/)
+            rel = "Ext/Template.xml" if common else f"Templates/{name}/Ext/Template.xml"
+            out.append(f"Разбор макета вида «{label}» не поддерживается - XML: get_object_xml("
+                       f"\"{object_type}\", \"{object_name}\", file=\"{rel}\")."
+                       + (" Формат: get_format_spec(file=\"dcs\", section=\"Макет оформления\")."
+                          if kind == "DataCompositionAppearanceTemplate" else ""))
             return "\n".join(out)
         if owner_name and not section:
             handlers = sorted({f"{h['module_name']}.{h['proc']}" for h in

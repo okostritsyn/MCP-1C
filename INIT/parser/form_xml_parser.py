@@ -73,12 +73,25 @@ def parse_managed_form(form_xml: Path, normalize: Callable[[str], str]) -> Dict[
     elements: List[Dict[str, Any]] = []
     buttons_by_command: Dict[str, List[Dict[str, str]]] = {}
 
+    def collect_buttons(bar: ET.Element):
+        """Кнопки командной панели/контекстного меню элемента (AutoCommandBar, ContextMenu таблицы и т.п.):
+        сами панели в elements не попадают, а кнопки привязываются к командам (Form.Command.X)."""
+        panel = bar.get("name", "")
+        for btn in bar.iter():
+            command = btn.findtext("f:CommandName", "", NS).strip() if btn is not bar else ""
+            if command and btn.get("name"):
+                buttons_by_command.setdefault(command, []).append(
+                    {"name": btn.get("name"), "title": _ml(btn.find("f:Title", NS)), "panel": panel})
+
     def visit(container: Optional[ET.Element], parent: str, page: str):
         if container is None:
             return
         for el in container:
             tag = _local(el.tag)
             name = el.get("name")
+            if tag in ("ContextMenu", "AutoCommandBar"):
+                collect_buttons(el)
+                continue
             if not name or tag in MANAGED_SKIP_ELEMENTS:
                 continue
             etype = MANAGED_ELEMENT_TYPES.get(tag)
@@ -108,6 +121,11 @@ def parse_managed_form(form_xml: Path, normalize: Callable[[str], str]) -> Dict[
                 buttons_by_command.setdefault(command, []).append({"name": name, "title": t,
                                                                    "panel": parent or ""})
             elements.append(item)
+            # Панель и контекстное меню элемента (таблицы, поля) - не в ChildItems, а соседними узлами
+            for bar_tag in ("f:ContextMenu", "f:AutoCommandBar"):
+                bar = el.find(bar_tag, NS)
+                if bar is not None:
+                    collect_buttons(bar)
             visit(el.find("f:ChildItems", NS), name, name if tag == "Page" else page)
 
     visit(root.find("f:ChildItems", NS), "", "")

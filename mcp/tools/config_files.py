@@ -64,6 +64,7 @@ TYPE_FOLDERS: Dict[str, str] = {
     "WSСсылка": "WSReferences",
     "ПакетXDTO": "XDTOPackages",
     "КритерийОтбора": "FilterCriteria",
+    "НумераторДокументов": "DocumentNumerators",
     "ХранилищеНастроек": "SettingsStorages",
     "ВнешнийИсточникДанных": "ExternalDataSources",
 }
@@ -158,21 +159,29 @@ def _module_candidates(object_type: str, object_name: str, module_name: str) -> 
     if not folder:
         return []
     base = f"{folder}/{object_name}"
+    # Модуль таблицы/куба внешнего источника данных: парсер добавляет префикс "<Таблица>." (Tables/<T>/Ext/...)
+    if object_type == "ВнешнийИсточникДанных" and "." in module_name:
+        table, _, module_name = module_name.partition(".")
+        base = f"{base}/Tables/{table}"
     if module_name in _MODULE_FILES:
         return [(f"{base}/{_MODULE_FILES[module_name]}", "")]
     bin_note = "обычная форма: код внутри Form.bin, текст модуля - get_module_full_code"
     if module_name == "МодульФормы":  # загальна форма
         return [(f"{base}/Ext/Form/Module.bsl", ""), (f"{base}/Ext/Form.bin", bin_note)]
+    if module_name == "МодульКоманды":  # загальна команда: CommonCommands/<Ім'я>/Ext/CommandModule.bsl
+        return [(f"{base}/Ext/CommandModule.bsl", "")]
+    dcs_note = "тексты запросов СКД собраны из XML - номера строк к файлу не относятся"
     kind, _, sub = module_name.partition("_")
     if kind == "МодульФормы" and sub:
         return [(f"{base}/Forms/{sub}/Ext/Form/Module.bsl", ""), (f"{base}/Forms/{sub}/Ext/Form.bin", bin_note)]
     if kind == "МодульКоманды" and sub:
-        return [(f"{base}/Commands/{sub}/Ext/CommandModule.bsl", ""), (f"{base}/Ext/CommandModule.bsl", "")]
+        return [(f"{base}/Commands/{sub}/Ext/CommandModule.bsl", "")]
+    # Загальний макет: тіло в CommonTemplates/<Ім'я>/Ext/Template.*, без Templates/<Ім'я>/
+    template_dir = f"{base}/Ext" if object_type == "ОбщийМакет" else f"{base}/Templates/{sub}/Ext"
     if kind == "Макет" and sub:
-        return [(f"{base}/Templates/{sub}/Ext/Template.txt", "")]
+        return [(f"{template_dir}/Template.txt", "")]
     if kind == "СКД" and sub:
-        return [(f"{base}/Templates/{sub}/Ext/Template.xml",
-                 "тексты запросов СКД собраны из XML - номера строк к файлу не относятся")]
+        return [(f"{template_dir}/Template.xml", dcs_note)]
     return []
 
 

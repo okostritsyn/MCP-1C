@@ -795,17 +795,19 @@ class Config1CParser:
                     if based_ref:
                         based_on.append(self.normalize_type(based_ref))
                         
-        # StandardAttributes — часто в md:StandardAttributes с элементами xr:StandardAttribute
-        standard_attrs = []
-        std_block = props.find('md:StandardAttributes', ns) if props is not None else None
-        std_attr_translate = self.get_standard_attribute_map()  # <-- получаем словарь
-
-        if std_block is not None:
-            for el in std_block:
-                name_attr = el.get('name') or el.findtext('md:Name', default=None)
-                if name_attr:
-                    std_rus = std_attr_translate.get(name_attr, name_attr)
-                    standard_attrs.append(std_rus)
+        # StandardAttributes: блок md:StandardAttributes выгружается только после настройки реквизитов
+        # и тогда всегда полным набором (с Parent/Owner даже у неиерархического справочника без владельцев),
+        # поэтому применимые реквизиты считаются по свойствам (spec: 1c-config-objects-spec §5)
+        hierarchical = self._find_text(props, 'md:Hierarchical', ns).lower() == 'true' if props is not None else False
+        folders = hierarchical and self._find_text(props, 'md:HierarchyType', ns) != 'HierarchyOfItems'
+        code_len = self._find_text(props, 'md:CodeLength', ns) if props is not None else ""
+        descr_len = self._find_text(props, 'md:DescriptionLength', ns) if props is not None else ""
+        std_names = ["PredefinedDataName", "Predefined", "Ref", "DeletionMark"]
+        std_names += (["IsFolder"] if folders else []) + (["Owner"] if owners else []) \
+            + (["Parent"] if hierarchical else []) \
+            + (["Description"] if descr_len not in ("0",) else []) + (["Code"] if code_len not in ("0",) else [])
+        std_attr_translate = self.get_standard_attribute_map()
+        standard_attrs = [std_attr_translate.get(n, n) for n in std_names]
 
 
         # Attributes (ChildObjects/Attribute)
@@ -885,6 +887,7 @@ class Config1CParser:
             "comment": comment,
             "owners": owners,
             "based_on": based_on,
+            # Родитель/Владелец в списке = иерархичность/владелец (loader: is_hierarchical, has_owner)
             "standard_attributes": standard_attrs,
             "attributes": attributes,
             "tabular_sections": tabular_sections
@@ -923,18 +926,13 @@ class Config1CParser:
                         register_records.append(self.normalize_type(register_ref))
 
         # ===== StandardAttributes (стандартные реквизиты документа) =====
-        standard_attrs = []
+        # Блок md:StandardAttributes есть не всегда (и тогда полный) - применимые считаются по свойствам
         std_attr_translate = self.get_standard_attribute_map()
-        
-        if props is not None:
-            std_block = props.find('md:StandardAttributes', ns)
-            if std_block is not None:
-                for std_attr_elem in std_block:
-                    # xr:StandardAttribute с атрибутом name
-                    name_attr = std_attr_elem.get('name')
-                    if name_attr:
-                        std_rus = std_attr_translate.get(name_attr, name_attr)
-                        standard_attrs.append(std_rus)
+        posting = self._find_text(props, 'md:Posting', ns) if props is not None else ""
+        number_len = self._find_text(props, 'md:NumberLength', ns) if props is not None else ""
+        std_names = (["Posted"] if posting != "Deny" else []) + ["Ref", "DeletionMark", "Date"] \
+            + (["Number"] if number_len != "0" else [])
+        standard_attrs = [std_attr_translate.get(n, n) for n in std_names]
 
         # ===== ChildObjects/Attribute (реквизиты документа) =====
         attributes = []
@@ -983,14 +981,8 @@ class Config1CParser:
                 ts_syn = self._find_v8_content(ts_props, 'md:Synonym', ns) or ts_name
                 ts_comment = self._find_text(ts_props, 'md:Comment', ns)
                 
-                # === StandardAttributes табличной части ===
-                ts_standard_attrs = []
-                ts_std_block = ts_props.find('md:StandardAttributes', ns)
-                if ts_std_block is not None:
-                    for std_attr in ts_std_block:
-                        std_name = std_attr.get('name')
-                        if std_name:
-                            ts_standard_attrs.append(std_attr_translate.get(std_name, std_name))
+                # === StandardAttributes табличной части: всегда НомерСтроки (блок в XML может отсутствовать) ===
+                ts_standard_attrs = [std_attr_translate.get("LineNumber", "LineNumber")]
                 
                 # === ChildObjects/Attribute (реквизиты табличной части) ===
                 ts_attributes = []

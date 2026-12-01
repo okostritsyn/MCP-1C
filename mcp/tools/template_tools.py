@@ -129,6 +129,15 @@ def parse_spreadsheet(path: Path) -> Dict[str, Any]:
             if cell["parameter"] or cell["detail"] or cell["text"]:
                 for r in range(r_from, r_to + 1):
                     cells.append(dict(cell, row=r + 1))
+    # Параметры рисунков (drawing типа Text с <parameter>): привязаны к ячейке начала рисунка
+    for d in root.findall(q("drawing")):
+        param = (d.findtext(q("parameter")) or "").strip()
+        detail = (d.findtext(q("detailParameter")) or "").strip()
+        if not (param or detail):
+            continue
+        cells.append({"row": int(d.findtext(q("beginRow")) or 0) + 1, "col": int(d.findtext(q("beginColumn")) or 0) + 1,
+                      "parameter": param, "detail": detail, "text": "", "fill": "", "format": "",
+                      "columns": "", "drawing": True})
     areas = []
     for item in root.findall(q("namedItem")):
         name = (item.findtext(q("name")) or "").strip()
@@ -168,7 +177,7 @@ def format_spreadsheet(data: Dict[str, Any], max_texts: int = 12) -> List[str]:
     def cell_lines(cells: List[Dict[str, Any]]) -> List[str]:
         params, texts = [], []
         for c in cells:
-            where = f"R{c['row']}C{c['col']}"
+            where = f"R{c['row']}C{c['col']}" + (", рисунок" if c.get("drawing") else "")
             if c["parameter"]:
                 params.append(f"{c['parameter']}" + (f" [расшифровка: {c['detail']}]" if c["detail"] else "")
                               + (f" {{{c['format']}}}" if c["format"] else "") + f" ({where})")
@@ -424,8 +433,17 @@ def _parse_dcs_element(root) -> Dict[str, Any]:
             else:
                 tparams.append(f"{name} = {(p.findtext(_t(NS_DCSAT, 'expression')) or '').strip()}")
         area_templates.append({"name": (t.findtext(q("name")) or "").strip(), "parameters": tparams})
-    group_templates = [{k: (g.findtext(q(k)) or "").strip() for k in ("groupField", "groupName", "templateType", "template")}
-                       for g in root.findall(q("groupTemplate")) + root.findall(q("totalFieldsTemplate"))]
+    text = lambda el, tag: (el.findtext(q(tag)) or "").strip()
+    # groupTemplate / groupHeaderTemplate: groupField или groupName (бывают оба) + templateType + template
+    group_templates = [{"groupField": text(g, "groupField"), "groupName": text(g, "groupName"),
+                        "templateType": text(g, "templateType"), "template": text(g, "template"), "header": header}
+                       for header, tag in ((False, "groupTemplate"), (True, "groupHeaderTemplate"))
+                       for g in root.findall(q(tag))]
+    # Пересечение группировок (кросс-таблица): groupField1|groupName1 + templateType1, ...2, template
+    cross_templates = [{"group1": text(g, "groupField1") or text(g, "groupName1"), "type1": text(g, "templateType1"),
+                        "group2": text(g, "groupField2") or text(g, "groupName2"), "type2": text(g, "templateType2"),
+                        "template": text(g, "template")}
+                       for g in root.findall(q("totalFieldsTemplate"))]
     # Макет поля: <fieldTemplate><field>Дата</field><template>Макет1</template></fieldTemplate>
     field_templates = {(f.findtext(q("template")) or "").strip(): (f.findtext(q("field")) or "").strip()
                        for f in root.findall(q("fieldTemplate"))}
@@ -464,7 +482,8 @@ def _parse_dcs_element(root) -> Dict[str, Any]:
                "schema": _parse_dcs_element(n.find(q("schema")))}
               for n in root.findall(q("nestedSchema")) if n.find(q("schema")) is not None]
     return {"datasets": datasets, "links": links, "calculated": calculated, "totals": totals, "parameters": params,
-            "area_templates": area_templates, "group_templates": group_templates, "variants": variants,
+            "area_templates": area_templates, "group_templates": group_templates,
+            "cross_templates": cross_templates, "variants": variants,
             "nested": nested}
 
 
@@ -552,14 +571,18 @@ def format_dcs(data: Dict[str, Any], template: str, section: Optional[str] = Non
                 attrs.append(f"использование {p['use']}")
             out.append(f"- {p['name']}" + (f" - {'; '.join(attrs)}" if attrs else ""))
         out.append("")
-    if want("templates") and (data["area_templates"] or data["group_templates"]):
+    if want("templates") and (data["area_templates"] or data["group_templates"] or data.get("cross_templates")):
         out.append("## Макеты областей и расшифровка")
         for t in data["area_templates"]:
             out.append(f"- {t['name']}" + (f" (макет поля {t['field']})" if t.get("field") else "")
                        + (": " + "; ".join(t["parameters"]) if t["parameters"] else ""))
         for g in data["group_templates"]:
-            target = g["groupField"] or g["groupName"]
-            out.append(f"   {g['templateType'] or 'макет'} группировки {target} → {g['template']}")
+            target = " / ".join(x for x in (g["groupField"], g["groupName"]) if x) or "?"
+            kind = "заголовок группировки" if g.get("header") else "группировки"
+            out.append(f"   {g['templateType'] or 'макет'} {kind} {target} → {g['template']}")
+        for c in data.get("cross_templates") or []:
+            out.append(f"   пересечение {c['group1'] or '?'} ({c['type1'] or '?'}) × "
+                       f"{c['group2'] or '?'} ({c['type2'] or '?'}) → {c['template']}")
         out.append("")
     if want("variants") and data["variants"]:
         out.append("## Варианты настроек")

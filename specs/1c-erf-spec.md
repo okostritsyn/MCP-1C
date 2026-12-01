@@ -32,7 +32,8 @@
         <ИмяМакета>.xml                       # Метаданные макета
         <ИмяМакета>/
             Ext/
-                Template.<расш>              # Тело макета
+                Template.<расш>              # Тело макета (.xml / .txt / .bin, раздел 8.3)
+                Template/                    # Только HTMLDocument: <язык>.html, _files/
 ```
 
 Структура полностью совпадает с EPF. Отчёт может содержать:
@@ -511,6 +512,19 @@
 Тело макета: `Templates/ПФ_MXL_КарточкаУчета/Ext/Template.xml` — формат MXL.
 
 Конвенция именования MXL-макетов: `ПФ_MXL_<НазваниеПечатнойФормы>`.
+
+### 8.3. Прочие типы макетов и раскладка тела
+
+Список значений `TemplateType` и раскладка тела — как в EPF ([1c-epf-spec.md](1c-epf-spec.md), раздел 5). Кратко (проверено на выгрузках 2.11):
+
+| `TemplateType` | Файлы в `Templates/<Имя>/` |
+|---|---|
+| `SpreadsheetDocument`, `DataCompositionSchema`, `DataCompositionAppearanceTemplate` | `Ext/Template.xml` |
+| `HTMLDocument` | `Ext/Template.xml` (`<Help xmlns="http://v8.1c.ru/8.3/xcf/extrnprops">` с `<Page>ru</Page>`…) + `Ext/Template/<язык>.html` + опционально `Ext/Template/_files/` |
+| `TextDocument` | `Ext/Template.txt` |
+| `BinaryData`, `AddIn` | `Ext/Template.bin` |
+
+`DataCompositionAppearanceTemplate` — макет оформления СКД (корень `<AppearanceTemplate>`, см. [1c-dcs-spec.md](1c-dcs-spec.md) §14); на него ссылается параметр вывода `МакетОформления`. Пустой `SpreadsheetDocument` может не иметь каталога `<Имя>/` вовсе.
 
 ## 9. Сравнение с отчётом конфигурации (Report)
 

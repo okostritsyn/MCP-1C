@@ -2,6 +2,27 @@
 
 Единая точка входа ко всем спецификациям XML-формата выгрузки 1С:Предприятие 8.3.
 
+Версии формата: проверенный диапазон `2.17`–`2.21` (8.3.24–8.5) плюс реальные выгрузки `2.11` (8.3.18). Парсер должен принимать любую версию `2.11`–`2.21` и не зависеть от номера; режим совместимости конфигурации меняет только состав файлов и значения, а не схему. Все файлы выгрузки — UTF-8, как правило с BOM. Подробно — [1c-configuration-spec.md § 7.1](1c-configuration-spec.md#71-лестница-версий).
+
+## 0. Перечень спецификаций
+
+| Файл | Тема |
+|------|------|
+| [1c-configuration-spec.md](1c-configuration-spec.md) | Корень выгрузки: `Configuration.xml`, `ConfigDumpInfo.xml`, `Ext/`, языки, общие объекты, лестница версий |
+| [1c-config-objects-spec.md](1c-config-objects-spec.md) | Объекты метаданных (справочники, документы, регистры, планы…) |
+| [1c-subsystem-spec.md](1c-subsystem-spec.md) | Подсистемы, командный интерфейс, группы и общие команды |
+| [1c-role-spec.md](1c-role-spec.md) | Роли: `Rights.xml`, RLS |
+| [1c-form-spec.md](1c-form-spec.md) | Управляемые формы `Form.xml` |
+| [1c-form-ordinary-spec.md](1c-form-ordinary-spec.md) | Обычные формы `Form.bin` |
+| [1c-dcs-spec.md](1c-dcs-spec.md) | Схема компоновки данных (СКД) |
+| [1c-spreadsheet-spec.md](1c-spreadsheet-spec.md) | Табличный документ (MXL) |
+| [1c-help-spec.md](1c-help-spec.md) | Встроенная справка |
+| [1c-xdto-spec.md](1c-xdto-spec.md) | XDTO-пакеты: `Package.bin` |
+| [1c-support-state-spec.md](1c-support-state-spec.md) | Состояние поддержки: `Ext/ParentConfigurations.bin` |
+| [1c-extension-spec.md](1c-extension-spec.md) | Расширения конфигурации (CFE) |
+| [1c-epf-spec.md](1c-epf-spec.md) | Внешние обработки (EPF) |
+| [1c-erf-spec.md](1c-erf-spec.md) | Внешние отчёты (ERF) |
+
 ---
 
 ## 1. Корневые файлы конфигурации
@@ -11,6 +32,7 @@
 | `Configuration.xml` | Свойства и состав конфигурации | [1c-configuration-spec.md § 2](1c-configuration-spec.md#2-configurationxml--корневой-файл-конфигурации) |
 | `ConfigDumpInfo.xml` | Версии объектов (служебный) | [1c-configuration-spec.md § 3](1c-configuration-spec.md#3-configdumpinfoxml--служебный-файл-выгрузки) |
 | `Ext/` | Модули, интерфейс, начальная страница | [1c-configuration-spec.md § 4](1c-configuration-spec.md#4-ext--корневой-каталог-конфигурации) |
+| `Ext/ParentConfigurations.bin` | Состояние поддержки (конфигурации поставщика, пообъектные правила) | [1c-support-state-spec.md](1c-support-state-spec.md) |
 | `Languages/` | Языки конфигурации | [1c-configuration-spec.md § 5](1c-configuration-spec.md#5-языки-languages) |
 
 ---
@@ -27,6 +49,7 @@
 | `Subsystem` | `Subsystems/` | Подсистемы | [1c-subsystem-spec.md § 3](1c-subsystem-spec.md#3-формат-подсистемы) |
 | `StyleItem` | `StyleItems/` | Элементы стиля | [1c-configuration-spec.md § 6.16](1c-configuration-spec.md#616-styleitem--элемент-стиля) |
 | `Style` | `Styles/` | Стили (устаревший) | [1c-configuration-spec.md § 6.17](1c-configuration-spec.md#617-style--стиль-устаревший) |
+| `Interface` | `Interfaces/` | Интерфейсы 8.2 (устаревший; в `ChildObjects` между `CommonPicture` и `SessionParameter`) | [1c-configuration-spec.md § 6.18](1c-configuration-spec.md#618-interface--интерфейс-82) |
 | `CommandGroup` | `CommandGroups/` | Группы команд | [1c-subsystem-spec.md § 5](1c-subsystem-spec.md#5-формат-группы-команд-commandgroup) |
 
 ### Общие объекты
@@ -48,10 +71,11 @@
 | XML-элемент | Каталог | Русское название | Спецификация |
 |-------------|---------|-----------------|--------------|
 | `ExchangePlan` | `ExchangePlans/` | Планы обмена | [1c-config-objects-spec.md § 15](1c-config-objects-spec.md#15-планы-обмена-exchangeplans) |
-| `XDTOPackage` | `XDTOPackages/` | XDTO-пакеты | [1c-configuration-spec.md § 6.14](1c-configuration-spec.md#614-xdtopackage--xdto-пакет) |
+| `XDTOPackage` | `XDTOPackages/` | XDTO-пакеты | [1c-xdto-spec.md](1c-xdto-spec.md) |
 | `WebService` | `WebServices/` | Веб-сервисы | [1c-config-objects-spec.md § 25](1c-config-objects-spec.md#25-веб-сервисы-webservices) |
 | `HTTPService` | `HTTPServices/` | HTTP-сервисы | [1c-config-objects-spec.md § 24](1c-config-objects-spec.md#24-http-сервисы-httpservices) |
 | `WSReference` | `WSReferences/` | WS-ссылки | [1c-configuration-spec.md § 6.15](1c-configuration-spec.md#615-wsreference--ws-ссылка) |
+| `ExternalDataSource` | `ExternalDataSources/` | Внешние источники данных | [1c-config-objects-spec.md § 26](1c-config-objects-spec.md#26-внешние-источники-данных-externaldatasources) |
 | `IntegrationService` | `IntegrationServices/` | Сервисы интеграции | [1c-configuration-spec.md § 6.13](1c-configuration-spec.md#613-integrationservice--сервис-интеграции) |
 
 ### Поведение и параметризация
@@ -112,6 +136,7 @@
 | Формат | Файл | Описание | Спецификация |
 |--------|------|----------|--------------|
 | Управляемая форма | `Ext/Form.xml` | Элементы, реквизиты, команды | [1c-form-spec.md § 1](1c-form-spec.md#1-корневой-элемент) |
+| Обычная форма | `Ext/Form.bin` | Контейнер, потоки `form`/`module`, скобочный формат (`FormType=Ordinary`) | [1c-form-ordinary-spec.md](1c-form-ordinary-spec.md) |
 | СКД (DataCompositionSchema) | `Ext/Template.xml` | Схема компоновки данных | [1c-dcs-spec.md § 2](1c-dcs-spec.md#2-общая-структура-datacompositionschema) |
 | Табличный документ (MXL) | `Ext/Template.xml` | Печатная форма | [1c-spreadsheet-spec.md](1c-spreadsheet-spec.md#структура-документа) |
 | Роль (Rights) | `Ext/Rights.xml` | Права доступа и RLS | [1c-role-spec.md](1c-role-spec.md#файл-прав-rolesимяролиextrightsxml) |
@@ -156,6 +181,17 @@
 | Общие свойства Properties | [1c-config-objects-spec.md § 4](1c-config-objects-spec.md#4-общие-элементы-properties) |
 | Стандартные реквизиты | [1c-config-objects-spec.md § 5](1c-config-objects-spec.md#5-стандартные-реквизиты-standardattributes) |
 | Дочерние объекты (Attribute, TabularSection, Form, Template, Command) | [1c-config-objects-spec.md § 6](1c-config-objects-spec.md#6-дочерние-объекты-childobjects) |
-| Формат ссылок на объекты | [1c-config-objects-spec.md § 28](1c-config-objects-spec.md#28-формат-ссылок-на-объекты-метаданных) |
-| Различия версий 2.17 → 2.20 | [1c-config-objects-spec.md § 26](1c-config-objects-spec.md#26-различия-версий-платформы) |
+| Формат ссылок на объекты | [1c-config-objects-spec.md § 29](1c-config-objects-spec.md#29-формат-ссылок-на-объекты-метаданных) |
+| Различия версий формата 2.17 → 2.18 → 2.19 → 2.20 | [1c-config-objects-spec.md § 27](1c-config-objects-spec.md#27-различия-версий-платформы) |
 
+---
+
+## 7. Источник и внешние DSL-спецификации
+
+Спецификации `1c-*-spec.md` (кроме `1c-form-ordinary-spec.md`) взяты из репозитория
+[cc-1c-skills](https://github.com/Nikolay-Shirokov/cc-1c-skills/tree/main/docs) (лицензия MIT) и дополняются
+по реальным выгрузкам. План доработки — `docs/PLAN-specs-fixes.md` (локально).
+
+В том же репозитории есть JSON-DSL навыков-генераторов. В `specs/` они не входят, но содержат XML-факты
+(умолчания, перечисления, порядок свойств): `meta-dsl-spec.md`, `form-dsl-spec.md`, `skd-dsl-spec.md`,
+`mxl-dsl-spec.md`, `role-dsl-spec.md`, `xdto-dsl-spec.md`.

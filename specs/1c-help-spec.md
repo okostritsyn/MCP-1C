@@ -30,6 +30,8 @@
 
 Элемент `<Page>` указывает код языка. Имя файла страницы: `<код_языка>.html`. Может быть несколько элементов `<Page>` для разных языков.
 
+Ресурсы страницы (картинки) лежат рядом в `Ext/Help/_files/`. Тот же формат — у тела HTML-макета (`TemplateType` = `HTMLDocument`): `Templates/<Имя>/Ext/Template.xml` с `<Page>` + `Ext/Template/<язык>.html` + опционально `Ext/Template/_files/` (см. [1c-epf-spec.md](1c-epf-spec.md), раздел 5). Проверено на выгрузках 2.11: справка — `ru.html` 3 840, `uk.html` 1 016, `_files/` 32; HTML-макеты — 101, из них 29 с `<Page>ru</Page><Page>uk</Page>`, 43 с `_files/`.
+
 ## 3. HTML-страница справки
 
 Формат: HTML 4.0 Transitional, кодировка UTF-8.

@@ -1,9 +1,11 @@
 # Спецификация формата XML объектов метаданных конфигурации 1С
 
 Формат: XML-выгрузка конфигурации 1С:Предприятие 8.3 (Конфигуратор → Конфигурация → Выгрузить конфигурацию в файлы).
-Версии формата: `2.17` (платформа 8.3.20–8.3.24), `2.20` (платформа 8.3.27+).
+Проверенный диапазон версий формата: `2.17` (платформа 8.3.24) … `2.21` (8.5); дополнительно проверено на выгрузках `2.11` (по лестнице — платформа 8.3.18). Полная лестница — [1c-configuration-spec.md §7.1](1c-configuration-spec.md#71-лестница-версий).
 
-Источники: выгрузки ERP 2, Бухгалтерия предприятия (платформы 8.3.20, 8.3.24, 8.3.27).
+Источники: выгрузки ERP 2, Бухгалтерия предприятия (платформы 8.3.24–8.3.27); проверено на выгрузках 2.11 (пять типовых и отраслевых конфигураций, в т.ч. УПП, УТ, БП).
+
+> **Версия формата.** Парсер не должен зависеть от значения атрибута `version`: все описанные ниже структуры одинаково читаются в выгрузках `2.11`–`2.21`. Элементы, появившиеся позже, помечены версией (см. [§27](#27-различия-версий-платформы)); в выгрузках 2.11 их просто нет.
 
 > **Связанные спецификации:**
 > - Корневая структура конфигурации — [1c-configuration-spec.md](1c-configuration-spec.md)
@@ -66,14 +68,15 @@ Ext/                               # Расширение конфигураци
 
 ### 1.2. Структура каталога объекта метаданных
 
-Каждый объект метаданных (справочник, документ и т.д.) хранится в каталоге с именем объекта:
+Каждый объект метаданных (справочник, документ и т.д.) описывается файлом `<ИмяОбъекта>.xml` в каталоге вида (`Catalogs/`, `Documents/`, …) и, если у него есть модули, формы, макеты и т.п., — одноимённым подкаталогом рядом с ним:
 
 ```
+<ИмяОбъекта>.xml               # Корневой XML — определение объекта (рядом с каталогом, не внутри)
 <ИмяОбъекта>/
-├── <ИмяОбъекта>.xml          # Корневой XML — определение объекта
 ├── Ext/
 │   ├── ObjectModule.bsl      # Модуль объекта (опционально)
 │   ├── ManagerModule.bsl     # Модуль менеджера (опционально)
+│   ├── ValueManagerModule.bsl # Модуль менеджера значения — только для констант (опционально)
 │   ├── RecordSetModule.bsl   # Модуль набора записей — для регистров (опционально)
 │   ├── Predefined.xml        # Предопределённые элементы (опционально)
 │   ├── Help.xml              # Метаданные справки (опционально)
@@ -82,22 +85,28 @@ Ext/                               # Расширение конфигураци
 │   ├── Flowchart.xml         # Карта маршрута — только для бизнес-процессов
 │   └── Content.xml           # Состав плана обмена — только для планов обмена
 ├── Forms/
+│   ├── <ИмяФормы>.xml        # Метаданные (дескриптор) формы
 │   ├── <ИмяФормы>/
-│   │   ├── <ИмяФормы>.xml    # Метаданные формы
 │   │   └── Ext/
-│   │       ├── Form.xml      # Описание формы
+│   │       ├── Form.xml      # Описание управляемой формы (FormType=Managed)
+│   │       ├── Form.bin      # …или обычная форма в двоичном виде (FormType=Ordinary)
 │   │       ├── Form/
-│   │       │   └── Module.bsl  # Модуль формы
+│   │       │   └── Module.bsl  # Модуль управляемой формы
 │   │       └── Help.xml      # Справка формы (опционально)
 │   └── ...
 ├── Templates/
+│   ├── <ИмяМакета>.xml       # Метаданные (дескриптор) макета
 │   ├── <ИмяМакета>/
-│   │   ├── <ИмяМакета>.xml   # Метаданные макета
 │   │   └── Ext/
-│   │       └── Template.xml  # Тело макета (MXL, СКД и др.)
+│   │       └── Template.xml  # Тело макета (MXL, СКД и др.; .bin/.txt — по типу макета)
 │   └── ...
-└── Commands/                  # Команды (если определены отдельными файлами)
+└── Commands/
+    └── <ИмяКоманды>/
+        └── Ext/
+            └── CommandModule.bsl  # Модуль команды (сама команда описана в ChildObjects владельца)
 ```
+
+**Модули без исходного текста** (проверено на выгрузках 2.11). Вместо `<Модуль>.bsl` модуль может лежать как `<Модуль>.bin` — например, `Ext/ObjectModule.bin` и `Ext/ManagerModule.bin` у обработки, поставленной без исходного кода (`УТ: DataProcessors/тдТекДокИ1С/Ext/`). Текста BSL в таком файле нет; парсер должен проверять оба варианта и не считать отсутствие `.bsl` отсутствием модуля.
 
 **Модули по типам объектов:**
 
@@ -118,7 +127,9 @@ Ext/                               # Расширение конфигураци
 | Перечисление | - | + | - | - |
 | Отчёт | + | + | - | + |
 | Обработка | + | + | - | + |
-| Константа | - | + | - | - |
+| Константа | - | - | - | - |
+
+У константы модуль — `Ext/ValueManagerModule.bsl` (модуль менеджера значения), а не `ManagerModule.bsl` (проверено на выгрузках 2.11: 112 констант с модулем, все — `ValueManagerModule.bsl`). Любой из модулей может быть записан как `.bin` без исходного текста (см. выше).
 
 ---
 
@@ -142,12 +153,12 @@ Ext/                               # Расширение конфигураци
     xmlns:v8ui="http://v8.1c.ru/8.1/data/ui"
     xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web"
     xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows"
-    xmlns:xen="http://v8.3/xcf/enums"
-    xmlns:xpr="http://v8.3/xcf/predef"
-    xmlns:xr="http://v8.3/xcf/readable"
+    xmlns:xen="http://v8.1c.ru/8.3/xcf/enums"
+    xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef"
+    xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"
     xmlns:xs="http://www.w3.org/2001/XMLSchema"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-    version="2.17">
+    version="2.17">                       <!-- в выгрузках 2.11 — version="2.11", набор xmlns тот же -->
 
     <Catalog uuid="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
         <InternalInfo> ... </InternalInfo>
@@ -165,12 +176,14 @@ Ext/                               # Расширение конфигураци
 | *(default)* | `http://v8.1c.ru/8.3/MDClasses` | Основное пространство классов метаданных |
 | `v8` | `http://v8.1c.ru/8.1/data/core` | Базовые типы данных (Type, item, lang, content) |
 | `cfg` | `http://v8.1c.ru/8.1/data/enterprise/current-config` | Ссылки на объекты текущей конфигурации |
-| `xr` | `http://v8.3/xcf/readable` | Человекочитаемый формат (GeneratedType, StandardAttribute) |
+| `xr` | `http://v8.1c.ru/8.3/xcf/readable` | Человекочитаемый формат (GeneratedType, StandardAttribute) |
 | `xsi` | `http://www.w3.org/2001/XMLSchema-instance` | Типы атрибутов (`xsi:type`, `xsi:nil`) |
 | `xs` | `http://www.w3.org/2001/XMLSchema` | Типы XML Schema (`xs:string`, `xs:boolean`, ...) |
 | `app` | `http://v8.1c.ru/8.2/managed-application/core` | Ядро управляемого приложения (ChoiceParameters) |
-| `xen` | `http://v8.3/xcf/enums` | Перечисления формата |
-| `xpr` | `http://v8.3/xcf/predef` | Предопределённые типы |
+| `xen` | `http://v8.1c.ru/8.3/xcf/enums` | Перечисления формата |
+| `xpr` | `http://v8.1c.ru/8.3/xcf/predef` | Предопределённые типы; default-namespace файла `Ext/Predefined.xml` (§7.2) |
+
+Служебные файлы объектов используют свои пространства имён по умолчанию: `Ext/Predefined.xml` — `http://v8.1c.ru/8.3/xcf/predef`, `Ext/Content.xml` плана обмена — `http://v8.1c.ru/8.3/xcf/extrnprops` (проверено на выгрузках 2.11). Парсер должен сопоставлять элементы по URI пространства имён, а не по префиксу.
 
 ### 2.3. Элемент типа объекта
 
@@ -216,6 +229,17 @@ Ext/                               # Расширение конфигураци
 </[ТипОбъекта]>
 ```
 
+Обязательна только `<Properties>`; остальные секции присутствуют не у всех видов (проверено на выгрузках 2.11, все 5 конфигураций):
+
+| Вид | `InternalInfo` | `ChildObjects` |
+|---|---|---|
+| CommonModule, ScheduledJob, EventSubscription | нет | нет |
+| HTTPService, WebService | нет | есть |
+| Constant, DefinedType | есть | нет |
+| Остальные виды этой спецификации (Catalog, Document, регистры, ChartOf*, Report, DataProcessor, …) | есть | есть (может быть пустым `<ChildObjects/>`) |
+
+Блок `<StandardAttributes>` внутри `<Properties>` тоже необязателен: он выгружается, только если хотя бы один стандартный реквизит изменён относительно умолчаний, и тогда содержит **полный** набор стандартных реквизитов вида (см. §5). Парсер должен проверять наличие каждой секции, а не предполагать её.
+
 ---
 
 ## 3. InternalInfo — внутренняя информация
@@ -257,8 +281,8 @@ Ext/                               # Расширение конфигураци
 | Task | Object, Ref, Selection, List, Manager |
 | ExchangePlan | Object, Ref, Selection, List, Manager |
 | DocumentJournal | Selection, List, Manager |
-| Report | Object |
-| DataProcessor | Object |
+| Report | Object, Manager |
+| DataProcessor | Object, Manager |
 
 Формат имени: `{ТипОбъектаEng}.{ИмяОбъекта}` (напр. `CatalogObject.Номенклатура`, `DocumentRef.АвансовыйОтчет`).
 
@@ -459,7 +483,7 @@ Ext/                               # Расширение конфигураци
     <xr:Field>Catalog.Номенклатура.StandardAttribute.Description</xr:Field>
     <xr:Field>Catalog.Номенклатура.StandardAttribute.Code</xr:Field>
 </InputByString>
-<SearchStringModeOnInputByString>Begin</SearchStringModeOnInputByString>  <!-- Begin | Anywhere -->
+<SearchStringModeOnInputByString>Begin</SearchStringModeOnInputByString>  <!-- Begin | AnyPart (проверено на выгрузках 2.11) -->
 <FullTextSearchOnInputByString>Use</FullTextSearchOnInputByString>
 <ChoiceDataGetModeOnInputByString>Directly</ChoiceDataGetModeOnInputByString> <!-- Directly | SlowlyObtainedSet -->
 <CreateOnInput>DontUse</CreateOnInput>                  <!-- Use | DontUse -->
@@ -515,6 +539,8 @@ Ext/                               # Расширение конфигураци
 
 Каждый объект имеет набор предопределённых стандартных реквизитов, задаваемых в секции `<StandardAttributes>` внутри `<Properties>`.
 
+Секция необязательна: её нет, если все стандартные реквизиты имеют свойства по умолчанию. Если же она есть, в ней перечислен **полный** набор стандартных реквизитов вида — независимо от `Hierarchical`, `Owners` и т.п. (проверено на выгрузках 2.11: у всех 394 справочников с секцией — одни и те же 9 реквизитов `PredefinedDataName Predefined Ref DeletionMark IsFolder Owner Parent Description Code`, в том числе у неиерархических и без владельцев). Порядок реквизитов в секции не совпадает с порядком в таблице ниже, на него нельзя опираться.
+
 ### 5.1. Формат стандартного реквизита
 
 ```xml
@@ -558,7 +584,7 @@ Ext/                               # Расширение конфигураци
 |---|---|---|
 | `name` | атрибут | Имя стандартного реквизита |
 | `LinkByType` | элемент | Связь по типу (обычно пустой) |
-| `FillChecking` | enum | `DontCheck` \| `ShowWarning` \| `ShowError` |
+| `FillChecking` | enum | `DontCheck` \| `ShowError` |
 | `MultiLine` | boolean | Многострочное поле |
 | `FillFromFillingValue` | boolean | Заполнять из значения заполнения |
 | `CreateOnInput` | enum | `Auto` \| `Use` \| `DontUse` |
@@ -612,7 +638,7 @@ Ext/                               # Расширение конфигураци
 | RoutePoint | - | - | - | - | - | - | - | + |
 | BusinessProcess | - | - | - | - | - | - | - | + |
 
-`*` — если Hierarchical=true. `**` — если задан Owners.
+`*` — используется, если Hierarchical=true. `**` — используется, если задан Owners. Это условия смысла реквизита, а не его присутствия в XML: в выгруженной секции `<StandardAttributes>` реквизиты `IsFolder`, `Owner`, `Parent` есть всегда (см. начало §5).
 
 **Стандартные реквизиты регистров:**
 
@@ -634,7 +660,7 @@ Ext/                               # Расширение конфигураци
 | EndOfBasePeriod | - | - | - | +*** |
 | ReversingEntry | - | - | - | + |
 
-`*` — если WriteMode = RecorderSubordinate. `**` — если ActionPeriod = true. `***` — если BasePeriod = true.
+`*` — если WriteMode = RecorderSubordinate. `**` — если ActionPeriod = true. `***` — если BasePeriod = true. Как и для объектов, это условия использования: в выгруженной секции `<StandardAttributes>` набор полный (проверено на выгрузках 2.11: у всех 499 регистров сведений с секцией — `Active LineNumber Period Recorder`, включая независимые и непериодические).
 
 ### 5.4. LinkByType (связь по типу)
 
@@ -667,6 +693,50 @@ Ext/                               # Расширение конфигураци
 ---
 
 ## 6. Дочерние объекты (ChildObjects)
+
+#### Порядок групп в ChildObjects объекта
+
+Дочерние элементы идут группами по виду, порядок групп **зависит от вида объекта** — единого порядка нет
+(у документа форма стоит ДО табличных частей, у справочника — после). Загрузка принимает любой порядок,
+выгрузка ставит группы в канон, поэтому вставка не на место даёт дифф при следующей выгрузке. Порядок
+элементов внутри группы платформа не меняет.
+
+Канон — `xs:sequence` типа `<Вид>ChildObjects` из `v8.1c.ru-8.3-MDClasses.xsd` (одинаков в версиях
+формата 2.10–2.21), сверен раундтрипом через базу на 8.3.24 и 8.3.27, в том числе для заимствованных
+объектов расширения. Виды с пометкой «XSD» стендом не проверены. Проверено на выгрузках 2.11: во всех
+5 конфигурациях последовательность групп каждого объекта — подпоследовательность канона своего вида
+(отсутствующие группы просто пропускаются: у регистра без реквизитов — `Resource Dimension`).
+
+**Парсер не должен опираться на порядок групп:** порядок фиксирован только для выгрузки, загрузка его не
+проверяет, а у разных видов он разный. Дочерние элементы надо собирать по имени тега.
+
+| Вид | Порядок групп |
+|-----|---------------|
+| `Catalog` | `Attribute TabularSection Form Template Command` |
+| `Document` | `Attribute Form TabularSection Template Command` |
+| `ExchangePlan` | `Attribute TabularSection Form Template Command` |
+| `ChartOfCharacteristicTypes` | `Attribute TabularSection Form Template Command` |
+| `ChartOfAccounts` | `Attribute TabularSection AccountingFlag ExtDimensionAccountingFlag Form Template Command` |
+| `ChartOfCalculationTypes` | `Attribute TabularSection Form Template Command` |
+| `BusinessProcess` | `Attribute TabularSection Form Template Command` |
+| `Task` | `Attribute TabularSection Form Template AddressingAttribute Command` |
+| `DataProcessor` | `Attribute TabularSection Form Template Command` |
+| `Report` | `Attribute TabularSection Form Template Command` |
+| `ExternalDataProcessor` | `Attribute TabularSection Form Template` |
+| `ExternalReport` | `Attribute TabularSection Form Template` |
+| `Enum` | `EnumValue Form Template Command` |
+| `InformationRegister` | `Resource Attribute Dimension Form Template Command` |
+| `AccumulationRegister` | `Resource Attribute Dimension Form Template Command` |
+| `AccountingRegister` | `Dimension Resource Attribute Form Template Command` |
+| `CalculationRegister` | `Resource Attribute Dimension Recalculation Form Template Command` (Recalculation — XSD) |
+| `DocumentJournal` | `Column Form Template Command` |
+| `Table` (внешнего источника) | `Field Form Command Template` |
+| `ExternalDataSource` | `Table Cube Function` (XSD) |
+| `Cube` | `DimensionTable Dimension Resource Form Command Template` (XSD) |
+| `DimensionTable` | `Field Form Command Template` (XSD) |
+| `FilterCriterion` | `Form Command` (XSD) |
+| `SettingsStorage` | `Form Template` (XSD) |
+| `TabularSection` | `Attribute` |
 
 ### 6.1. Реквизит (Attribute)
 
@@ -764,33 +834,72 @@ Ext/                               # Расширение конфигураци
 
 ### 6.3. Форма (Form)
 
+В `ChildObjects` владельца форма записана **только именем**, без `uuid` и свойств:
+
 ```xml
-<Form uuid="...">
+<ChildObjects>
+    ...
+    <Form>ФормаСписка</Form>
+    <Form>ФормаЭлемента</Form>
+    <Template>КлассификаторБанков</Template>
+</ChildObjects>
+```
+
+Свойства формы лежат в дескрипторе `Forms/<Имя>.xml` (корень `<MetaDataObject>`, внутри `<Form uuid="...">`, без `InternalInfo`/`ChildObjects`). Пример из выгрузки 2.11 (BUH, `Catalogs/Банки/Forms/ФормаВыбора.xml`):
+
+```xml
+<Form uuid="e441fa25-4eaf-41fb-a1fd-e12ec3357d16">
     <Properties>
-        <Name>ФормаЭлемента</Name>
+        <Name>ФормаВыбора</Name>
         <Synonym>...</Synonym>
         <Comment/>
-        <FormType>Ordinary</FormType>   <!-- Ordinary = управляемая форма -->
+        <FormType>Managed</FormType>   <!-- Managed = управляемая форма, Ordinary = обычная (толстый клиент) -->
+        <IncludeHelpInContents>false</IncludeHelpInContents>
+        <UsePurposes>
+            <v8:Value xsi:type="app:ApplicationUsePurpose">PlatformApplication</v8:Value>
+            <v8:Value xsi:type="app:ApplicationUsePurpose">MobilePlatformApplication</v8:Value>
+        </UsePurposes>
     </Properties>
 </Form>
 ```
 
-Содержимое формы хранится в отдельных файлах: `Forms/<Имя>/<Имя>.xml` и `Forms/<Имя>/Ext/Form.xml`.
+| Свойство | Тип | Описание |
+|---|---|---|
+| `FormType` | enum | `Managed` \| `Ordinary` — определяет формат тела формы |
+| `IncludeHelpInContents` | boolean | Включать справку формы в оглавление |
+| `UsePurposes` | список `v8:Value xsi:type="app:ApplicationUsePurpose"` | Назначения использования: `PlatformApplication`, `MobilePlatformApplication` |
+
+Тело формы зависит от `FormType`:
+- `Managed` — `Forms/<Имя>/Ext/Form.xml` (см. [1c-form-spec.md](1c-form-spec.md)) и модуль `Forms/<Имя>/Ext/Form/Module.bsl`;
+- `Ordinary` — двоичный `Forms/<Имя>/Ext/Form.bin` (модуль внутри него, отдельного `Module.bsl` нет; см. [1c-form-ordinary-spec.md](1c-form-ordinary-spec.md)).
+
+Дескриптор и тело — в одной версии формата (см. 1c-configuration-spec.md, §7.1). В выгрузках 2.11 обычные формы встречаются массово (УПП, УТ, часть форм And/BUH), поэтому парсер должен поддерживать оба варианта.
 
 ### 6.4. Макет (Template)
 
+Как и форма, в `ChildObjects` владельца макет записан только именем: `<Template>ИмяМакета</Template>`. Свойства — в дескрипторе `Templates/<Имя>.xml`:
+
 ```xml
-<Template uuid="...">
+<Template uuid="...">  <!-- корень дескриптора Templates/<Имя>.xml, внутри <MetaDataObject> -->
     <Properties>
         <Name>ОсновнаяСхемаКомпоновкиДанных</Name>
         <Synonym>...</Synonym>
         <Comment/>
-        <TemplateType>DataCompositionSchema</TemplateType>  <!-- DataCompositionSchema | SpreadsheetDocument | HTMLDocument | TextDocument | BinaryData | ActiveDocument -->
+        <TemplateType>DataCompositionSchema</TemplateType>  <!-- SpreadsheetDocument | BinaryData | HTMLDocument | TextDocument | ActiveDocument | DataCompositionSchema | DataCompositionAppearanceTemplate | GraphicalSchema | GeographicalSchema | AddIn — см. 1c-configuration-spec.md, «Template» -->
     </Properties>
 </Template>
 ```
 
-Тело макета: `Templates/<Имя>/Ext/Template.xml` (или другое расширение в зависимости от типа).
+Тело макета лежит в `Templates/<Имя>/Ext/`, а файл зависит от `TemplateType` (проверено на выгрузках 2.11, все 5 конфигураций):
+
+| `TemplateType` | Тело |
+|---|---|
+| `SpreadsheetDocument`, `DataCompositionSchema`, `DataCompositionAppearanceTemplate` | `Ext/Template.xml` |
+| `HTMLDocument` | `Ext/Template.xml` — только оглавление `<Help xmlns="http://v8.1c.ru/8.3/xcf/extrnprops"><Page>ru</Page>…</Help>`; сами страницы — `Ext/Template/<lang>.html`, ресурсы (необязательно) — `Ext/Template/_files/` |
+| `BinaryData`, `AddIn` | `Ext/Template.bin` |
+| `TextDocument` | `Ext/Template.txt` |
+
+У пустого `SpreadsheetDocument` каталога `Templates/<Имя>/` может не быть совсем (5 макетов в BUH): есть только дескриптор. Парсер не должен считать это ошибкой. Подробнее — [1c-epf-spec.md, «Раскладка тела макета по типам»](1c-epf-spec.md#раскладка-тела-макета-по-типам).
 
 ### 6.5. Команда (Command)
 
@@ -802,13 +911,12 @@ Ext/                               # Расширение конфигураци
         <Comment/>
         <Group>FormCommandBarImportant</Group>   <!-- FormCommandBar | FormNavigationPanel | ActionsPanelTools | ... -->
         <CommandParameterType>
-            <v8:TypeDescription>
-                <v8:Type>cfg:DocumentRef.АвансовыйОтчет</v8:Type>
-            </v8:TypeDescription>
+            <v8:Type>cfg:DocumentRef.НалоговаяНакладная</v8:Type>
+            <v8:Type>cfg:DocumentRef.Приложение2КНалоговойНакладной</v8:Type>
         </CommandParameterType>
-        <ParameterUseMode>Multiple</ParameterUseMode>  <!-- Multiple -->
+        <ParameterUseMode>Multiple</ParameterUseMode>  <!-- Single | Multiple -->
         <ModifiesData>true</ModifiesData>
-        <Representation>Auto</Representation>    <!-- Auto | TextPicture | Text | Picture -->
+        <Representation>Auto</Representation>    <!-- Auto | Text | Picture | PictureAndText (у команды формы — TextPicture) -->
         <ToolTip>...</ToolTip>
         <Picture>
             <xr:Ref>CommonPicture.Создать</xr:Ref>
@@ -819,6 +927,12 @@ Ext/                               # Расширение конфигураци
     </Properties>
 </Command>
 ```
+
+Команда объекта описывается целиком внутри `ChildObjects` владельца (отдельного XML-дескриптора нет); её модуль — `Commands/<Имя>/Ext/CommandModule.bsl`.
+
+**`CommandParameterType`** (проверено на выгрузках 2.11) содержит элементы `<v8:Type>` (или `<v8:TypeSet>`, например `cfg:DefinedType.X`) **непосредственно**, без обёртки `<v8:TypeDescription>`; квалификаторов нет. Если тип параметра не задан — пустой `<CommandParameterType/>` (большинство команд). `ParameterUseMode`: `Single` | `Multiple`.
+
+`Group` — либо стандартная группа (`FormCommandBarImportant`, `FormCommandBarCreateBasedOn`, `FormNavigationPanelGoTo`, `FormNavigationPanelImportant`, `FormNavigationPanelSeeAlso`, `NavigationPanelOrdinary`, `NavigationPanelImportant`, `NavigationPanelSeeAlso`, `ActionsPanelTools`, `ActionsPanelReports`, `ActionsPanelCreate` — все встречены в выгрузках 2.11), либо ссылка на группу команд конфигурации `CommandGroup.<Имя>`.
 
 ---
 
@@ -832,7 +946,7 @@ XML-элемент: `<Catalog>`. Категория InternalInfo: CatalogObject,
 
 ```xml
 <Hierarchical>true</Hierarchical>
-<HierarchyType>HierarchyFoldersAndItems</HierarchyType>  <!-- HierarchyFoldersAndItems | HierarchyItemsOnly -->
+<HierarchyType>HierarchyFoldersAndItems</HierarchyType>  <!-- HierarchyFoldersAndItems | HierarchyOfItems -->
 <LimitLevelCount>true</LimitLevelCount>
 <LevelCount>3</LevelCount>
 <FoldersOnTop>true</FoldersOnTop>
@@ -844,11 +958,11 @@ XML-элемент: `<Catalog>`. Категория InternalInfo: CatalogObject,
 <CodeLength>11</CodeLength>
 <CodeType>String</CodeType>                          <!-- String | Number -->
 <CodeAllowedLength>Variable</CodeAllowedLength>      <!-- Variable | Fixed -->
-<CodeSeries>WholeCatalog</CodeSeries>                <!-- WholeCatalog | WithinOwnerSubordination | WithinParent -->
+<CodeSeries>WholeCatalog</CodeSeries>                <!-- WholeCatalog | WithinOwnerSubordination | WithinSubordination -->
 <DescriptionLength>150</DescriptionLength>
 <CheckUnique>true</CheckUnique>
 <Autonumbering>true</Autonumbering>
-<DefaultPresentation>AsDescription</DefaultPresentation>  <!-- AsDescription | AsCode -->
+<DefaultPresentation>AsDescription</DefaultPresentation>  <!-- AsDescription | AsCode; у задачи AsDescription | AsNumber -->
 ```
 
 **Владелец:**
@@ -863,7 +977,7 @@ XML-элемент: `<Catalog>`. Категория InternalInfo: CatalogObject,
 **Прочее:**
 
 ```xml
-<EditType>InDialog</EditType>               <!-- InDialog | InList | Both -->
+<EditType>InDialog</EditType>               <!-- InDialog | InList | BothWays -->
 <QuickChoice>true</QuickChoice>
 <ChoiceMode>BothWays</ChoiceMode>            <!-- BothWays -->
 <PredefinedDataUpdate>Auto</PredefinedDataUpdate>  <!-- Auto | DontAutoUpdate -->
@@ -871,20 +985,102 @@ XML-элемент: `<Catalog>`. Категория InternalInfo: CatalogObject,
 
 ### 7.2. Предопределённые элементы (Predefined.xml)
 
-Файл `Ext/Predefined.xml` содержит предопределённые элементы справочника (если есть):
+Файл `Ext/Predefined.xml` содержит предопределённые элементы справочника, плана счетов, ПВХ или ПВР (если есть). Формат проверен на выгрузках 2.11 (217 файлов во всех 5 конфигурациях). Пример (BUH, `Catalogs/ВидыКонтактнойИнформации/Ext/Predefined.xml`, сокращено):
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
-<PredefinedData xmlns="http://v8.1c.ru/8.3/MDClasses" ...>
-    <Item>
-        <Name>ОсновнаяВалюта</Name>
-        <Description>Рубль</Description>
-        <Code>643</Code>
-        <IsFolder>false</IsFolder>
-        <!-- значения реквизитов -->
+<PredefinedData xmlns="http://v8.1c.ru/8.3/xcf/predef"
+        xmlns:v8="http://v8.1c.ru/8.1/data/core"
+        xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"
+        xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:type="CatalogPredefinedItems" version="2.11">
+    <Item id="0aa28650-7012-4289-9b0c-256af59753ec">
+        <Name>СправочникКонтактныеЛица</Name>
+        <Code/>
+        <Description>Контактная информация справочника "Контактные лица"</Description>
+        <IsFolder>true</IsFolder>
+        <ChildItems>
+            <Item id="125756c6-d55f-4411-b2d0-e8cd53187d7f">
+                <Name>EmailКонтактныеЛица</Name>
+                <Code/>
+                <Description>Email</Description>
+                <IsFolder>false</IsFolder>
+            </Item>
+        </ChildItems>
     </Item>
 </PredefinedData>
 ```
+
+**Правила:**
+- Корень `<PredefinedData>` в пространстве имён `http://v8.1c.ru/8.3/xcf/predef` (не `MDClasses`), с атрибутами `xsi:type` и `version`.
+- `xsi:type` корня задаёт вид владельца:
+
+  | Владелец | `xsi:type` |
+  |---|---|
+  | Справочник | `CatalogPredefinedItems` |
+  | План счетов | `ChartOfAccountsPredefinedItems` |
+  | ПВХ | `PlanOfCharacteristicKindPredefinedItems` |
+  | ПВР | `CalculationTypePredefinedItems` |
+
+- Каждый `<Item>` имеет атрибут `id` (GUID предопределённого элемента).
+- Иерархия — вложенные `<Item>` внутри `<ChildItems>` (группы справочника/ПВХ, субсчета плана счетов); глубина произвольная.
+- Поля идут в фиксированном порядке: `Name Code Description`, затем поля вида (см. ниже), затем `ChildItems`. Значений обычных реквизитов в файле нет.
+- `<Code/>` может быть пустым (755 случаев в выгрузках 2.11). Числовой код записывается с типом: `<Code xsi:type="xs:decimal">0</Code>`; строковый — без `xsi:type`, с сохранением хвостовых пробелов (`<Code>00008     </Code>`).
+
+**Поля по видам** (порядок как в файле):
+
+| Вид | Поля после `Name Code Description` |
+|---|---|
+| Справочник | `IsFolder` |
+| ПВХ | `Type`, `IsFolder` |
+| План счетов | `AccountType`, `OffBalance`, `Order`, `AccountingFlags`, `ExtDimensionTypes` (последний — только если у счёта есть субконто) |
+| ПВР | `ActionPeriodIsBase`, `Base` (если заданы базовые виды расчёта) |
+
+План счетов (BUH, `ChartsOfAccounts/Хозрасчетный/Ext/Predefined.xml`):
+
+```xml
+<Item id="46577474-4d50-41f5-94fe-28c866b17629">
+    <Name>ИнвестиционнаяНедвижимость</Name>
+    <Code>100</Code>
+    <Description>Инвестиционная недвижимость</Description>
+    <AccountType>Active</AccountType>          <!-- Active | Passive | ActivePassive -->
+    <OffBalance>false</OffBalance>
+    <Order>100</Order>
+    <AccountingFlags>
+        <Flag ref="ChartOfAccounts.Хозрасчетный.AccountingFlag.Валютный">false</Flag>
+        <Flag ref="ChartOfAccounts.Хозрасчетный.AccountingFlag.НалоговыйУчет">true</Flag>
+    </AccountingFlags>
+    <ExtDimensionTypes>
+        <ExtDimensionType name="ChartOfCharacteristicTypes.ВидыСубконтоХозрасчетные.ОсновныеСредства">
+            <Turnover>false</Turnover>
+            <AccountingFlags>
+                <Flag ref="ChartOfAccounts.Хозрасчетный.ExtDimensionAccountingFlag.Суммовой">true</Flag>
+            </AccountingFlags>
+        </ExtDimensionType>
+    </ExtDimensionTypes>
+</Item>
+```
+
+ПВХ — `Type` содержит описание типа значения (`v8:Type` и квалификаторы `v8:StringQualifiers`/`v8:NumberQualifiers`/`v8:DateQualifiers`); префикс `cfg` объявлен локально:
+
+```xml
+<Type>
+    <v8:Type xmlns:d4p1="http://v8.1c.ru/8.1/data/enterprise/current-config">d4p1:CatalogRef.БанковскиеСчета</v8:Type>
+</Type>
+<IsFolder>false</IsFolder>
+```
+
+ПВР:
+
+```xml
+<ActionPeriodIsBase>false</ActionPeriodIsBase>
+<Base>
+    <CalculationType>ChartOfCalculationTypes.ОтражениеЗарплатыОрганизаций.НачислениеСдельно</CalculationType>
+</Base>
+```
+
+> Не путать: поле `Predefined.xml` называется `ActionPeriodIsBase`, а стандартный реквизит ПВР (§12.3, права ролей) — `ActionPeriodIsBasic`.
 
 ---
 
@@ -924,7 +1120,7 @@ XML-элемент: `<Document>`. Категория InternalInfo: DocumentObjec
     <xr:Item xsi:type="xr:MDObjectRef">AccountingRegister.Хозрасчетный</xr:Item>
 </RegisterRecords>
 <RegisterRecordsDeletion>AutoDeleteOnUnpost</RegisterRecordsDeletion>   <!-- AutoDeleteOnUnpost | AutoDeleteOff -->
-<RegisterRecordsWritingOnPost>WriteSelected</RegisterRecordsWritingOnPost>  <!-- WriteSelected | WriteAll -->
+<RegisterRecordsWritingOnPost>WriteSelected</RegisterRecordsWritingOnPost>  <!-- WriteSelected | WriteModified -->
 <SequenceFilling>AutoFill</SequenceFilling>                              <!-- AutoFill | AutoFillOff -->
 ```
 
@@ -992,11 +1188,11 @@ XML-элемент: `<AccumulationRegister>`.
 **Специфичные свойства:**
 
 ```xml
-<RegisterType>Balances</RegisterType>       <!-- Balances (остатки) | Turnovers (обороты) -->
+<RegisterType>Balance</RegisterType>        <!-- Balance (остатки) | Turnovers (обороты) -->
 <EnableTotalsSplitting>true</EnableTotalsSplitting>
 ```
 
-- `Balances` — хранит остатки (приход/расход → итоговое сальдо)
+- `Balance` — хранит остатки (приход/расход → итоговое сальдо)
 - `Turnovers` — хранит только обороты (без остатков)
 
 **Дочерние объекты:** `<Dimension>`, `<Resource>`, `<Attribute>`.
@@ -1149,6 +1345,8 @@ XML-элемент: `<ChartOfCalculationTypes>`.
 
 - **ActionPeriodIsBasic** — период действия является базовым
 
+Предопределённые виды расчёта — в `Ext/Predefined.xml` (§7.2, `xsi:type="CalculationTypePredefinedItems"`); там соответствующее поле называется `ActionPeriodIsBase`, не `ActionPeriodIsBasic`. Предопределённые счета и виды характеристик — там же (§7.2).
+
 ---
 
 ## 13. Бизнес-процессы (BusinessProcesses)
@@ -1258,7 +1456,10 @@ XML-элемент: `<ExchangePlan>`.
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
-<ExchangePlanContent xmlns="http://v8.1c.ru/8.3/MDClasses" ...>
+<ExchangePlanContent xmlns="http://v8.1c.ru/8.3/xcf/extrnprops"
+        xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"
+        xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.11">
     <Item>
         <Metadata>Catalog.Контрагенты</Metadata>
         <AutoRecord>Allow</AutoRecord>       <!-- Allow | Deny -->
@@ -1269,6 +1470,8 @@ XML-элемент: `<ExchangePlan>`.
     </Item>
 </ExchangePlanContent>
 ```
+
+Пространство имён по умолчанию — `http://v8.1c.ru/8.3/xcf/extrnprops`, а не `MDClasses` (проверено на выгрузках 2.11: все 41 `Content.xml`); `version` — версия формата выгрузки.
 
 ---
 
@@ -1359,7 +1562,7 @@ XML-элемент: `<Constant>`. Категория InternalInfo: ConstantManag
 </Properties>
 ```
 
-**ChildObjects** у константы отсутствует.
+**ChildObjects** у константы отсутствует (`InternalInfo` есть). Модуль константы — `Ext/ValueManagerModule.bsl` (модуль менеджера значения); `ManagerModule.bsl` у констант в выгрузках 2.11 не встречается.
 
 ---
 
@@ -1367,7 +1570,7 @@ XML-элемент: `<Constant>`. Категория InternalInfo: ConstantManag
 
 ### 18.1. Отчёты (Reports)
 
-XML-элемент: `<Report>`. Категория InternalInfo: только Object.
+XML-элемент: `<Report>`. Категории InternalInfo: Object, Manager; у каждой табличной части — свои TabularSection, TabularSectionRow в её собственном `InternalInfo` (§6.2; проверено на выгрузках 2.11). Модули: `Ext/ObjectModule.bsl`, `Ext/ManagerModule.bsl`.
 
 ```xml
 <Properties>
@@ -1393,7 +1596,7 @@ XML-элемент: `<Report>`. Категория InternalInfo: только Ob
 
 ### 18.2. Обработки (DataProcessors)
 
-XML-элемент: `<DataProcessor>`. Категория InternalInfo: только Object.
+XML-элемент: `<DataProcessor>`. Категории InternalInfo: Object, Manager; у каждой табличной части — свои TabularSection, TabularSectionRow в её собственном `InternalInfo` (§6.2; проверено на выгрузках 2.11). Модули: `Ext/ObjectModule.bsl`, `Ext/ManagerModule.bsl` (или `.bin` без исходного текста, см. §1.2).
 
 ```xml
 <Properties>
@@ -1524,7 +1727,7 @@ XML-элемент: `<CommonModule>`.
 | `Privileged` | boolean | Привилегированный режим |
 | `ReturnValuesReuse` | enum | `DontUse` \| `DuringRequest` \| `DuringSession` |
 
-**ChildObjects** отсутствует. Код модуля — в файле `Ext/Module.bsl`.
+**InternalInfo** и **ChildObjects** отсутствуют. Код модуля — в файле `Ext/Module.bsl`.
 
 ---
 
@@ -1557,7 +1760,7 @@ XML-элемент: `<ScheduledJob>`.
 | `RestartCountOnFailure` | int | Количество перезапусков при аварийном завершении |
 | `RestartIntervalOnFailure` | int | Интервал перезапуска (секунды) |
 
-**ChildObjects** отсутствует.
+**InternalInfo** и **ChildObjects** отсутствуют.
 
 ---
 
@@ -1584,19 +1787,42 @@ XML-элемент: `<EventSubscription>`.
 
 | Свойство | Тип | Описание |
 |---|---|---|
-| `Source` | `v8:Type[]` | Типы объектов-источников (в формате `cfg:{Тип}.{Имя}`) |
+| `Source` | `v8:Type[]` / `v8:TypeSet[]` | Типы объектов-источников (в формате `cfg:{Тип}.{Имя}`) или наборы типов |
 | `Event` | enum | `BeforeWrite` \| `OnWrite` \| `AfterWrite` \| `BeforeDelete` \| `Posting` \| `UndoPosting` \| `FillCheckProcessing` и др. |
 | `Handler` | string | Обработчик вида `CommonModule.ИмяМодуля.ИмяПроцедуры` |
 
 Типы источников: `cfg:CatalogObject.Xxx`, `cfg:DocumentObject.Xxx`, `cfg:InformationRegisterRecordSet.Xxx`, `cfg:AccumulationRegisterRecordSet.Xxx` и др.
 
-**ChildObjects** отсутствует.
+**Варианты `Source`** (проверено на выгрузках 2.11). Кроме `<v8:Type>` объектов и наборов записей встречаются:
+- **типы менеджеров** — для событий менеджера (`FormGetProcessing`, `PresentationGetProcessing`, `PresentationFieldsGetProcessing`) и для констант: `cfg:DocumentManager.X`, `cfg:CatalogManager.X`, `cfg:ConstantValueManager.X`;
+- **`<v8:TypeSet>`** — набор типов: все объекты вида без имени (`cfg:CatalogObject`, `cfg:DocumentObject`, `cfg:ExchangePlanObject`, `cfg:ConstantValueManager`, `cfg:InformationRegisterRecordSet`, …) или определяемый тип `cfg:DefinedType.X`.
+
+`v8:Type` и `v8:TypeSet` могут идти в одном `Source` вперемешку.
+
+```xml
+<Source>
+    <v8:Type>cfg:DocumentManager.ЗаказПоставщику</v8:Type>
+    <v8:Type>cfg:DocumentManager.ЧекККМ</v8:Type>
+</Source>
+<Event>PresentationGetProcessing</Event>
+
+<Source>
+    <v8:TypeSet>cfg:ConstantValueManager</v8:TypeSet>
+</Source>
+<Event>BeforeWrite</Event>
+
+<Source>
+    <v8:TypeSet>cfg:DefinedType.МестоХраненияФункциональныхОпций</v8:TypeSet>
+</Source>
+```
+
+**InternalInfo** и **ChildObjects** отсутствуют.
 
 ---
 
 ## 24. HTTP-сервисы (HTTPServices)
 
-XML-элемент: `<HTTPService>`. Трёхуровневая вложенность: сервис → шаблон URL → метод.
+XML-элемент: `<HTTPService>`. Трёхуровневая вложенность: сервис → шаблон URL → метод. Секции `InternalInfo` нет (ни у сервиса, ни у дочерних объектов), `ChildObjects` есть.
 
 ### 24.1. Свойства
 
@@ -1641,7 +1867,7 @@ XML-элемент: `<HTTPService>`. Трёхуровневая вложенно
 
 ## 25. Веб-сервисы (WebServices)
 
-XML-элемент: `<WebService>`. Трёхуровневая вложенность: сервис → операция → параметр.
+XML-элемент: `<WebService>`. Трёхуровневая вложенность: сервис → операция → параметр. Секции `InternalInfo` нет, `ChildObjects` есть.
 
 ### 25.1. Свойства
 
@@ -1696,13 +1922,189 @@ XML-элемент: `<WebService>`. Трёхуровневая вложенно�
 
 ---
 
-## 26. Различия версий платформы
+## 26. Внешние источники данных (ExternalDataSources)
 
-### 26.1. Версия 2.17 → 2.20
+XML-элемент: `<ExternalDataSource>`. Двухуровневая вложенность: источник → таблица → поле,
+но **уровней каталогов только два**:
 
-Атрибут `version` корневого элемента `<MetaDataObject>`.
+```
+ExternalDataSources/PG.xml                          источник
+ExternalDataSources/PG/Tables/products.xml          таблица (поля — внутри этого файла)
+ExternalDataSources/PG/Tables/products/Ext/ManagerModule.bsl
+ExternalDataSources/PG/Tables/products/Forms/ФормаСписка.xml (+ Forms/<Форма>/Ext/Form.xml)
+```
 
-**Изменения в версии 2.20 (платформа 8.3.27):**
+Модули таблицы — `ObjectModule.bsl`, `RecordSetModule.bsl`, `ManagerModule.bsl`; в выгрузку попадают
+только непустые. Формы — как у справочника.
+
+**Параметров соединения в метаданных нет.** Строка соединения, пользователь, пароль и тип СУБД
+задаются в режиме «Предприятие» (стандартная функция «Управление внешними источниками данных») и
+хранятся в информационной базе. В конфигурации у источника всего четыре свойства.
+
+### 26.1. Свойства источника
+
+```xml
+<Properties>
+    <Name>PG</Name>
+    <Synonym>...</Synonym>
+    <Comment/>
+    <DataLockControlMode>AutomaticAndManaged</DataLockControlMode>
+</Properties>
+```
+
+`DataLockControlMode`: `Automatic` | `Managed` | `AutomaticAndManaged`. При конкретном значении
+одноимённое свойство таблицы игнорируется; `AutomaticAndManaged` отдаёт решение таблицам.
+
+### 26.2. ChildObjects источника: Table (именем) + Function (целиком)
+
+Смешанный список: таблицы перечислены **именами** (их содержимое — в отдельных файлах), функции
+лежат **полными узлами** прямо здесь.
+
+```xml
+<ChildObjects>
+    <Table>products</Table>
+    <Table>prices</Table>
+    <Function uuid="...">
+        <Properties>
+            <Name>total</Name>
+            <Synonym/>
+            <Comment/>
+            <ReturnValue>true</ReturnValue>
+            <Type>
+                <v8:Type>xs:decimal</v8:Type>
+                <v8:NumberQualifiers>...</v8:NumberQualifiers>
+            </Type>
+            <ExpressionInDataSource>public.f_total(&amp;1, &amp;2)</ExpressionInDataSource>
+        </Properties>
+    </Function>
+</ChildObjects>
+```
+
+Свойств у функции шесть. **Параметров как объектов метаданных не существует**: формальные параметры
+записываются прямо в выражении как `&1`, `&2`; необязательные — в фигурных скобках (`f(&1{, &2})`),
+переменное число — `&n[]` (последним в списке). `ReturnValue=false` описывает процедуру, тогда
+`<Type/>` пуст.
+
+Куб (`<Cube>`) — четвёртый вид дочернего объекта источника, здесь не описан.
+
+### 26.3. Свойства таблицы
+
+38 свойств в фиксированном порядке:
+
+`Name`, `Synonym`, `Comment`, `TableType`, `NameInDataSource`, `ExpressionInDataSource`,
+`TableDataType`, `KeyFields`, `PresentationField`, `ParentField`, `UnfilledParentValue`,
+`Characteristics`, `UseStandardCommands`, `QuickChoice`, `InputByString`, `CreateOnInput`,
+`SearchStringModeOnInputByString`, `ChoiceDataGetModeOnInputByString`, `ChoiceHistoryOnInput`,
+`DefaultObjectForm`, `DefaultRecordForm`, `DefaultListForm`, `DefaultChoiceForm`,
+`ObjectPresentation`, `ExtendedObjectPresentation`, `RecordPresentation`,
+`ExtendedRecordPresentation`, `ListPresentation`, `ExtendedListPresentation`, `Explanation`,
+`IncludeHelpInContents`, `ReadOnly`, `TransactionsIsolationLevel`, `DataVersionField`, `EditType`,
+`BasedOn`, `DataLockFields`, `DataLockControlMode`.
+
+Специфичные для внешнего источника:
+
+| Свойство | Тип | Описание |
+|---|---|---|
+| `TableType` | enum | `Table` — реальная таблица или представление; `Expression` — табличная функция/выражение |
+| `NameInDataSource` | string | Имя физической таблицы. Три части: `<база>.<схема>.<таблица>`. У `TableType=Expression` — **пусто** |
+| `ExpressionInDataSource` | string | Выражение для `TableType=Expression`, напр. `public.f_by_parent(&1)`. Здесь имя базы **не указывается** |
+| `TableDataType` | enum | `ObjectData` — запись идентифицируется одним полем; `NonobjectData` — составным ключом |
+| `KeyFields` | список | Ключевые поля, `<xr:Field>` с полным путём |
+| `PresentationField` | скаляр | Поле представления (только `ObjectData`) |
+| `ParentField` | скаляр | Поле родителя для иерархии; тип поля должен быть ссылкой на эту же таблицу |
+| `UnfilledParentValue` | значение | Значение «нет родителя», типизировано (`xsi:type`) |
+| `ReadOnly` | boolean | Запрет записи. Платформа сама ставит `true` представлениям и таблицам вида `Expression` |
+| `TransactionsIsolationLevel` | enum | `Auto` \| `ReadUncommitted` \| `ReadCommitted` \| `RepeatableRead` \| `Serializable` |
+| `DataVersionField` | скаляр | Поле, растущее при каждой записи, — по нему ловится конкурентное изменение |
+| `DataLockFields` | список | Поля управляемой блокировки |
+
+`BasedOn`, `Characteristics`, `EditType`, представления и формы — как у справочника.
+
+**Признака незаполненного родителя отдельным узлом нет.** «NULL» против «Заданное значение»
+различаются формой самого `UnfilledParentValue`:
+
+```xml
+<UnfilledParentValue xsi:nil="true"/>              <!-- NULL -->
+<UnfilledParentValue xsi:type="xs:decimal">0</UnfilledParentValue>   <!-- Заданное значение -->
+```
+
+Тип значения — тип **ключевого** поля таблицы, а не ссылочный тип поля родителя.
+
+### 26.4. Скаляры против списков
+
+Путь внутри одинаковый, оборачивание разное:
+
+```xml
+<PresentationField>ExternalDataSource.PG.Table.products.Field.name</PresentationField>
+
+<KeyFields>
+    <xr:Field>ExternalDataSource.PG.Table.products.Field.id</xr:Field>
+</KeyFields>
+```
+
+Скаляры: `PresentationField`, `ParentField`, `DataVersionField`.
+Списки `<xr:Field>`: `KeyFields`, `InputByString`, `DataLockFields`.
+
+### 26.5. Поле таблицы
+
+26 свойств: канонический блок реквизита (см. §6.1) без `ChoiceFoldersAndItems`, `LinkByType`,
+`Indexing`, `Use`, `FullTextSearch`, `DataHistory`, плюс три своих в конце:
+
+| Свойство | Тип | Описание |
+|---|---|---|
+| `NameInDataSource` | string | Имя колонки. В одинарных кавычках попадает в SQL как есть, без них — экранируется двойными при спецсимволах |
+| `ReadOnly` | boolean | Поле не записывается (вычисляемые, автоинкрементные) |
+| `AllowNull` | boolean | Допускает `NULL`; в форме показывается как «Не заполнено» |
+
+Типы поля: `Число`, `Строка`, `Дата`, `Булево`, `УникальныйИдентификатор`, `ДвоичныеДанные` и
+ссылка на таблицу внешнего источника:
+
+```xml
+<Type><v8:Type>cfg:ExternalDataSourceTableRef.PG.products</v8:Type></Type>
+```
+
+Префикс корневой `cfg:` (объявлен в шапке `MetaDataObject`), квалификаторов у ссылки нет.
+
+**Составной тип платформой запрещён.** Документация «Руководства разработчика» (17.5.2.3.4)
+разрешает составной тип из Числа/Строки/Даты/Булева, но 8.3.24 отвергает загрузку:
+«Поле не может иметь составной тип».
+
+### 26.6. Расхождения Конфигуратора и загрузки XML
+
+Интерактивный редактор строже загрузчика. Измерено на 8.3.24.1691:
+
+| Ситуация | Конфигуратор | Загрузка XML |
+|---|---|---|
+| Таблица без `KeyFields` | ошибка «Не указано ни одного поля ключа» | принимает молча, обновление БД проходит |
+| Составной тип поля | галочки «Составной тип» нет | явная ошибка при загрузке |
+
+Первое означает, что валидатор не должен считать пустой ключ ошибкой: рабочие конфигурации с
+таблицами без ключа существуют.
+
+### 26.7. Что платформа заполняет сама
+
+Конструктор загрузки структуры из СУБД:
+
+- `TableDataType` — `ObjectData` при первичном ключе из одного поля, иначе `NonobjectData`;
+- `KeyFields` — из первичного ключа СУБД (у представления его нет → пусто);
+- `ReadOnly` таблицы — `true` для представлений и таблиц вида `Expression`;
+- `AllowNull` поля — из `NOT NULL` колонки;
+- ссылочный тип поля — из внешнего ключа СУБД;
+- имя объекта — `<база>_<схема>_<объект>` (точки заменяются подчёркиваниями).
+
+Кроме того, при задании `PresentationField` платформа добавляет это поле в `InputByString`.
+
+---
+
+## 27. Различия версий платформы
+
+### 27.1. Лестница версий
+
+Атрибут `version` корневого элемента `<MetaDataObject>` задаёт платформа, которой выгружают, — по одной версии формата на релиз платформы: 8.3.24 → `2.17`, 8.3.25 → `2.18`, 8.3.26 → `2.19`, 8.3.27 → `2.20`, 8.5 → `2.21`. От режима совместимости конфигурации он не зависит. Полная лестница, включая версии ниже проверенного диапазона, — [1c-configuration-spec.md §7.1](1c-configuration-spec.md#71-лестница-версий).
+
+**Версия 2.11** (по лестнице — платформа 8.3.18; проверено на выгрузках 2.11). Структура каталогов, пространства имён и состав секций те же, что в 2.17+; нет только элементов, появившихся позже (`TypeReductionMode`, `LineNumberLength` в выгрузках 2.11 не встречаются). Парсер не должен проверять значение `version` и должен одинаково принимать `2.11`–`2.21`, считая любой поздний элемент необязательным.
+
+**Изменения в версии 2.18 (платформа 8.3.25):**
 
 1. **TypeReductionMode** — новый элемент в каждом стандартном реквизите:
 
@@ -1713,7 +2115,21 @@ XML-элемент: `<WebService>`. Трёхуровневая вложенно�
 </xr:StandardAttribute>
 ```
 
-Значения: `TransformValues` (преобразовывать значения) | `Deny` (запретить).
+Свойство «Режим сокращения типа», три значения:
+
+| XML | В конфигураторе |
+|-----|-----------------|
+| `TransformValues` | Преобразовывать значения (по умолчанию) |
+| `DeleteData` | Удалять данные |
+| `Deny` | Запрещать |
+
+У измерений его пишут только регистры сведений. `DeleteData` в выгрузках редок (7 измерений на всю УТ 11.5.27, ни одного в БП) и принимается платформами 8.3.25–8.3.27 — тот же порог, что у самого свойства.
+
+Свойство именно новое: платформа 8.3.24 при загрузке молча его отбраковывает («Свойство не входит в состав объекта метаданных»), сообщая при этом об успехе.
+
+**Изменения в версии 2.19 (платформа 8.3.26):** новых элементов нет; изменилась только выгрузка ролей — право, совпадающее с `setForNewObjects`, больше не пишется (см. [1c-role-spec.md](1c-role-spec.md#версии-формата)).
+
+**Изменения в версии 2.20 (платформа 8.3.27):**
 
 2. **LineNumberLength** — длина поля номера строки в табличных частях:
 
@@ -1726,9 +2142,9 @@ XML-элемент: `<WebService>`. Трёхуровневая вложенно�
 </TabularSection>
 ```
 
-### 26.2. Стабильные элементы
+### 27.2. Стабильные элементы
 
-Между версиями 8.3.20 → 8.3.24 → 8.3.27:
+Между версиями 8.3.24 → 8.3.25 → 8.3.26 → 8.3.27:
 - Структура каталогов **без изменений**
 - Пространства имён **без изменений**
 - UUID объектов **сохраняются**
@@ -1736,7 +2152,7 @@ XML-элемент: `<WebService>`. Трёхуровневая вложенно�
 
 ---
 
-## 27. Сводная таблица: свойства по типам объектов
+## 28. Сводная таблица: свойства по типам объектов
 
 | Свойство | Cat | Doc | Enum | Const | InfoReg | AccReg | AcctReg | CalcReg | CoA | CoCT | CoCaT | BP | Task | EP | DJ | Rep | DP |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -1768,9 +2184,11 @@ XML-элемент: `<WebService>`. Трёхуровневая вложенно�
 
 Сокращения: Cat=Справочник, Doc=Документ, Const=Константа, InfoReg=РегСведений, AccReg=РегНакопления, AcctReg=РегБухгалтерии, CalcReg=РегРасчёта, CoA=ПланСчетов, CoCT=ПВХ, CoCaT=ПВР, BP=БизнесПроцесс, EP=ПланОбмена, DJ=ЖурналДокументов, Rep=Отчёт, DP=Обработка.
 
+Внешний источник данных в матрицу не вошёл: набор его свойств не пересекается с колонками (ни кода с наименованием, ни реквизитов, ни табличных частей — вместо них таблицы и поля). См. § 26.
+
 ---
 
-## 28. Формат ссылок на объекты метаданных
+## 29. Формат ссылок на объекты метаданных
 
 В свойствах типа `DefaultObjectForm`, `InputByString`, `RegisterRecords`, `DataLockFields` и др. используется формат ссылок:
 
@@ -1786,15 +2204,55 @@ XML-элемент: `<WebService>`. Трёхуровневая вложенно�
 {ВидОбъекта}.{ИмяОбъекта}.Resource.{ИмяРесурса}                # На ресурс регистра
 {ВидОбъекта}.{ИмяОбъекта}.AddressingAttribute.{Имя}            # На реквизит адресации
 {ВидОбъекта}.{ИмяОбъекта}.EnumValue.{ИмяЗначения}              # На значение перечисления
+ExternalDataSource.{Источник}.Table.{Таблица}                  # На таблицу внешнего источника
+ExternalDataSource.{Источник}.Table.{Таблица}.Field.{Поле}      # На поле таблицы
+ExternalDataSource.{Источник}.Table.{Таблица}.Form.{Форма}      # На форму таблицы
 ```
 
-Виды объектов в ссылках: `Catalog`, `Document`, `Enum`, `InformationRegister`, `AccumulationRegister`, `AccountingRegister`, `CalculationRegister`, `ChartOfAccounts`, `ChartOfCharacteristicTypes`, `ChartOfCalculationTypes`, `BusinessProcess`, `Task`, `ExchangePlan`, `DocumentJournal`, `Report`, `DataProcessor`, `CommonForm`, `CommonPicture`, `SessionParameter`, `Constant`.
+Виды объектов в ссылках: `Catalog`, `Document`, `Enum`, `InformationRegister`, `AccumulationRegister`, `AccountingRegister`, `CalculationRegister`, `ChartOfAccounts`, `ChartOfCharacteristicTypes`, `ChartOfCalculationTypes`, `BusinessProcess`, `Task`, `ExchangePlan`, `DocumentJournal`, `Report`, `DataProcessor`, `CommonForm`, `CommonPicture`, `SessionParameter`, `Constant`, `ExternalDataSource`.
+
+Ссылки на внешний источник — единственные **шестичастные**: между видом и подчинённой сущностью стоит имя источника. Разбор с конца (как в ролях) на них не работает — считать надо с начала.
 
 ---
 
-## 29. Кодировка
+## 30. GeneratedType категории
 
-Все XML-файлы используют кодировку UTF-8 с BOM (байты `EF BB BF`):
+Каждый объект метаданных содержит блок `<InternalInfo>` с элементами `<GeneratedType>`, описывающими платформенные типы. Ниже — эталонная таблица категорий по типам объектов (источник: выгрузки ACC 8.3.24, ERP 8.3.24).
+
+| Тип объекта | Категории |
+|---|---|
+| Catalog | Object, Ref, Selection, List, Manager |
+| Document | Object, Ref, Selection, List, Manager |
+| Enum | Ref, Manager, List |
+| Constant | Manager, ValueManager, ValueKey |
+| InformationRegister | Record, Manager, Selection, List, RecordSet, RecordKey, RecordManager |
+| AccumulationRegister | Record, Manager, Selection, List, RecordSet, RecordKey |
+| AccountingRegister | Record, ExtDimensions, RecordSet, RecordKey, Selection, List, Manager |
+| CalculationRegister | Record, Manager, Selection, List, RecordSet, RecordKey |
+| ChartOfAccounts | Object, Ref, Selection, List, Manager |
+| ChartOfCharacteristicTypes | Object, Ref, Selection, List, Characteristic, Manager |
+| ChartOfCalculationTypes | Object, Ref, Selection, List, Manager, DisplacingCalculationTypes, DisplacingCalculationTypesRow, BaseCalculationTypes, BaseCalculationTypesRow, LeadingCalculationTypes, LeadingCalculationTypesRow |
+| BusinessProcess | Object, Ref, Selection, List, Manager, RoutePointRef |
+| Task | Object, Ref, Selection, List, Manager |
+| ExchangePlan | Object, Ref, Selection, List, Manager (+ ThisNode как отдельный UUID-элемент) |
+| DocumentJournal | Selection, List, Manager |
+| Report | Object, Manager |
+| DataProcessor | Object, Manager |
+| DefinedType | DefinedType |
+| ExternalDataSource | Manager, TablesManager, CubesManager |
+| ExternalDataSource → Table | Manager, Object, Ref, List, Record, RecordSet, RecordKey, RecordManager |
+
+Формат `name` в XML: `{Prefix}.{ObjectName}`, где Prefix = `{MetaType}{Category}` (например `CatalogObject.Номенклатура`, `AccountingRegisterExtDimensions.Хозрасчетный`).
+
+Исключение — таблица внешнего источника: имя **трёхчастное**, `{Prefix}.{Источник}.{Таблица}` (`ExternalDataSourceTableRef.PG.products`), а префикс строится от `ExternalDataSourceTable`, а не от имени вида. У `<Field>` и `<Function>` блока `InternalInfo` нет вовсе — только атрибут `uuid`.
+
+Примечание: TabularSection/TabularSectionRow генерируются динамически для каждой табличной части. ChartOfAccounts может иметь условные ExtDimensionTypes/ExtDimensionTypesRow (зависит от наличия `extDimensionTypes`).
+
+---
+
+## 31. Кодировка
+
+Все XML-файлы используют кодировку UTF-8 с BOM (байты `EF BB BF`). BOM есть и в выгрузках 2.11 (проверено: дескрипторы объектов, `Predefined.xml`, `Content.xml`, `Form.xml`), это не признак новых версий; перевод строки в выгрузках 2.11 — CRLF. Парсер должен принимать файл как с BOM, так и без него:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>

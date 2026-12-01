@@ -33,6 +33,22 @@ CommonForms/
         Module.bsl
 ```
 
+Отклонения от этой схемы (проверено на выгрузках 2.11, 4343 управляемые формы):
+
+- **`Module.bsl` может отсутствовать** — у формы без кода нет ни файла, ни каталога `Ext/Form/` (643 формы: BUH 227, And 180, УПП 172, HelpDesk 62). Парсер не должен считать это ошибкой.
+- **Справка формы** — рядом с `Form.xml` лежат `Ext/Help.xml` (корень `<Help xmlns="http://v8.1c.ru/8.3/xcf/extrnprops">` со списком `<Page>ru</Page>`…) и каталог `Ext/Help/` со страницами `<язык>.html` (815 форм). Формат — [1c-help-spec.md](1c-help-spec.md).
+- **Встроенные картинки элементов** — `Ext/Form/Items/<ИмяЭлемента>/<Свойство>.<ext>` (`Picture.png`, `ValuesPicture.png`, `RowsPicture.png`, `HeaderPicture.png`, `ChoiceButtonPicture.bmp`; встречены `.png`, `.gif`, `.bmp`). В `Form.xml` на такой файл ссылается `<xr:Abs>Picture.png</xr:Abs>` вместо `<xr:Ref>` (см. §12).
+
+```
+ИмяФормы/Ext/
+  Form.xml
+  Help.xml                       ← необязательный
+  Help/ru.html                   ← необязательный
+  Form/
+    Module.bsl                   ← необязательный
+    Items/<Элемент>/Picture.png  ← необязательный
+```
+
 ### Метаданные формы — шаблон
 
 #### Форма объекта (Document, Catalog, DataProcessor, Report, ...)
@@ -144,15 +160,51 @@ CommonForms регистрируются в `Configuration.xml`:
 | Catalog | DefaultObjectForm, DefaultFolderForm, DefaultListForm, DefaultChoiceForm, DefaultFolderChoiceForm |
 | ChartOfCharacteristicTypes | DefaultObjectForm, DefaultFolderForm, DefaultListForm, DefaultChoiceForm, DefaultFolderChoiceForm |
 | ChartOfAccounts | DefaultObjectForm, DefaultListForm, DefaultChoiceForm |
+| ChartOfCalculationTypes | DefaultObjectForm, DefaultListForm, DefaultChoiceForm |
 | DataProcessor | DefaultForm |
 | Report | DefaultForm |
+| ExternalDataProcessor | DefaultForm |
+| ExternalReport | DefaultForm |
 | InformationRegister | DefaultRecordForm, DefaultListForm |
+| AccumulationRegister | DefaultListForm |
+| AccountingRegister | DefaultListForm |
+| CalculationRegister | DefaultListForm |
+| DocumentJournal | DefaultForm |
+| Enum | DefaultListForm, DefaultChoiceForm |
+| FilterCriterion | DefaultForm |
+| SettingsStorage | DefaultSaveForm, DefaultLoadForm |
 | ExchangePlan | DefaultObjectForm, DefaultListForm, DefaultChoiceForm |
 | BusinessProcess | DefaultObjectForm, DefaultListForm, DefaultChoiceForm |
 | Task | DefaultObjectForm, DefaultListForm, DefaultChoiceForm |
+| Constant | DefaultForm — но собственных форм у константы нет, свойство указывает на общую форму |
+| Table | DefaultObjectForm, DefaultRecordForm, DefaultListForm, DefaultChoiceForm |
 | CommonForm | — (регистрируется в Configuration.xml, нет DefaultForm) |
 
 > Report.DefaultForm может указывать на общую форму: `CommonForm.ФормаОтчета`.
+
+#### Главный реквизит формы по назначению
+
+Главный реквизит (`<MainAttribute>true</MainAttribute>`) задаёт вид формы. `{Имя}` — имя объекта.
+
+| Назначение | Свойство объекта | Главный реквизит | Для каких типов |
+|------------|------------------|------------------|-----------------|
+| Форма объекта | DefaultObjectForm | `{Тип}Object.{Имя}` | Catalog, Document, ChartOfAccounts, ChartOfCharacteristicTypes, ChartOfCalculationTypes, ExchangePlan, BusinessProcess, Task, Table |
+| Форма обработки/отчёта | DefaultForm | `{Тип}Object.{Имя}` | DataProcessor, Report, ExternalDataProcessor, ExternalReport |
+| Форма группы | DefaultFolderForm | `{Тип}Object.{Имя}` | Catalog, ChartOfCharacteristicTypes |
+| Форма списка | DefaultListForm (у DocumentJournal и FilterCriterion — DefaultForm) | `DynamicList` + `MainTable` | все типы со списком |
+| Форма выбора | DefaultChoiceForm | `DynamicList` + `MainTable` | Catalog, Document, ChartOf*, ExchangePlan, BusinessProcess, Task, Enum |
+| Форма выбора группы | DefaultFolderChoiceForm | `DynamicList` + `MainTable` | Catalog, ChartOfCharacteristicTypes |
+| Форма записи | DefaultRecordForm | `InformationRegisterRecordManager.{Имя}` или `ExternalDataSourceTableRecordManager.{Источник}.{Имя}` | InformationRegister, Table |
+| Форма набора записей | — (свойства нет) | `{Тип}RecordSet.{Имя}` | все регистры |
+| Форма сохранения/загрузки настроек | DefaultSaveForm / DefaultLoadForm | нет | SettingsStorage |
+| Произвольная форма | — (свойства нет) | нет | любой тип с собственными формами |
+
+> Формы без главного реквизита («произвольные») — обычное дело, а не полуфабрикат: на acc+erp это
+> 907 форм справочников, 941 форма документов, 3482 формы отчётов.
+>
+> У формы набора записей нет свойства, которым её можно назначить основной, — сама форма при этом
+> допустима. У регистров накопления и бухгалтерии `{Тип}RecordSet` как главный реквизит в типовых
+> не встречается: их формы — списки.
 
 ---
 
@@ -182,7 +234,39 @@ CommonForms регистрируются в `Configuration.xml`:
 </Form>
 ```
 
-Все 17 namespace-деклараций **идентичны** во всех формах конфигурации. Атрибут `version` всегда `"2.17"`.
+Набор namespace-деклараций на `<Form>` **не фиксирован** и зависит от версии формата: в 2.17 их 17, а в выгрузках 2.11 — 16, без `dcssch` (проверено на выгрузках 2.11: все 4343 формы пяти конфигураций). Внутри одной выгрузки набор одинаков, но парсер не должен опираться ни на число деклараций, ни на конкретные префиксы — **разрешать имена только по URI** (как это делает любой namespace-aware XML-парсер).
+
+Атрибут `version` одинаков во всей выгрузке и определяется платформой выгрузки — по одной версии на релиз (см. [1c-configuration-spec.md §7.1](1c-configuration-spec.md#71-лестница-версий)); примеры ниже приведены для `2.17`, в старых выгрузках встречается `version="2.11"`. Парсер должен принимать **любое** значение `version` (отличия версий — в составе необязательных элементов, а не в структуре).
+
+### Локальные объявления префиксов
+
+Помимо корневых, префиксы объявляются **локально** — на `<v8:Type>` (где бы он ни стоял, в т.ч. в колонках) и на `<Settings>` реквизита, для типов, чьих схем нет в корневом наборе (проверено на выгрузках 2.11):
+
+| Префикс | URI | Где | Тип |
+|---------|-----|-----|-----|
+| `mxl` | `http://v8.1c.ru/8.2/data/spreadsheet` | `v8:Type`, `Settings` | `mxl:SpreadsheetDocument` |
+| `fd` | `http://v8.1c.ru/8.2/data/formatted-document` | `v8:Type` | `fd:FormattedDocument` |
+| `pl` | `http://v8.1c.ru/8.3/data/planner` | `v8:Type`, `Settings` | `pl:Planner` |
+| `dcsdet` | `http://v8.1c.ru/8.1/data-composition-system/details` | `v8:Type` | `dcsdet:DetailsProcessDescription` |
+| `d5p1` | `http://v8.1c.ru/8.2/data/chart` | `v8:Type` | `d5p1:Chart`, `d5p1:GanttChart` |
+| `d5p1` | `http://v8.1c.ru/8.1/data/txtedt` | `v8:Type` | `d5p1:TextDocument` |
+| `d5p1` | `http://v8.1c.ru/8.2/data/graphscheme` | `v8:Type` | `d5p1:FlowchartContextType` |
+| `d4p1` | `http://v8.1c.ru/8.2/data/chart` | `Settings` | `xsi:type="d4p1:Chart"`, `d4p1:GanttChart` |
+
+```xml
+<Attribute name="Диаграмма" id="12">
+  <Type>
+    <v8:Type xmlns:d5p1="http://v8.1c.ru/8.2/data/chart">d5p1:Chart</v8:Type>
+  </Type>
+  <Settings xmlns:d4p1="http://v8.1c.ru/8.2/data/chart" xsi:type="d4p1:Chart">
+    <d4p1:seriesCurId>51</d4p1:seriesCurId>
+    ...
+```
+
+Следствия для парсера:
+- **один префикс — разные URI**: `d5p1` в одной форме означает диаграмму, в другой — текстовый документ или графическую схему;
+- **один URI — разные префиксы**: схема диаграммы приходит и как `d5p1`, и как `d4p1`;
+- значения `xsi:type` и текст `<v8:Type>` (QName в тексте!) нужно разрешать по декларациям в области видимости **этого** элемента, а не по таблице префиксов корня.
 
 ### Назначение namespace-префиксов
 
@@ -202,7 +286,7 @@ CommonForms регистрируются в `Configuration.xml`:
 | `app` | `http://v8.1c.ru/8.2/managed-application/core` | Ядро управляемого приложения |
 | `lf` | `http://v8.1c.ru/8.2/managed-application/logform` | Формы управляемого приложения |
 | `dcscor` | `http://v8.1c.ru/8.1/data-composition-system/core` | СКД — ядро |
-| `dcssch` | `http://v8.1c.ru/8.1/data-composition-system/schema` | СКД — схема |
+| `dcssch` | `http://v8.1c.ru/8.1/data-composition-system/schema` | СКД — схема (в 2.11 на `<Form>` не объявлен) |
 | `dcsset` | `http://v8.1c.ru/8.1/data-composition-system/settings` | СКД — настройки |
 | `ent` | `http://v8.1c.ru/8.1/data/enterprise` | Данные предприятия |
 
@@ -212,22 +296,51 @@ CommonForms регистрируются в `Configuration.xml`:
 
 ```
 <Form>
-  ┌─ Свойства формы (необязательные, в произвольном порядке)
+  ┌─ Свойства формы (необязательные) — часть до <CommandSet>, часть после
   ├─ <CommandSet>           — исключённые стандартные команды
+  ├─ …продолжение свойств формы (AutoTime, UsePostingMode, RepostOnWrite, ReportResult…)
   ├─ <AutoCommandBar>       — главная командная панель (обязательный, id="-1")
   ├─ <Events>               — обработчики событий формы
   ├─ <ChildItems>           — дерево UI-элементов
   ├─ <Attributes>           — реквизиты формы
+  ├─ <Commands>             — пользовательские команды
   ├─ <Parameters>           — параметры открытия формы
-  └─ <Commands>             — пользовательские команды
+  └─ <CommandInterface>     — командный интерфейс формы (§11, подраздел CommandInterface)
 </Form>
+```
+
+Порядок **строгий**, а не произвольный: на 30223 формах корпуса (ERP, УТ, УНФ 8.5, БП, общие
+формы) не встретилось ни одной пары элементов, идущей в разном порядке в разных формах.
+
+Важно: `<CommandSet>` стоит **в середине блока свойств**, а не перед ним — свойства есть и до, и
+после него. У всех 794 форм документов ERP с `CommandSet` он предшествует `AutoCommandBar`, а
+`AutoTime`/`UsePostingMode`/`RepostOnWrite` идут **после** `CommandSet`.
+
+Надёжная граница между свойствами и структурными секциями — **`<AutoCommandBar>`**: он присутствует
+в 100% форм корпуса, и ни одно свойство никогда не стоит после него. Код, отделяющий свойства от
+структуры, должен опираться на него, а не на «первую встреченную секцию».
+
+Полный наблюдаемый порядок:
+
+```
+Title · Width · Height · WindowOpeningMode · EnterKeyBehavior · AutoSaveDataInSettings ·
+SaveDataInSettings · SaveWindowSettings · SettingsStorage · AutoTitle · AutoURL · Group ·
+ChildItemsWidth · ChildrenAlign · HorizontalSpacing · Scale · VerticalSpacing · HorizontalAlign ·
+VerticalAlign · AutoFillCheck · Customizable · Enabled · CommandBarLocation · VerticalScroll ·
+ScalingMode · ConversationsRepresentation · MobileDeviceCommandBarContent · ScaleVariant ·
+CommandSet · GroupList · ShowTitle · CreateButtonsGroupPicture · CreateButtonsGroupTitle ·
+ShowCloseButton · CollapseItemsByImportanceVariant · WindowViewMode · ShowCommandBar · AutoTime ·
+ReportResult · DetailsData · ReportFormType · UseForFoldersAndItems · UsePostingMode ·
+RepostOnWrite · VariantAppearance · AutoShowState · CustomSettingsFolder · ReportResultViewMode ·
+ViewModeApplicationOnSetReportResult · AutoCommandBar · Events · ChildItems · Attributes ·
+Commands · Parameters · CommandInterface
 ```
 
 ---
 
 ## 3. Свойства формы
 
-Прямые дочерние элементы `<Form>` (все необязательные, указываются до `<CommandSet>`/`<AutoCommandBar>`):
+Прямые дочерние элементы `<Form>` — все необязательные, порядок между ними фиксирован (см. §2):
 
 ### Общие свойства (все типы форм)
 
@@ -258,8 +371,8 @@ CommonForms регистрируются в `Configuration.xml`:
 
 | Элемент | Значения | Описание |
 |---------|----------|----------|
-| `<AutoTime>` | `CurrentOrLast`, `Current`, `Last` | Управление временем документа |
-| `<UsePostingMode>` | `Auto`, `Postings`, `Movements` | Режим проведения |
+| `<AutoTime>` | `CurrentOrLast`, `DontUse`, `Current`, `Last` | Управление временем документа. В корпусе встречаются только `CurrentOrLast` и `DontUse` |
+| `<UsePostingMode>` | `Auto`, `Regular` | Режим проведения |
 | `<RepostOnWrite>` | `true`/`false` | Перепроведение при записи |
 
 ### Свойства справочников (Catalogs, ChartsOfAccounts)
@@ -274,7 +387,7 @@ CommonForms регистрируются в `Configuration.xml`:
 |---------|----------|----------|
 | `<ReportResult>` | string | Имя реквизита результата (`Результат`) |
 | `<DetailsData>` | string | Имя реквизита расшифровки (`ДанныеРасшифровки`) |
-| `<ReportFormType>` | `Main`, `Settings`, `Choice` | Тип формы отчёта |
+| `<ReportFormType>` | `Main`, `Settings`, `Variant` | Тип формы отчёта |
 | `<AutoShowState>` | `Auto`, `Show`, `Hide` | Автоотображение состояния |
 | `<ReportResultViewMode>` | `Auto`, `Table`, `Spreadsheet` | Режим отображения результата |
 | `<ViewModeApplicationOnSetReportResult>` | `Auto`, `Always`, `Never` | Применение режима |
@@ -399,10 +512,14 @@ ChildItems
 │   └── ChildItems
 │       └── Page        → содержит любые элементы
 │           └── ChildItems
-├── Table               → содержит колонки (InputField, LabelField, CheckBoxField, PictureField)
+├── Table               → содержит колонки (InputField, LabelField, CheckBoxField, PictureField, ColumnGroup)
 │   └── ChildItems
-├── CommandBar          → содержит Button, ButtonGroup, Popup
+│       └── ColumnGroup → группа колонок, содержит колонки и вложенные ColumnGroup (§8.15)
+│           └── ChildItems
+├── CommandBar          → содержит Button, ButtonGroup, Popup, *Addition
 │   └── ChildItems
+├── SearchStringAddition / SearchControlAddition / ViewStatusAddition
+│                       (лист; вынесенное дополнение таблицы, §8.16)
 ├── InputField          (лист)
 ├── LabelField          (лист)
 ├── CheckBoxField       (лист)
@@ -415,7 +532,16 @@ ChildItems
 
 ### 7.2. Общие свойства всех элементов
 
-Каждый UI-элемент имеет атрибуты `name` (string) и `id` (int). Кроме того, большинство элементов поддерживают:
+Каждый UI-элемент имеет атрибуты `name` (string) и `id` (int). Третий возможный XML-**атрибут** открывающего тега — `DisplayImportance` (важность отображения для адаптивной раскладки на узких экранах):
+
+```xml
+<ButtonGroup name="ГруппаРаботаВТаблице" id="557" DisplayImportance="Usual">
+<TrackBarField name="Прогресс" id="731" DisplayImportance="VeryHigh">
+```
+
+Это именно атрибут, а не дочерний тег `<DisplayImportance>` (дочернего тега в выгрузках нет). Значения: `VeryHigh`, `High`, `Usual`, `Low`, `VeryLow`; на выгрузках 2.11 встречены только `Usual` (88, у `ButtonGroup`) и `VeryHigh` (19: `UsualGroup`, `Table`, `CommandBar`, `Page`, `TrackBarField`, `HTMLDocumentField`). Значения `Normal` нет. Отсутствие атрибута — важность по умолчанию.
+
+Кроме того, большинство элементов поддерживают:
 
 | Свойство | Тип | Описание |
 |----------|-----|----------|
@@ -478,7 +604,8 @@ ChildItems
   <TextColor>style:...</TextColor>
   <TitleTextColor>style:...</TitleTextColor>
   <EnableContentChange>true | false</EnableContentChange>
-  <ControlRepresentation>Picture | Text</ControlRepresentation>
+  <!-- Отображение управления свёрткой у Behavior=Collapsible; TitleHyperlink — по умолчанию (не сериализуется) -->
+  <ControlRepresentation>TitleHyperlink | Picture</ControlRepresentation>
 
   <ChildItems>...</ChildItems>
 </UsualGroup>
@@ -649,9 +776,16 @@ ChildItems
   <!-- Служебные элементы -->
   <ContextMenu name="..." id="..."/>
   <AutoCommandBar name="..." id="..."/>
-  <SearchStringAddition name="..." id="..."/>
-  <ViewStatusAddition name="..." id="..."/>
-  <SearchControlAddition name="..." id="..."/>
+  <SearchStringAddition name="..." id="...">
+    <AdditionSource>
+      <Item>ИмяЭтойТаблицы</Item>
+      <Type>SearchStringRepresentation</Type>
+    </AdditionSource>
+    <ContextMenu name="..." id="..."/>
+    <ExtendedTooltip name="..." id="..."/>
+  </SearchStringAddition>
+  <ViewStatusAddition name="..." id="...">       <!-- AdditionSource/Type = ViewStatusRepresentation -->
+  <SearchControlAddition name="..." id="...">    <!-- AdditionSource/Type = SearchControl -->
 
   <!-- Колонки -->
   <ChildItems>
@@ -779,7 +913,7 @@ ChildItems
   <TitleLocation>Left | Right | Top | Bottom | None</TitleLocation>
   <TitleTextColor>style:...</TitleTextColor>
   <PasswordMode>true | false</PasswordMode>
-  <Hyperlink>true | false</Hyperlink>
+  <Hiperlink>true | false</Hiperlink>   <!-- именно Hiperlink: опечатка 1С, только у LabelField -->
 
   <TextColor>style:... | web:... | win:...</TextColor>
   <BackColor>style:... | web:... | win:...</BackColor>
@@ -791,6 +925,8 @@ ChildItems
   </Events>
 </LabelField>
 ```
+
+> Режим гиперссылки у `LabelField` сериализуется тегом **`<Hiperlink>`** (опечатка платформы), а у `LabelDecoration`, `PictureDecoration` и `PictureField` — правильным `<Hyperlink>`. Проверено на выгрузках 2.11: `LabelField` — только `Hiperlink` (316), остальные — только `Hyperlink` (726 / 241 / 18). Парсер должен различать теги по владельцу, а не «исправлять» опечатку.
 
 ### 8.11. CheckBoxField — флажок
 
@@ -810,7 +946,7 @@ ChildItems
 ### 8.12. PictureDecoration — декоративная картинка
 
 ```xml
-<PictureDecoration name="..." id="...">
+<PictureDecoration name="..." id="..." DisplayImportance="VeryHigh | High | Usual | Low | VeryLow">  <!-- атрибут необязателен, §7.2 -->
   <Picture>
     <xr:Ref>StdPicture.Name | CommonPicture.Name</xr:Ref>
     <xr:LoadTransparent>true | false</xr:LoadTransparent>
@@ -819,7 +955,6 @@ ChildItems
   <NonselectedPictureText>текст</NonselectedPictureText>
   <Hyperlink>true | false</Hyperlink>
   <FileDragMode>AsFile | AsFileRef</FileDragMode>
-  <DisplayImportance>Auto | VeryLow | Low | Normal | High | VeryHigh</DisplayImportance>
 
   <Border width="N">
     <v8ui:style xsi:type="v8ui:ControlBorderType">WithoutBorder | WithBorder</v8ui:style>
@@ -842,6 +977,7 @@ ChildItems
   </ValuesPicture>
   <Zoomable>true | false</Zoomable>
   <NonselectedPictureText>текст</NonselectedPictureText>
+  <Hyperlink>true | false</Hyperlink>
   <FileDragMode>AsFile | AsFileRef</FileDragMode>
 
   <Border width="N">
@@ -876,6 +1012,56 @@ ChildItems
 </CalendarField>
 ```
 
+### 8.15. ColumnGroup — группа колонок таблицы
+
+Контейнер колонок внутри `<ChildItems>` таблицы; допускает вложенные `ColumnGroup` (проверено на выгрузках 2.11: 1558 групп, из них 1229 — прямо в `Table`, 329 — в другой `ColumnGroup`).
+
+```xml
+<ColumnGroup name="ГруппаКолонок" id="85">
+  <Title>...</Title>                           <!-- multilang, необязательный -->
+  <ToolTip>...</ToolTip>
+  <Group>InCell</Group>                        <!-- InCell | Horizontal | (Vertical); может отсутствовать -->
+  <ShowInHeader>true | false</ShowInHeader>
+  <ExtendedTooltip name="ГруппаКолонокExtendedTooltip" id="86"/>
+  <ChildItems>
+    <CheckBoxField name="ДеревоПодсистемИспользование" id="69">...</CheckBoxField>
+    <InputField name="ДеревоПодсистемПредставление" id="61">...</InputField>
+    <!-- колонки: InputField, LabelField, CheckBoxField, PictureField; ColumnGroup -->
+  </ChildItems>
+</ColumnGroup>
+```
+
+`<Group>`: `InCell` — колонки в одной ячейке (546), `Horizontal` — рядом под общей шапкой (400); тег отсутствует у 612 групп (значение по умолчанию — вертикальная группа). `Vertical` явно в выгрузках 2.11 не встречен. Встречаются также `Width`, `HorizontalStretch`, `VerticalStretch`, `ReadOnly`, `Visible`, `UserVisible`, `EnableContentChange`, `TitleFont`, `FixingInTable`, `HeaderHorizontalAlign`, `ToolTipRepresentation`, `ShowTitle`. `ContextMenu` у группы колонок нет.
+
+### 8.16. SearchStringAddition / SearchControlAddition / ViewStatusAddition — дополнения таблицы
+
+Дополнения — элементы отображения строки поиска, управления поиском и состояния просмотра таблицы. Встречаются в двух местах:
+
+1. **Внутри `<Table>`** (§8.4) — у каждой таблицы все три, всегда с `<AdditionSource>`, указывающим на саму таблицу.
+2. **Самостоятельным элементом** в `<ChildItems>` командной панели (`CommandBar`, `AutoCommandBar`) или группы (`UsualGroup`, `Page`) — дополнение, вынесенное из таблицы в другое место формы (проверено на выгрузках 2.11: 62 элемента).
+
+```xml
+<SearchStringAddition name="ДополнениеСтрокаПоиска" id="224">
+  <AdditionSource>
+    <Item>Список</Item>                        <!-- имя таблицы-источника -->
+    <Type>SearchStringRepresentation</Type>
+  </AdditionSource>
+  <Title>...</Title>
+  <Width>20</Width>
+  <HorizontalStretch>false</HorizontalStretch>
+  <ContextMenu name="ДополнениеСтрокаПоискаКонтекстноеМеню" id="225"/>
+  <ExtendedTooltip name="ДополнениеСтрокаПоискаРасширеннаяПодсказка" id="226"/>
+</SearchStringAddition>
+```
+
+| Элемент | `AdditionSource/Type` |
+|---------|-----------------------|
+| `SearchStringAddition` | `SearchStringRepresentation` |
+| `SearchControlAddition` | `SearchControl` |
+| `ViewStatusAddition` | `ViewStatusRepresentation` |
+
+`<AdditionSource>` всегда содержит ровно `<Item>` и `<Type>` в этом порядке и идёт первым дочерним элементом (до него может стоять лишь редкое свойство вроде `Enabled` или `ToolTipRepresentation`). Остальные свойства — как у поля (`Title`, `Width`, `MaxWidth`, `HorizontalStretch`, `HorizontalLocation`, …), затем `ContextMenu` и `ExtendedTooltip`.
+
 ---
 
 ## 9. Attributes — реквизиты формы
@@ -885,17 +1071,53 @@ ChildItems
   <Attribute name="ИмяРеквизита" id="N">
     <Title>...</Title>                          <!-- multilang, необязательный -->
     <ToolTip>...</ToolTip>                      <!-- multilang, необязательный -->
-    <Type>...</Type>                            <!-- определение типа -->
+    <Type>...</Type>                            <!-- определение типа (обязательный, может быть <Type/>) -->
+    <View>                                      <!-- просмотр по ролям (xr-флаг) -->
+      <xr:Common>false</xr:Common>
+      <xr:Value name="Role.ПолныеПрава">true</xr:Value>
+    </View>
+    <Edit>...</Edit>                            <!-- редактирование по ролям, формат как у View -->
     <MainAttribute>true</MainAttribute>         <!-- основной реквизит формы -->
     <SavedData>true</SavedData>                 <!-- сохраняемые данные -->
-    <FillChecking>Show | DontShow</FillChecking>  <!-- проверка заполнения -->
-    <UseAlwaysAttributes>true</UseAlwaysAttributes>
-    <Columns>...</Columns>                      <!-- для ValueTable/ValueTree -->
+    <FillCheck>ShowError</FillCheck>            <!-- проверка заполнения -->
+    <UseAlways>                                 <!-- поля, читаемые всегда -->
+      <Field>Список.Ref</Field>
+      <Field>Список.РаскрашиватьЖелтым</Field>
+    </UseAlways>
+    <Save>                                      <!-- сохраняемые в настройках поля -->
+      <Field>Организация</Field>
+    </Save>
+    <FunctionalOptions>
+      <Item>FunctionalOption.РаботаВМоделиСервиса</Item>
+    </FunctionalOptions>
+    <Columns>...</Columns>                      <!-- для ValueTable/ValueTree, §9.3 -->
+    <Settings xsi:type="...">...</Settings>     <!-- настройки типа: DynamicList, диаграмма, табл. документ, §9.4 -->
   </Attribute>
+  <ConditionalAppearance>...</ConditionalAppearance>  <!-- условное оформление формы, последним -->
 </Attributes>
 ```
 
+Порядок и значения дочерних элементов `<Attribute>` (проверено на выгрузках 2.11, 29547 реквизитов):
+
+`Title` · `Type` · `View` · `Edit` · `MainAttribute` · `SavedData` · `FillCheck` / `UseAlways` · `Save` · `FunctionalOptions` · `Columns` / `Settings`
+
+| Элемент | Содержимое | Примечание |
+|---------|-----------|------------|
+| `<FillCheck>` | `ShowError` | Единственное значение. Тега `<FillChecking>` в форме **нет** (304 реквизита с `FillCheck`) |
+| `<UseAlways>` | список `<Field>Реквизит.Поле</Field>` | Тега `<UseAlwaysAttributes>` **нет**. Путь — от имени реквизита (`Список.Ref`, `Объект.ТекстХранилище`); у полей запроса динамического списка возможен префикс `~` (`~Список.ЭтоПапка`) |
+| `<Save>` | список `<Field>Путь</Field>` | Поля реквизита, сохраняемые в настройках формы (ср. свойство формы `SaveDataInSettings`) |
+| `<FunctionalOptions>` | список `<Item>FunctionalOption.Имя</Item>` | Вместо имени встречается голый GUID (11) и пустой `<Item/>` (9) — парсер должен это выдерживать |
+| `<View>`, `<Edit>` | `<xr:Common>bool</xr:Common>` + 0..N `<xr:Value name="Role.Имя">bool</xr:Value>` | `name` бывает голым GUID роли или пустой строкой |
+| `<Settings>` | зависит от `xsi:type` | `DynamicList` (§9.4), `v8:TypeDescription`, `mxl:SpreadsheetDocument`, `d4p1:Chart`, `d4p1:GanttChart`, `pl:Planner` — с локальными префиксами (§1) |
+
+`<ConditionalAppearance>` — не реквизит, а условное оформление элементов формы; стоит **внутри `<Attributes>` последним**, после всех `<Attribute>` (341 форма). Содержимое — элементы `dcsset:item` в грамматике СКД (см. [1c-dcs-spec.md](1c-dcs-spec.md)). Парсер, перебирающий детей `<Attributes>` как реквизиты, должен его пропускать.
+
 ### 9.1. Система типов
+
+Перечни ниже — самые полные в документации и НЕ только про формы: те же имена стоят в `<v8:Type>`
+любого объекта метаданных. Набор доступных типов зависит от владельца: у реквизита, хранимого в базе,
+это скаляры + ссылочные + ОпределяемыйТип/Характеристика; у реквизита обработки или формы — ещё и рантайм-типы
+из таблиц `v8:*`, `v8ui:*`, `dcs*:*` и системные перечисления `ent:*`.
 
 #### Примитивные типы (xs:*)
 
@@ -958,7 +1180,19 @@ ChildItems
 | `cfg:BusinessProcessRef.<Имя>` | — | Ссылка на бизнес-процесс |
 | `cfg:TaskRef.<Имя>` | — | Ссылка на задачу |
 | `cfg:InformationRegisterRecordSet.<Имя>` | — | Набор записей регистра сведений |
+| `cfg:InformationRegisterRecordManager.<Имя>` | — | Менеджер записи регистра сведений |
 | `cfg:AccumulationRegisterRecordSet.<Имя>` | — | Набор записей регистра накопления |
+| `cfg:AccountingRegisterRecordSet.<Имя>` | — | Набор записей регистра бухгалтерии |
+| `cfg:ChartOfAccountsObject.<Имя>` | — | Объект плана счетов |
+| `cfg:ChartOfCharacteristicTypesObject.<Имя>` | — | Объект ПВХ |
+| `cfg:ChartOfCalculationTypesObject.<Имя>` | — | Объект плана видов расчёта |
+| `cfg:ExchangePlanObject.<Имя>` | — | Объект плана обмена |
+| `cfg:BusinessProcessObject.<Имя>` | — | Объект бизнес-процесса |
+| `cfg:TaskObject.<Имя>` | — | Объект задачи |
+| `cfg:ConstantsSet` | — | Набор констант |
+| `cfg:DataProcessorObject.<Имя>` | — | Объект обработки |
+| `cfg:ReportObject.<Имя>` | — | Объект отчёта |
+| `cfg:DynamicList` | — | Динамический список |
 
 #### Платформенные типы (v8:*)
 
@@ -971,6 +1205,12 @@ ChildItems
 | `v8:Universal` | Произвольный тип |
 | `v8:FixedArray` | Фиксированный массив |
 | `v8:FixedStructure` | Фиксированная структура |
+| `v8:FillChecking` | Проверка заполнения |
+| `v8:Null` | Null |
+| `v8:StandardPeriod` | Стандартный период |
+| `v8:StandardBeginningDate` | Стандартная начальная дата |
+| `v8:Type` | Тип |
+| `v8:UUID` | Уникальный идентификатор |
 
 #### UI-типы (v8ui:*)
 
@@ -980,6 +1220,9 @@ ChildItems
 | `v8ui:Picture` | Картинка |
 | `v8ui:Color` | Цвет |
 | `v8ui:Font` | Шрифт |
+| `v8ui:SizeChangeMode` | Режим изменения размера |
+| `v8ui:VerticalAlign` | Вертикальное выравнивание |
+| `v8ui:HorizontalAlign` | Горизонтальное выравнивание |
 
 #### Типы СКД (dcs*:*)
 
@@ -988,6 +1231,21 @@ ChildItems
 | `dcsset:DataCompositionSettings` | Настройки СКД |
 | `dcssch:DataCompositionSchema` | Схема СКД |
 | `dcscor:DataCompositionComparisonType` | Тип сравнения СКД |
+| `dcsset:Filter` | Отбор СКД |
+| `dcsset:SettingsComposer` | Компоновщик настроек |
+| `dcsset:DataCompositionFieldPlacement` | Размещение поля СКД |
+| `dcscor:DataCompositionGroupType` | Тип группировки |
+| `dcscor:DataCompositionPeriodAdditionType` | Тип дополнения периода |
+| `dcscor:DataCompositionSortDirection` | Направление сортировки |
+| `dcscor:Field` | Поле СКД |
+
+#### Типы предприятия (ent:*)
+
+| Тип | Описание |
+|-----|----------|
+| `ent:AccountType` | Тип счёта (Активный/Пассивный/АктивноПассивный) |
+| `ent:AccumulationRecordType` | Тип движения регистра накопления (Приход/Расход) |
+| `ent:AccountingRecordType` | Тип бухгалтерской записи |
 
 #### Пустой тип
 
@@ -1035,6 +1293,78 @@ ChildItems
 </Attribute>
 ```
 
+У `<Column>` дочерние элементы: `Title`, `Type` и редко `FunctionalOptions`, `Edit`, `View` (формат как у реквизита).
+
+#### Дополнительные колонки табличных частей (AdditionalColumns)
+
+Если главный реквизит — объект с табличными частями, в его `<Columns>` описываются колонки, **добавленные формой** к табличной части. Они группируются по табличной части элементом `<AdditionalColumns table="…">` (проверено на выгрузках 2.11: 850 блоков; у 567 реквизитов вместе с обычными `<Column>`, у 179 — только `AdditionalColumns`):
+
+```xml
+<Attribute name="Объект" id="1">
+  <Type>
+    <v8:Type>cfg:CatalogObject.Анд_Соискатели</v8:Type>
+  </Type>
+  <MainAttribute>true</MainAttribute>
+  <SavedData>true</SavedData>
+  <Columns>
+    <AdditionalColumns table="Объект.Рекомендации">
+      <Column name="Период" id="1">
+        <Title>...</Title>
+        <Type>...</Type>
+      </Column>
+    </AdditionalColumns>
+  </Columns>
+</Attribute>
+```
+
+Атрибут `table` — путь к табличной части от главного реквизита; внутри — обычные `<Column>`, к которым в `DataPath` элементов обращаются как к колонкам табличной части (`Объект.Рекомендации.Период`). Порядок в `<Columns>`: сначала `<Column>`, затем `<AdditionalColumns>`.
+
+### 9.4. DynamicList — настройки динамического списка
+
+Реквизит типа `cfg:DynamicList` несёт `<Settings xsi:type="DynamicList">` (здесь `DynamicList` — **без префикса**, тип из пространства имён по умолчанию `logform`). Проверено на выгрузках 2.11 (1585 списков):
+
+```xml
+<Attribute name="Список" id="1">
+  <Type>
+    <v8:Type>cfg:DynamicList</v8:Type>
+  </Type>
+  <MainAttribute>true</MainAttribute>
+  <UseAlways>
+    <Field>Список.Ref</Field>
+  </UseAlways>
+  <Settings xsi:type="DynamicList">
+    <ManualQuery>false</ManualQuery>
+    <DynamicDataRead>true</DynamicDataRead>
+    <QueryText>ВЫБРАТЬ …</QueryText>                <!-- необязательный -->
+    <MainTable>Catalog.АвтоматическиеСкидки</MainTable>  <!-- необязательный -->
+    <AutoSaveUserSettings>false</AutoSaveUserSettings>  <!-- необязательный -->
+    <ListSettings>
+      <dcsset:filter>
+        <dcsset:viewMode>Normal</dcsset:viewMode>
+        <dcsset:userSettingID>dfcece9d-5077-440b-b6b3-45a5cb4538eb</dcsset:userSettingID>
+      </dcsset:filter>
+      <dcsset:order>...</dcsset:order>
+      <dcsset:conditionalAppearance>...</dcsset:conditionalAppearance>
+      <dcsset:itemsViewMode>Normal</dcsset:itemsViewMode>
+      <dcsset:itemsUserSettingID>911b6018-f537-43e8-a417-da56b22f9aec</dcsset:itemsUserSettingID>
+    </ListSettings>
+  </Settings>
+</Attribute>
+```
+
+Порядок строгий: `ManualQuery` · `DynamicDataRead` · [`QueryText`] · [`MainTable`] · [`AutoSaveUserSettings`] · `ListSettings`.
+
+| Элемент | Обязательность в 2.11 | Описание |
+|---------|----------------------|----------|
+| `ManualQuery` | всегда | `true` — произвольный запрос |
+| `DynamicDataRead` | всегда | Динамическое считывание |
+| `QueryText` | 634 из 1585 | Текст запроса (экранированный текст, не CDATA). В 2.11 присутствует ровно при `ManualQuery=true`; upstream отмечает редкие списки с запросом и `ManualQuery=false` |
+| `MainTable` | 1542 из 1585 | Основная таблица: `Catalog.X`, `Document.X`, `InformationRegister.X`… Отсутствует только у запросных списков (`ManualQuery=true`) |
+| `AutoSaveUserSettings` | 30 из 1585 | Пишется только при отличии от умолчания (`true`), т.е. всегда со значением `false` |
+| `ListSettings` | всегда | Настройки компоновщика (`dcsset:*`, грамматика СКД — [1c-dcs-spec.md](1c-dcs-spec.md)): `filter`, `order`, `conditionalAppearance`, `itemsViewMode`, `itemsUserSettingID` |
+
+> В более новых версиях формата (по DSL upstream) в `Settings` бывают ещё `AutoFillAvailableFields`, `GetInvisibleFieldPresentations`, `KeyType`/`KeyField`, явные поля и параметры набора; в выгрузках 2.11 они не встречены. Парсер должен пропускать незнакомые дочерние элементы `Settings`.
+
 ---
 
 ## 10. Parameters — параметры формы
@@ -1077,11 +1407,72 @@ ChildItems
 </Commands>
 ```
 
+### CommandInterface — командный интерфейс формы
+
+Последний дочерний элемент `<Form>` (после `Parameters`). Описывает **отличия** от автоматически сформированного командного интерфейса: скрытые глобальные команды, добавленные команды, перенос в другую группу. Проверено на выгрузках 2.11 (471 форма):
+
+```xml
+<CommandInterface>
+  <NavigationPanel>
+    <Item>
+      <Command>CommonCommand.ПрисоединенныеФайлыКОбъекту</Command>
+      <Type>Auto</Type>
+      <CommandGroup>FormNavigationPanelImportant</CommandGroup>
+      <Visible>
+        <xr:Common>false</xr:Common>
+      </Visible>
+    </Item>
+    <Item>
+      <Command>InformationRegister.СчетаУчетаРасчетовСКонтрагентами.StandardCommand.OpenByValue.Контрагент</Command>
+      <Type>Added</Type>
+      <Attribute>Объект.Ref</Attribute>
+      <CommandGroup>FormNavigationPanelGoTo</CommandGroup>
+      <DefaultVisible>false</DefaultVisible>
+      <Visible>
+        <xr:Common>false</xr:Common>
+        <xr:Value name="Role.ПолныеПрава">true</xr:Value>
+      </Visible>
+    </Item>
+    <Item>
+      <Command>1</Command>
+      <Type>Auto</Type>
+      <Index>3</Index>
+      <DefaultVisible>false</DefaultVisible>
+      <Visible>
+        <xr:Common>false</xr:Common>
+      </Visible>
+    </Item>
+  </NavigationPanel>
+  <CommandBar>
+    <Item>
+      <Command>CommonCommand.ПоказатьДвиженияДокумента</Command>
+      <Type>Added</Type>
+      <Attribute>Items.Список.CurrentData.Ref</Attribute>
+      <CommandGroup>FormCommandBarImportant</CommandGroup>
+      <DefaultVisible>false</DefaultVisible>
+    </Item>
+  </CommandBar>
+</CommandInterface>
+```
+
+- Панели: `<NavigationPanel>` (панель навигации формы) и `<CommandBar>` (командная панель формы); любая может отсутствовать, при наличии обеих — `NavigationPanel` первой (в 2.11: только `CommandBar` — 260, только `NavigationPanel` — 147, обе — 64).
+- Порядок в `<Item>`: `Command` · `Type` · [`Attribute`] · [`CommandGroup`] · [`Index`] · [`DefaultVisible`] · [`Visible`]. `Command` и `Type` есть всегда.
+
+| Элемент | Значения |
+|---------|----------|
+| `Command` | `CommonCommand.X`, `<Тип>.X.Command.Y`, `<Тип>.X.StandardCommand.Y` (в т.ч. `StandardCommand.OpenByValue`), а также безымянные внутренние ссылки: число (`0` — 344 раза, `1`…`4`) и `<число>:<UUID>` (550, чаще `0:<UUID>`); их семантика не установлена — парсер должен сохранять значение как есть и не требовать вида `Тип.Имя` |
+| `Type` | `Auto` — команда из автоматического состава; `Added` — добавлена в форме |
+| `Attribute` | Источник параметра команды: `Объект.Ref`, `Items.<Таблица>.CurrentData.<Поле>` |
+| `CommandGroup` | `FormCommandBarImportant`, `FormCommandBarCreateBasedOn`, `FormNavigationPanelImportant`, `FormNavigationPanelGoTo`, `FormNavigationPanelSeeAlso`, `CommandGroup.<Имя>` (группа конфигурации), GUID (группа из расширения) |
+| `Index` | Позиция в группе (int) |
+| `DefaultVisible` | Видимость по умолчанию; в 2.11 встречено только `false` |
+| `Visible` | xr-флаг: `<xr:Common>bool</xr:Common>` + 0..N `<xr:Value name="Role.Имя">bool</xr:Value>` (как `View`/`Edit` реквизита, §9) |
+
 ---
 
 ## 12. Ссылки на картинки
 
-Два вида ссылок:
+Три вида ссылок:
 
 ```xml
 <!-- Стандартная картинка платформы -->
@@ -1089,7 +1480,12 @@ ChildItems
 
 <!-- Общая картинка конфигурации -->
 <xr:Ref>CommonPicture.ЗаполнитьФорму</xr:Ref>
+
+<!-- Картинка, встроенная в форму: файл Ext/Form/Items/<ИмяЭлемента>/Picture.png -->
+<xr:Abs>Picture.png</xr:Abs>
 ```
+
+`xr:Abs` содержит только имя файла; каталог определяется именем элемента, которому принадлежит свойство (`Picture`, `ValuesPicture`, `RowsPicture`, `HeaderPicture`, `ChoiceButtonPicture` — имя файла совпадает с именем свойства), см. §0. Проверено на выгрузках 2.11.
 
 С прозрачностью:
 
@@ -1163,6 +1559,7 @@ ChildItems
 | Popup | ~40% |
 | PictureDecoration | ~40% |
 | PictureField | ~15% |
+| RadioButtonField | ~8.5% |
 | CalendarField | ~5% |
 
 ---
@@ -1171,7 +1568,6 @@ ChildItems
 
 Следующие элементы управления существуют в платформе, но не использованы в БП 3.0:
 
-- `RadioButtonField`
 - `TrackBarField`
 - `ProgressBarField`
 - `TextDocumentField`

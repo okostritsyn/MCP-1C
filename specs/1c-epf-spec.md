@@ -26,7 +26,8 @@
         <ИмяМакета>.xml                      # Метаданные макета
         <ИмяМакета>/
             Ext/
-                Template.<расш>              # Тело макета: .html, .xml (mxl) и др.
+                Template.<расш>              # Тело макета: .xml (mxl, СКД), .txt, .bin (раздел 5)
+                Template/                    # Только HTMLDocument: <язык>.html, _files/
 ```
 
 Обработка может содержать:
@@ -369,12 +370,37 @@ xmlns="http://v8.1c.ru/8.3/xcf/logform"
 
 | Значение `TemplateType` | Расширение файла тела | Описание |
 |---|---|---|
-| `SpreadsheetDocument` | `.xml` | Табличный документ (MXL в XML) |
+| `SpreadsheetDocument` | `.xml` | Табличный документ (MXL в XML), см. [1c-spreadsheet-spec.md](1c-spreadsheet-spec.md) |
 | `DataCompositionSchema` | `.xml` | Схема компоновки данных (СКД), см. [1c-dcs-spec.md](1c-dcs-spec.md) |
-| `HTMLDocument` | `.html` | HTML-документ |
+| `DataCompositionAppearanceTemplate` | `.xml` | Макет оформления СКД (`<AppearanceTemplate>`), см. [1c-dcs-spec.md](1c-dcs-spec.md) §14 |
+| `HTMLDocument` | `.xml` + `.html` | HTML-документ (раскладка ниже) |
 | `TextDocument` | `.txt` | Текстовый документ |
 | `BinaryData` | `.bin` | Двоичные данные |
+| `AddIn` | `.bin` | Внешняя компонента |
 | `ActiveDocument` | `.xml` | Активный документ |
+
+#### Раскладка тела макета по типам
+
+Проверено на выгрузках 2.11 (макеты конфигураций, раскладка `<Имя>/Ext/…` та же):
+
+| `TemplateType` | Файлы в `Templates/<Имя>/` |
+|---|---|
+| `SpreadsheetDocument`, `DataCompositionSchema`, `DataCompositionAppearanceTemplate` | `Ext/Template.xml` |
+| `HTMLDocument` | `Ext/Template.xml` (список языков) + `Ext/Template/<язык>.html` + опционально `Ext/Template/_files/` (картинки и прочие ресурсы страниц) |
+| `TextDocument` | `Ext/Template.txt` |
+| `BinaryData`, `AddIn` | `Ext/Template.bin` |
+
+`Ext/Template.xml` у HTML-макета — тот же формат, что `Help.xml` справки ([1c-help-spec.md](1c-help-spec.md)): по одному `<Page>` на язык, имя страницы `<язык>.html`.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<Help xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.11">
+	<Page>ru</Page>
+	<Page>uk</Page>
+</Help>
+```
+
+Пустой макет `SpreadsheetDocument` (без содержимого) может не иметь каталога `<Имя>/` вовсе — только файл метаданных `<Имя>.xml` (5 таких макетов в BUH). Тип `ActiveDocument` на выгрузках не встречен.
 
 ## 6. Описание формы (`Form.xml`)
 

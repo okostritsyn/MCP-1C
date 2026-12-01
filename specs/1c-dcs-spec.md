@@ -112,11 +112,17 @@ DataCompositionSchema
 ├── totalField*              — итоговые поля (раздел 7)
 ├── parameter*               — параметры схемы (раздел 8)
 ├── template*                — макеты областей (раздел 9)
+├── fieldTemplate*           — привязки макетов к полям (раздел 10.1)
 ├── groupTemplate*           — привязки макетов группировок (раздел 10)
+├── groupHeaderTemplate*     — привязки макетов заголовков группировок (раздел 10)
+├── totalFieldsTemplate*     — макеты пересечения двух группировок (раздел 10.2)
+├── nestedSchema*            — вложенные схемы (раздел 10.3)
 ├── settingsVariant*         — варианты настроек (раздел 11)
 ```
 
 `*` — 0..N элементов.
+
+> Порядок `fieldTemplate`, `groupHeaderTemplate`, `totalFieldsTemplate`, `nestedSchema` проверен на выгрузках 2.11 (508 схем; противоречий порядку нет). `nestedSchema` в одной схеме с макетами (`template`, `*Template`) не встретилась — подтверждено только «после `parameter`, перед `settingsVariant`».
 
 Минимальная DCS содержит: 1 dataSource + 1 dataSet + 1 settingsVariant.
 
@@ -514,7 +520,11 @@ DataCompositionSchema
 | `value` | нет | Значение по умолчанию |
 | `useRestriction` | нет | `true` — параметр скрыт от пользователя, `false` — доступен |
 | `expression` | нет | Выражение для автоматического вычисления (например, `&Период.ДатаНачала`) |
+| `availableValue` | нет | Допустимое значение параметра с представлением (может повторяться) |
+| `valueListAllowed` | нет | `true` — разрешает передавать список значений в параметр |
 | `availableAsField` | нет | `false` — параметр недоступен как поле в отчёте |
+| `inputParameters` | нет | Параметры ввода (например, `ФорматРедактирования`) |
+| `denyIncompleteValues` | нет | `true` — запретить произвольные значения, только из `availableValue` |
 | `use` | нет | Режим: `Always` (всегда), `Auto` (автоматически) |
 
 ### Типы значений параметров
@@ -528,6 +538,26 @@ DataCompositionSchema
 | null | — | `xsi:nil="true"` |
 
 Стандартные варианты периодов (`v8:StandardPeriodVariant`): `Custom`, `Today`, `ThisWeek`, `ThisMonth`, `ThisQuarter`, `ThisYear`, `LastMonth`, `LastQuarter`, `LastYear` и др.
+
+#### Значение-список (несколько значений по умолчанию)
+
+Значением параметра может быть список — несколько элементов `<value>` подряд внутри
+`<parameter>`, при `<valueListAllowed>true</valueListAllowed>`:
+
+```xml
+<parameter>
+  <name>ВидыСубконто</name>
+  <valueType>
+    <v8:Type xmlns:d5p1="http://v8.1c.ru/8.1/data/enterprise/current-config">d5p1:ChartOfCharacteristicTypesRef.ВидыСубконтоХозрасчетные</v8:Type>
+  </valueType>
+  <value xsi:type="dcscor:DesignTimeValue">ПланВидовХарактеристик.ВидыСубконтоХозрасчетные.Контрагенты</value>
+  <value xsi:type="dcscor:DesignTimeValue">ПланВидовХарактеристик.ВидыСубконтоХозрасчетные.Договоры</value>
+  <useRestriction>true</useRestriction>
+  <valueListAllowed>true</valueListAllowed>
+</parameter>
+```
+
+Порядок элементов (`xs:sequence` XSD): `name, title, valueType, value*, useRestriction, expression, availableValue*, valueListAllowed, availableAsField, functionalOptionsParameter, inputParameters, denyIncompleteValues, use`. Порядок обязателен: платформа переписывает его при выгрузке, а XDTO-чтение отчёта отвергает файл с нарушенным порядком.
 
 ---
 
@@ -562,27 +592,141 @@ DataCompositionSchema
 |---|---|
 | `name` | Имя макета (ссылаются groupTemplate) |
 | `template` (вложенный) | Описание строк/ячеек (`dcsat:AreaTemplate`) |
-| `parameter` | Параметры макета (`dcsat:ExpressionAreaTemplateParameter`) — выражения для подстановки |
+| `parameter` (Expression) | Параметры макета (`dcsat:ExpressionAreaTemplateParameter`) — выражения для подстановки |
+| `parameter` (Details) | Параметры расшифровки (`dcsat:DetailsAreaTemplateParameter`) — для drilldown |
+
+#### DetailsAreaTemplateParameter
+
+Параметр расшифровки — активирует drilldown при клике на ячейку:
+
+```xml
+<parameter xmlns:dcsat="http://v8.1c.ru/8.1/data-composition-system/area-template"
+           xsi:type="dcsat:DetailsAreaTemplateParameter">
+  <dcsat:name>Расшифровка_ПоступлениеСырья</dcsat:name>
+  <dcsat:fieldExpression>
+    <dcsat:field>ИмяРесурса</dcsat:field>
+    <dcsat:expression>"ПоступлениеСырья"</dcsat:expression>
+  </dcsat:fieldExpression>
+  <dcsat:mainAction>DrillDown</dcsat:mainAction>
+</parameter>
+```
+
+Привязка к ячейке — через appearance `Расшифровка`:
+
+```xml
+<dcscor:item>
+  <dcscor:parameter>Расшифровка</dcscor:parameter>
+  <dcscor:value xsi:type="dcscor:Parameter">Расшифровка_ПоступлениеСырья</dcscor:value>
+</dcscor:item>
+```
 
 ---
 
-## 10. Привязки макетов группировок (groupTemplate)
+## 10. Привязки макетов группировок (groupTemplate, groupHeaderTemplate)
 
-Связывают группировку с пользовательским макетом:
+Связывают группировку с пользовательским макетом. Два XML-элемента:
+
+- `<groupTemplate>` — шаблон строки данных (`Header`/`Footer`) и общих итогов (`OverallHeader`/`OverallFooter`)
+- `<groupHeaderTemplate>` — шаблон заголовка группировки (шапка таблицы)
 
 ```xml
-<groupTemplate>
-  <groupField>ТипЦен</groupField>
+<groupHeaderTemplate>
+  <groupName>ДанныеОтчета</groupName>
   <templateType>Header</templateType>
   <template>Макет1</template>
+</groupHeaderTemplate>
+<groupTemplate>
+  <groupField>Счет</groupField>
+  <templateType>Header</templateType>
+  <template>Макет2</template>
 </groupTemplate>
 ```
 
 | Элемент | Описание |
 |---|---|
-| `groupField` | Имя поля группировки |
-| `templateType` | Тип: `Header` (заголовок), `Footer` (подвал), `Overall` (общий) |
+| `groupField` | Привязка к полю группировки |
+| `groupName` | Привязка к именованной группировке в структуре варианта |
+| `templateType` | `Header` (строки данных / заголовок), `Footer` (подвал группировки), `OverallHeader` (общие итоги в начале), `OverallFooter` (общие итоги в конце). Значения `Overall` нет |
 | `template` | Ссылка на имя template из раздела 9 |
+
+> Проверено на выгрузках 2.11 (УНФ, УПП, УТ, BAS Бухгалтерия, ПоддержкаПользователей): `Header` 258, `Footer` 24, `OverallHeader` 9, `OverallFooter` 8. `groupField` и `groupName` могут стоять в одном `groupTemplate` одновременно.
+
+### 10.1. Привязка макета к полю (fieldTemplate)
+
+Макет области (раздел 9), которым выводится значение поля `field` (вместо стандартной ячейки):
+
+```xml
+<fieldTemplate>
+  <field>ДатаПлатежа</field>
+  <template>Макет2</template>
+</fieldTemplate>
+```
+
+| Элемент | Описание |
+|---|---|
+| `field` | Путь к полю (`dataPath` поля набора / вычисляемого поля) |
+| `template` | Имя `template` из раздела 9 |
+
+Состав и порядок (`field`, `template`) — единственный на выгрузках 2.11: 711 элементов (BUH 402, УПП 299, And 9, HelpDesk 1).
+
+### 10.2. Макет пересечения группировок (totalFieldsTemplate)
+
+Макет ячейки на пересечении двух группировок (строк и колонок кросс-таблицы) — каждая со своим типом макета. Пример (BUH `Reports/ШахматнаяВедомость/Templates/СхемаКомпоновкиДанных`):
+
+```xml
+<totalFieldsTemplate>
+  <groupField1>СчетДт</groupField1>
+  <templateType1>Header</templateType1>
+  <groupField2>СчетКт</groupField2>
+  <templateType2>OverallFooter</templateType2>
+  <template>Макет2</template>
+</totalFieldsTemplate>
+```
+
+| Элемент | Описание |
+|---|---|
+| `groupField1` \| `groupName1` | Первая группировка — по полю или по имени группировки в структуре варианта |
+| `templateType1` | Тип макета первой группировки |
+| `groupField2` \| `groupName2` | Вторая группировка |
+| `templateType2` | Тип макета второй группировки |
+| `template` | Имя `template` из раздела 9 |
+
+Порядок фиксирован: `groupField1|groupName1` → `templateType1` → `groupField2|groupName2` → `templateType2` → `template`. Проверено на выгрузках 2.11 (12 элементов: BUH 11, УПП 1): `groupField1+groupField2` 9, `groupName1+groupField2` 2, `groupField1+groupName2` 1. Значения `templateType1/2`: `Header` 14, `OverallFooter` 7, `HierarchicalHeader` 3 (последнего в `groupTemplate` не встречено).
+
+### 10.3. Вложенные схемы (nestedSchema)
+
+Именованная вложенная схема компоновки; в структуре варианта на неё ссылается элемент `dcsset:StructureItemNestedObject` (`<dcsset:objectID>` = `name`) со своими `dcsset:settings`. Пример (And `Reports/ЗакрытиеМесяца`):
+
+```xml
+<nestedSchema>
+  <name>ФинансовыйРезультат</name>
+  <title xsi:type="v8:LocalStringType">
+    <v8:item>
+      <v8:lang>ru</v8:lang>
+      <v8:content>Финансовый результат</v8:content>
+    </v8:item>
+  </title>
+  <schema>
+    <dataSource>…</dataSource>
+    <dataSet xsi:type="DataSetQuery">…</dataSet>
+    <parameter>…</parameter>
+    <settingsVariant>…</settingsVariant>
+  </schema>
+  <settings xmlns:style="…" xmlns:sys="…" xmlns:web="…" xmlns:win="…">
+    <dcsset:filter>…</dcsset:filter>
+    <dcsset:dataParameters>…</dcsset:dataParameters>
+  </settings>
+</nestedSchema>
+```
+
+| Элемент | Описание |
+|---|---|
+| `name` | Имя вложенной схемы |
+| `title` | Заголовок (`v8:LocalStringType`) |
+| `schema` | Полная схема: те же элементы верхнего уровня, что у `DataCompositionSchema` (раздел 2), в том же порядке, без префикса |
+| `settings` | Настройки вложенной схемы; сам элемент без префикса, содержимое — `dcsset:` (как `dcsset:settings`, раздел 11.1) |
+
+Проверено на выгрузках 2.11: 10 элементов (And 6, УПП 4), состав и порядок `name`, `title`, `schema`, `settings` везде одинаковы; в `settings` встречены только `dcsset:filter` и `dcsset:dataParameters`.
 
 ---
 
@@ -789,9 +933,22 @@ dcsset:settings
 |---|---|
 | `dcscor:use` | `true`/`false` — использовать значение или нет |
 | `dcscor:parameter` | Имя параметра из раздела 8 |
-| `dcscor:value` | Значение параметра |
+| `dcscor:value` | Значение параметра. Список значений — элемент повторяется подряд по одному на значение, без обёртки (как `<value>` у параметра схемы) |
 | `dcsset:viewMode` | Режим отображения: `Normal`, `QuickAccess`, `Inaccessible` |
 | `dcsset:userSettingID` | GUID пользовательской настройки |
+
+Порядок элементов строгий: `use`, `parameter`, `value`…, `viewMode`, `userSettingID`. Элемент не на своём месте (например, `value` после `userSettingID`) платформа не читает: «Ошибка преобразования данных XDTO … Проверка свойства 'value'».
+
+```xml
+<dcscor:item xsi:type="dcsset:SettingsParameterValue">
+  <dcscor:parameter>Склады</dcscor:parameter>
+  <dcscor:value xsi:type="xs:string">Основной</dcscor:value>
+  <dcscor:value xsi:type="xs:string">Склад, розница</dcscor:value>
+  <dcsset:userSettingID>GUID</dcsset:userSettingID>
+</dcscor:item>
+```
+
+Одно `dcscor:value` со склеенным текстом (`A B C`) платформа читает молча как строку, отбор `В (&Параметр)` по нему ничего не находит. Список работает и у параметра без `valueListAllowed`.
 
 ### 11.8. Элементы структуры (structure items)
 
@@ -985,3 +1142,59 @@ dcsset:settings
   </settingsVariant>
 </DataCompositionSchema>
 ```
+
+---
+
+## 14. Макет оформления (DataCompositionAppearanceTemplate)
+
+Макет с `TemplateType` = `DataCompositionAppearanceTemplate` — набор оформлений областей отчёта. На него ссылается параметр вывода `МакетОформления` (раздел 11.6) по имени макета. Тело — `Ext/Template.xml`, корневой элемент `AppearanceTemplate`:
+
+```xml
+<AppearanceTemplate xmlns="http://v8.1c.ru/8.1/data-composition-system/appearance-template"
+    xmlns:dcscor="http://v8.1c.ru/8.1/data-composition-system/core"
+    xmlns:style="http://v8.1c.ru/8.1/data/ui/style"
+    xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system"
+    xmlns:v8ui="http://v8.1c.ru/8.1/data/ui"
+    xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web"
+    xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <dcscor:item>
+    <dcscor:use>false</dcscor:use>
+    <dcscor:parameter>ЗаголовокГруппировки</dcscor:parameter>
+    <dcscor:value xsi:type="AppearanceTemplateArea">
+      <item>
+        <level>0</level>
+        <appearance>
+          <dcscor:item>
+            <dcscor:parameter>ЦветГраницы</dcscor:parameter>
+            <dcscor:value xsi:type="v8ui:Color">#ACC8BD</dcscor:value>
+          </dcscor:item>
+          <dcscor:item>
+            <dcscor:parameter>Шрифт</dcscor:parameter>
+            <dcscor:value xsi:type="v8ui:Font" ref="sys:DefaultGUIFont" height="9" bold="false" italic="false" underline="false" strikeout="false" kind="WindowsFont"/>
+          </dcscor:item>
+        </appearance>
+      </item>
+      <item>
+        <level>1</level>
+        <appearance>…</appearance>
+      </item>
+    </dcscor:value>
+  </dcscor:item>
+  <!-- … следующие области -->
+</AppearanceTemplate>
+```
+
+Структура:
+
+| Элемент | Описание |
+|---|---|
+| `dcscor:item` | Область оформления (0..N, единственный вид дочерних элементов корня) |
+| `dcscor:use` | Опционально, `false` — область отключена |
+| `dcscor:parameter` | Имя области: `Заголовок`, `ЗаголовокТаблицы`, `ЗаголовокГруппировки`, `ПодвалГруппировки`, `ЗаголовокИерархическойГруппировки`, `ЗаголовокГруппировкиКолонки`, `ДетальныеЗаписи`, `РесурсыЗаголовкаГруппировки`, `ИтогПоРесурсамДетальныхЗаписей`, `ОбщиеИтогиПоВертикали`, `…Списка` и др. |
+| `dcscor:value xsi:type="AppearanceTemplateArea"` | Оформление области (тип без префикса — namespace по умолчанию). Встречено и `<dcscor:value xsi:nil="true"/>` |
+| `item` (без префикса) | Оформление уровня: `level` (0-based уровень группировки) + `appearance` |
+| `appearance` | Список `dcscor:item` (`use?`, `parameter`, `value`) — те же параметры оформления, что в разделе 4.8: `Шрифт`, `СтильГраницы`, `ЦветГраницы`, `ЦветФона`, `ЦветТекста`, реже `ВертикальноеПоложение`, `ГоризонтальноеПоложение`, `АвтоОтступ` |
+
+Проверено на выгрузках 2.11: 9 макетов: 7 общих (And `ОформлениеОтчетовЗеленый`; BUH `ОформлениеОтчетовЗеленый`, `ОформлениеОтчетовЧерноБелый`, `МакетОформленияКомпоновкиДанныхРеестра`; УПП `МакетОформленияОтчетов`, `…Зеленый`, `…ЧерноБелый`) и 2 макета объектов (УПП `DataProcessors/РедактированиеДанныхРаспределения/Templates/МакетОформления`, УТ `Reports/ВедомостьПоПартиямТоваровНаСкладах/Templates/МакетОформленияКомпоновкиДанныхПесок`);, 226 областей, 602 уровня (`level` 0–5). Метаданные — как в разделе 0, но `<TemplateType>DataCompositionAppearanceTemplate</TemplateType>` (у общего макета — элемент `CommonTemplate`).

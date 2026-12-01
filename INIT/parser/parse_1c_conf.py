@@ -515,9 +515,14 @@ class Config1CParser:
         # Реквизиты форм (D2) и структура форм (этап 5): управляемые Form.xml, обычные - поток "form" из Form.bin
         form_dirs = [obj_dir] if eng_type == 'CommonForms' else sorted(
             d for d in (obj_dir / "Forms").glob("*") if d.is_dir())
+        # Формы таблиц внешнего источника данных: <Источник>/Tables/<Таблица>/Forms/<Форма> -> "<Таблица>.<Форма>"
+        if eng_type == 'ExternalDataSources':
+            form_dirs += sorted(d for d in obj_dir.glob("Tables/*/Forms/*") if d.is_dir())
         form_attrs, structures = [], []
         for form_dir in form_dirs:
             form_name = form_dir.name
+            if form_dir.parent.parent.parent.name == "Tables":
+                form_name = f"{form_dir.parent.parent.name}.{form_dir.name}"
             ext = form_dir / "Ext"
             items, structure = [], None
             try:
@@ -695,6 +700,14 @@ class Config1CParser:
                 result["properties"] = self._kind_properties(first_child, ns)
                 return result
 
+            elif local_tag == 'ExternalDataSource':
+                # Таблицы источника - в ChildObjects только именем, описание в <Имя>/Tables/<Таблица>.xml
+                # (поля - inline <Field>); выдаём их как табличные части (spec config-objects §26)
+                result = self._parse_generic_xml(first_child, ns, local_tag)
+                result["tabular_sections"] = self._external_data_source_tables(
+                    xml_file.parent / xml_file.stem / "Tables", ns)
+                return result
+
             # Остальные виды: имя, синоним, значимые свойства и подчинённые поля, если есть
             return self._parse_generic_xml(first_child, ns, local_tag)
 
@@ -702,6 +715,40 @@ class Config1CParser:
             print(f"⚠️ Ошибка парсинга XML {xml_file}: {e}")
             return {"name": "", "synonym": "", "comment": "",
                     "standard_attributes": [], "attributes": [], "tabular_sections": []}
+
+    def _external_data_source_tables(self, tables_dir: Path, ns: Dict[str, str]) -> List[Dict]:
+        """Таблицы внешнего источника данных: имя, синоним, имя в источнике (comment), поля с типами."""
+        tables = []
+        for table_xml in sorted(tables_dir.glob("*.xml")) if tables_dir.is_dir() else []:
+            try:
+                table = next(iter(ET.parse(table_xml).getroot()), None)
+            except ET.ParseError as e:
+                print(f"⚠️ Ошибка парсинга XML {table_xml}: {e}")
+                continue
+            if table is None:
+                continue
+            props = table.find('md:Properties', ns)
+            if props is None:
+                continue
+            name = self._find_text(props, 'md:Name', ns)
+            in_source = self._find_text(props, 'md:NameInDataSource', ns)
+            fields = []
+            for fld in table.findall('md:ChildObjects/md:Field', ns):
+                fprops = fld.find('md:Properties', ns)
+                if fprops is None:
+                    continue
+                fname = self._find_text(fprops, 'md:Name', ns)
+                type_el = fprops.find('md:Type', ns)
+                types = [self.normalize_type(t.text.strip())
+                         for t in (self._type_nodes(type_el, ns) if type_el is not None else []) if t.text]
+                fin = self._find_text(fprops, 'md:NameInDataSource', ns)
+                fields.append({"name": fname, "synonym": self._find_v8_content(fprops, 'md:Synonym', ns) or fname,
+                               "type": ", ".join(types) if types else "Неопределено",
+                               "comment": f"в источнике: {fin}" if fin and fin != fname else ""})
+            tables.append({"name": name, "synonym": self._find_v8_content(props, 'md:Synonym', ns) or name,
+                           "comment": f"в источнике: {in_source}" if in_source else "",
+                           "attributes": fields})
+        return tables
 
     def _find_text(self, root_elem: ET.Element, xpath: str, ns: Dict[str, str]) -> str:
         node = root_elem.find(xpath, ns)
@@ -1062,7 +1109,8 @@ class Config1CParser:
             'Quarter': 'Квартал',
             'Year': 'Год',
             'Nonperiodical': 'Непериодический',
-            'nonperiodic': 'Непериодический'
+            'nonperiodic': 'Непериодический',
+            'RecorderPosition': 'ПозицияРегистратора'
         }
         periodicity = periodicity_map.get(periodicity, periodicity)
         
@@ -1731,6 +1779,12 @@ class Config1CParser:
 
         if rt in self.PRIMITIVE_TYPE_MAP:
             return self.PRIMITIVE_TYPE_MAP[rt]
+
+        # Локально объявленный префикс (xmlns:d5p1="..." прямо на v8:Type): d5p1:Chart, d4p1:CatalogRef.X.
+        # Один и тот же dNpM означает разные пространства, поэтому префикс просто снимается (spec form §1)
+        local = re.match(r'^d\d+p\d+:(.+)$', rt)
+        if local:
+            return self.normalize_type(local.group(1))
 
         # cfg:<Вид>.<Имя>, <Вид>.<Имя> или просто <Вид>
         m = re.match(r'^(?:cfg:)?([A-Za-z]+)(?:\.(.+))?$', rt)

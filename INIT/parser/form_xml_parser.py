@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from config_extras import generated_type_name
-from form_codes import MANAGED_ELEMENT_TYPES, MANAGED_EVENTS, MANAGED_SKIP_ELEMENTS
+from form_codes import MANAGED_ELEMENT_TYPES, MANAGED_EVENT_GUIDS, MANAGED_EVENTS, MANAGED_SKIP_ELEMENTS
+
+_GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 NS = {"f": "http://v8.1c.ru/8.3/xcf/logform", "v8": "http://v8.1c.ru/8.1/data/core"}
 CALL_TYPES = {"Before": "Перед", "After": "После", "Override": "Вместо", "Instead": "Вместо"}
@@ -33,7 +35,11 @@ def _ml(el: Optional[ET.Element]) -> str:
     return (items[0].findtext("v8:content", "", NS) or "").strip() if items else (el.text or "").strip()
 
 
-def event_name(name: str) -> str:
+def event_name(name: str, handler: str = "") -> str:
+    """Имя события по-русски. GUID вместо имени (события основного реквизита) - по таблице, иначе
+    по имени обработчика (типовое имя обработчика совпадает с событием)."""
+    if _GUID_RE.match(name or ""):
+        return MANAGED_EVENT_GUIDS.get(name.lower()) or handler or name
     return MANAGED_EVENTS.get(name, name)
 
 
@@ -44,7 +50,7 @@ def _events(parent: ET.Element) -> List[Dict[str, str]]:
         handler = (ev.text or "").strip()
         if not handler:
             continue
-        item = {"event": event_name(ev.get("name", "")), "handler": handler}
+        item = {"event": event_name(ev.get("name", ""), handler), "handler": handler}
         if ev.get("callType"):
             item["call_type"] = CALL_TYPES.get(ev.get("callType"), ev.get("callType"))
         result.append(item)
@@ -161,7 +167,19 @@ def parse_managed_form(form_xml: Path, normalize: Callable[[str], str]) -> Dict[
         item = {"name": a.get("name", ""), "type": _types(a.find("f:Type", NS), normalize)}
         if (a.findtext("f:MainAttribute", "", NS) or "").strip() == "true":
             item["main"] = True
-        columns = [c.get("name") for c in a.iter() if _local(c.tag) == "Column" and c.get("name")]
+        # Колонки: собственные (<Columns><Column>) и дополнительные колонки табличных частей основного
+        # реквизита (<AdditionalColumns table="Объект.Товары"><Column>) - с префиксом своей ТЧ: "Товары.Колонка"
+        columns = []
+        cols_el = a.find("f:Columns", NS)
+        for c in (cols_el if cols_el is not None else []):
+            if _local(c.tag) == "Column" and c.get("name"):
+                columns.append(c.get("name"))
+            elif _local(c.tag) == "AdditionalColumns":
+                table = c.get("table", "")
+                owner, _, ts = table.partition(".")
+                prefix = ts if owner == item["name"] and ts else table
+                columns += [f"{prefix}.{x.get('name')}" if prefix else x.get("name")
+                            for x in c if _local(x.tag) == "Column" and x.get("name")]
         if columns:
             item["columns"] = columns
         attributes.append(item)

@@ -240,6 +240,7 @@ DataCompositionSchema
   <role>
     <dcscom:dimension>true</dcscom:dimension>
   </role>
+  <presentationExpression>...</presentationExpression>
   <valueType>
     <v8:Type>xs:string</v8:Type>
     <v8:StringQualifiers>
@@ -254,7 +255,6 @@ DataCompositionSchema
     </dcscor:item>
   </appearance>
   <inputParameters>...</inputParameters>
-  <presentationExpression>...</presentationExpression>
 </field>
 ```
 
@@ -268,10 +268,44 @@ DataCompositionSchema
 | `useRestriction` | нет | Ограничения использования поля (раздел 4.5) |
 | `attributeUseRestriction` | нет | Ограничения использования реквизитов поля (раздел 4.5) |
 | `role` | нет | Роль поля в СКД (раздел 4.6) |
+| `presentationExpression` | нет | Выражение для формирования представления (на языке 1С) |
+| `inHierarchyDataSet` | нет | Имя набора данных проверки иерархии (BUH `Reports/ОборотныеСредства`: `ПроверкаИерархии`) |
+| `inHierarchyDataSetParameter` | нет | Параметр этого набора (`ПроверкаИерархииРаздел`) |
+| `orderExpression` | нет | Выражение упорядочивания (0..N): `dcscom:expression`, `dcscom:orderType` (`Asc`/`Desc`), `dcscom:autoOrder` (`true`/`false`) |
 | `valueType` | нет | Тип значения поля (раздел 4.7) |
+| `availableValue` | нет | Допустимое значение с представлением (0..N, как у параметра, раздел 8) |
 | `appearance` | нет | Оформление — список параметров `dcscor:item` (раздел 4.8) |
 | `inputParameters` | нет | Параметры ввода / связи параметров выбора (раздел 4.9) |
-| `presentationExpression` | нет | Выражение для формирования представления (на языке 1С) |
+
+Порядок элементов — как в таблице: `dataPath`, `field`, `title`, `useRestriction`, `attributeUseRestriction`, `role`, `presentationExpression`, `inHierarchyDataSet`, `inHierarchyDataSetParameter`, `orderExpression`, `valueType`, `availableValue`, `appearance`, `inputParameters`. Проверено на выгрузках 2.11 (14 369 полей `DataSetFieldField`, противоречий нет; взаимный порядок `availableValue`/`appearance` не встречен). `presentationExpression` всегда стоит перед `valueType` и `inputParameters`.
+
+```xml
+<orderExpression>
+  <dcscom:expression>Версия</dcscom:expression>
+  <dcscom:orderType>Asc</dcscom:orderType>
+  <dcscom:autoOrder>false</dcscom:autoOrder>
+</orderExpression>
+```
+
+`orderExpression` на выгрузках 2.11: 50 (в полях набора 48, в `calculatedField` 2), состав всегда `expression`, `orderType`, `autoOrder`.
+
+#### Папка полей и вложенный набор (DataSetFieldFolder, DataSetFieldNestedDataSet)
+
+Кроме `DataSetFieldField`, в `field` набора встречаются ещё два типа:
+
+```xml
+<field xsi:type="DataSetFieldFolder">        <!-- папка полей: группирует поля по префиксу dataPath -->
+  <dataPath>Комиссия</dataPath>
+  <title xsi:type="v8:LocalStringType">…</title>
+  <useRestriction>…</useRestriction>          <!-- опционально -->
+</field>
+<field xsi:type="DataSetFieldNestedDataSet"> <!-- вложенный набор (табличная часть) -->
+  <dataPath>Товары</dataPath>
+  <field>Товары</field>
+</field>
+```
+
+Проверено на выгрузках 2.11: `DataSetFieldFolder` 193 (состав `dataPath`, `title` [, `useRestriction`]; в `DataSetQuery`, `DataSetUnion` и вложенных `item`), `DataSetFieldNestedDataSet` 5 (только And `ExchangePlans/ОбменУправлениеНебольшойФирмойСайт/Templates/СхемаВыгрузкиЗаказов`, состав `dataPath`, `field`). Поля вложенного набора адресуются через точку (`Товары.Артикул`).
 
 ### 4.5. Ограничения использования поля (useRestriction / attributeUseRestriction)
 
@@ -357,7 +391,34 @@ DataCompositionSchema
 | Параметр | Тип значения | Пример |
 |---|---|---|
 | `Формат` | `xs:string` | `ЧДЦ=2`, `ЧГ=0`, `ЧН=0`, `ДФ=dd.MM.yyyy`, `Л=ru; ДФ=ММММ` |
-| `ГоризонтальноеПоложение` | `v8ui:HorizontalAlign` | `Left`, `Center`, `Right` |
+| `ГоризонтальноеПоложение` | `v8ui:HorizontalAlign` | `Left`, `Center`, `Right`, `Auto` |
+
+Все параметры оформления на выгрузках 2.11 (блоки `appearance` полей, условного оформления и ячеек `dcsat`, всего 47 578 `dcscor:item`):
+
+| Параметр | Тип значения | Кол-во | Значения / примечание |
+|---|---|---|---|
+| `МинимальнаяШирина` | `xs:decimal` | 12 303 | Ширина в символах |
+| `МаксимальнаяШирина` | `xs:decimal` | 12 285 | — |
+| `ОбъединятьПоГоризонтали` | `xs:boolean` | 5 530 | — |
+| `СтильГраницы` | `v8ui:Line` | 3 251 | `<v8ui:Line width="1" gap="false"><v8ui:style xsi:type="v8ui:SpreadsheetDocumentCellLineType">Solid</v8ui:style></v8ui:Line>`; бывают уточнения `СтильГраницы.Слева/Справа/Сверху/Снизу` (вложенные `dcscor:item`) |
+| `ВертикальноеПоложение` | `v8ui:VerticalAlign` | 2 454 | `Top`, `Center`, `Bottom` |
+| `Шрифт` | `v8ui:Font` | 2 275 | Атрибуты `ref`/`faceName`, `height`, `bold`, `italic`, `underline`, `strikeout`, `kind` |
+| `Размещение` | `dcscor:DataCompositionTextPlacementType` | 1 909 | Встречено только `Wrap` |
+| `ГоризонтальноеПоложение` | `v8ui:HorizontalAlign` | 1 813 | `Right`, `Center`, `Left`, `Auto` (1) |
+| `Формат` | `xs:string` / `v8:LocalStringType` | 1 641 / 275 | Строка формата 1С |
+| `Расшифровка` | `dcscor:Parameter` | 1 148 | Имя параметра `DetailsAreaTemplateParameter` (раздел 9) |
+| `МинимальнаяВысота` | `xs:decimal` | 815 | — |
+| `ЦветФона`, `ЦветГраницы`, `ЦветТекста` | `v8ui:Color` | 700 / 265 / 201 | См. формы записи цвета ниже |
+| `ОбъединятьПоВертикали` | `xs:boolean` | 258 | — |
+| `ВыделятьОтрицательные` | `xs:boolean` | 154 | — |
+| `Отступ` | `xs:decimal` | 101 | — |
+| `Текст` | `v8:LocalStringType` / `dcscor:Field` / `xs:string` | 86 / 10 / 6 | — |
+| `АвтоОтступ` | `xs:decimal` | 58 | — |
+| `МаксимальнаяВысота` | `xs:decimal` | 18 | — |
+| `ОриентацияТекста` | `xs:decimal` | 14 | Угол |
+| `ЦветВДиаграмме` | `v8ui:Color` | 8 | — |
+
+Формы записи `v8ui:Color` (проверено на выгрузках 2.11): `#RRGGBB` (большинство), `style:ИмяЦветаСтиля`, `web:ИмяЦвета`, автопрефикс с локальным объявлением пространства стиля (`<dcscor:value xmlns:d8p1="http://v8.1c.ru/8.1/data/ui/style" xsi:type="v8ui:Color">d8p1:FieldBackColor</dcscor:value>` — префикс `d8p1`, `d10p1` и т.п. произвольный, значим URI) и литерал `auto` (7, в основном в макетах оформления с `<dcscor:use>false</dcscor:use>`).
 
 ### 4.9. Параметры ввода (inputParameters)
 
@@ -405,7 +466,11 @@ DataCompositionSchema
 | `sourceExpression` | да | Выражение из источника (поле или формула) |
 | `destinationExpression` | да | Выражение для сопоставления в целевом наборе |
 | `parameter` | нет | Имя параметра для передачи значения |
+| `linkConditionExpression` | нет | Условие связи (выражение на языке 1С), например `НЕ Город = Значение(Справочник.СтруктурныеЕдиницы.ПустаяСсылка)` |
+| `required` | нет | `true` — обязательная связь (внутреннее соединение); на выгрузках всегда `false` |
 | `parameterListAllowed` | нет | Допустим ли список значений (`true`/`false`) |
+
+Порядок: `sourceDataSet`, `destinationDataSet`, `sourceExpression`, `destinationExpression`, затем `parameter` / `linkConditionExpression` / `required`, последним `parameterListAllowed`. Проверено на выгрузках 2.11 (383 связи, из них 8 внутри `nestedSchema/schema`): только четыре обязательных элемента — 328; `+ required` — 39 (`false`); `+ parameter, parameterListAllowed` — 15; `+ linkConditionExpression` — 1 (And `DataProcessors/Анд_ПанельБыстрогоЗапуска_ResourceManager`). Взаимный порядок `parameter`, `linkConditionExpression`, `required` не встречен (в одной связи вместе не бывают).
 
 ---
 
@@ -437,8 +502,13 @@ DataCompositionSchema
 | `expression` | да | Выражение на языке 1С (может вызывать методы общих модулей) |
 | `title` | нет | Локализованный заголовок |
 | `useRestriction` | нет | Ограничения использования (аналогично полям) |
-| `valueType` | нет | Тип значения |
+| `presentationExpression` | нет | Выражение представления |
+| `orderExpression` | нет | Выражение упорядочивания (раздел 4.4) |
 | `appearance` | нет | Оформление |
+| `availableValue` | нет | Допустимые значения (0..N) |
+| `valueType` | нет | Тип значения |
+
+Порядок — как в таблице: `dataPath`, `expression`, `title`, `useRestriction`, `presentationExpression`, `orderExpression`, `appearance`, `availableValue`, `valueType`. В отличие от поля набора, `valueType` стоит **последним** (после `appearance` и `availableValue`). Проверено на выгрузках 2.11 (650 вычисляемых полей, 17 вариантов состава, противоречий нет).
 
 ---
 
@@ -536,6 +606,8 @@ DataCompositionSchema
 | Стандартный период | `v8:StandardPeriod` | `<v8:variant>LastMonth</v8:variant>` |
 | Ссылка | `d5p1:CatalogRef.ИмяСправочника` (с `xmlns:d5p1="http://v8.1c.ru/8.1/data/enterprise/current-config"`) | `xsi:nil="true"` |
 | null | — | `xsi:nil="true"` |
+| Предопределённое значение / значение перечисления | `dcscor:DesignTimeValue` | `ПланСчетов.Хозрасчетный.ПустаяСсылка`, `Перечисление.X.Y` (текстом, раздел 12) |
+| Стандартная дата начала | `v8:StandardBeginningDate` | `<v8:variant xsi:type="v8:StandardBeginningDateVariant">BeginningOfThisDay</v8:variant>` (раздел 12) |
 
 Стандартные варианты периодов (`v8:StandardPeriodVariant`): `Custom`, `Today`, `ThisWeek`, `ThisMonth`, `ThisQuarter`, `ThisYear`, `LastMonth`, `LastQuarter`, `LastYear` и др.
 
@@ -595,6 +667,33 @@ DataCompositionSchema
 | `parameter` (Expression) | Параметры макета (`dcsat:ExpressionAreaTemplateParameter`) — выражения для подстановки |
 | `parameter` (Details) | Параметры расшифровки (`dcsat:DetailsAreaTemplateParameter`) — для drilldown |
 
+Состав `dcsat:AreaTemplate`: `dcsat:item xsi:type="dcsat:TableRow"` (строки) → `dcsat:tableCell` (ячейки) → `dcsat:item xsi:type="dcsat:Field"` (`dcsat:value`) и/или `dcsat:appearance`. Оформление (`dcsat:appearance`, список `dcscor:item` с параметрами раздела 4.8) бывает в двух местах:
+
+- на ячейке — последним элементом `dcsat:tableCell` (после `dcsat:item`, если он есть); ячейка может быть и пустой `<dcsat:tableCell/>`;
+- на поле — после `dcsat:value` внутри `dcsat:item xsi:type="dcsat:Field"`.
+
+```xml
+<dcsat:tableCell>
+  <dcsat:item xsi:type="dcsat:Field">
+    <dcsat:value xsi:type="dcscor:Parameter">Сумма</dcsat:value>
+    <dcsat:appearance>
+      <dcscor:item>
+        <dcscor:parameter>ГоризонтальноеПоложение</dcscor:parameter>
+        <dcscor:value xsi:type="v8ui:HorizontalAlign">Left</dcscor:value>
+      </dcscor:item>
+    </dcsat:appearance>
+  </dcsat:item>
+  <dcsat:appearance>
+    <dcscor:item>
+      <dcscor:parameter>МинимальнаяШирина</dcscor:parameter>
+      <dcscor:value xsi:type="xs:decimal">12</dcscor:value>
+    </dcscor:item>
+  </dcsat:appearance>
+</dcsat:tableCell>
+```
+
+Проверено на выгрузках 2.11: 1 089 `AreaTemplate`, 1 879 строк, 15 154 ячейки (`appearance` 9 736, `item + appearance` 3 473, пустые 1 747, только `item` 198); `dcsat:Field` 3 800, из них с `appearance` 1 090. Элементы `dcscor:item` внутри `dcsat:appearance` — без `xsi:type`.
+
 #### DetailsAreaTemplateParameter
 
 Параметр расшифровки — активирует drilldown при клике на ячейку:
@@ -646,10 +745,10 @@ DataCompositionSchema
 |---|---|
 | `groupField` | Привязка к полю группировки |
 | `groupName` | Привязка к именованной группировке в структуре варианта |
-| `templateType` | `Header` (строки данных / заголовок), `Footer` (подвал группировки), `OverallHeader` (общие итоги в начале), `OverallFooter` (общие итоги в конце). Значения `Overall` нет |
+| `templateType` | `Header` (строки данных / заголовок), `Footer` (подвал группировки), `OverallHeader` (общие итоги в начале), `OverallFooter` (общие итоги в конце). Значения `Overall` нет. В `totalFieldsTemplate` (раздел 10.2) встречается ещё `HierarchicalHeader` (заголовок иерархической группировки) |
 | `template` | Ссылка на имя template из раздела 9 |
 
-> Проверено на выгрузках 2.11 (УНФ, УПП, УТ, BAS Бухгалтерия, ПоддержкаПользователей): `Header` 258, `Footer` 24, `OverallHeader` 9, `OverallFooter` 8. `groupField` и `groupName` могут стоять в одном `groupTemplate` одновременно.
+> Проверено на выгрузках 2.11 (УНФ, УПП, УТ, BAS Бухгалтерия, ПоддержкаПользователей): `Header` 258, `Footer` 24, `OverallHeader` 9, `OverallFooter` 8. `groupField` и `groupName` могут стоять в одном `groupTemplate` одновременно (не альтернативы; 17 из 258 `groupTemplate`, напр. And `Reports/Продажи`) — тогда порядок `groupField`, `groupName`, `templateType`, `template`. Допустимые значения `templateType` для парсера: `Header`, `Footer`, `OverallHeader`, `OverallFooter`, `HierarchicalHeader`.
 
 ### 10.1. Привязка макета к полю (fieldTemplate)
 
@@ -753,13 +852,29 @@ DataCompositionSchema
 
 ```
 dcsset:settings
+├── dcsset:userFields             — пользовательские поля (раздел 11.9)
 ├── dcsset:selection              — выбранные поля (раздел 11.2)
 ├── dcsset:filter                 — отборы (раздел 11.3)
+├── dcsset:dataParameters         — значения параметров данных (раздел 11.7)
 ├── dcsset:order                  — сортировка (раздел 11.4)
 ├── dcsset:conditionalAppearance  — условное оформление (раздел 11.5)
 ├── dcsset:outputParameters       — параметры вывода (раздел 11.6)
-├── dcsset:dataParameters         — значения параметров данных (раздел 11.7)
 ├── dcsset:item*                  — элементы структуры (раздел 11.8)
+├── dcsset:itemsViewMode          — режим отображения структуры (Normal/QuickAccess/Inaccessible)
+├── dcsset:itemsUserSettingID     — GUID пользовательской настройки структуры
+├── dcsset:additionalProperties   — дополнительные свойства варианта
+```
+
+Порядок проверен на выгрузках 2.11 (732 элемента `settings`, включая `settings` вложенных схем и `StructureItemNestedObject`; противоречий нет). **`dataParameters` стоит сразу после `filter`, перед `order`** (415 случаев `filter`→`dataParameters`, 380 `dataParameters`→`order`, обратного порядка нет), `userFields` — первым. Значения `itemsViewMode`: `Normal` 218, `Inaccessible` 1; `itemsViewMode` бывает и в `StructureItemGroup` (последним элементом).
+
+`additionalProperties` (4, BUH `Reports/АнализНачисленийИУдержаний`) — последний элемент `settings`, содержимое в пространстве `v8`:
+
+```xml
+<dcsset:additionalProperties>
+  <v8:Property name="КлючВарианта">
+    <v8:Value xsi:type="xs:string">РасчетнаяВедомость</v8:Value>
+  </v8:Property>
+</dcsset:additionalProperties>
 ```
 
 ### 11.2. Выборка полей (selection)
@@ -782,6 +897,22 @@ dcsset:settings
 Типы элементов выборки:
 - `dcsset:SelectedItemField` — конкретное поле (элемент `dcsset:field`)
 - `dcsset:SelectedItemAuto` — автоматический подбор полей
+- `dcsset:SelectedItemFolder` — папка (группа колонок) с вложенными элементами выборки
+
+Порядок `SelectedItemField`: `use`, `field`, `lwsTitle` | `title`, `viewMode`.
+
+```xml
+<dcsset:item xsi:type="dcsset:SelectedItemFolder">
+  <dcsset:use>false</dcsset:use>                     <!-- опционально -->
+  <dcsset:lwsTitle>…</dcsset:lwsTitle>               <!-- или dcsset:title, или dcsset:field -->
+  <dcsset:item xsi:type="dcsset:SelectedItemField">
+    <dcsset:field>Товары.Артикул</dcsset:field>
+  </dcsset:item>
+  <dcsset:placement>Auto</dcsset:placement>
+</dcsset:item>
+```
+
+Состав папки: `use`?, затем одно из `lwsTitle` / `title` / `field` (или ничего), `item*` (в том числе вложенные папки), `placement` — обязателен, последний. Значения `placement`: `Auto` 269, `Together` 57, `Vertically` 38, `Horizontally` 24, `SpecialColumn` 6. Проверено на выгрузках 2.11: 394 папки (в `selection` 351, вложенных 43); `field` у папки — 8 (папка по полю вложенного набора или папке полей, напр. `Товары`, `Комиссия`).
 
 ### 11.3. Отборы (filter)
 
@@ -807,6 +938,10 @@ dcsset:settings
 Типы элементов фильтра:
 - `dcsset:FilterItemComparison` — сравнение поля с значением
 - `dcsset:FilterItemGroup` — группа условий (И/ИЛИ)
+
+Порядок `FilterItemComparison`: `use`, `left`, `comparisonType`, `right` | `application`, `presentation`, `viewMode`, `userSettingID`, `userSettingPresentation`. `dcsset:application` (значение `Hierarchy`, 4 случая, And `Reports/АнализЖурналаРегистрации`) — область применения условия; встречен при `comparisonType=Filled` без `right`. Порядок `FilterItemGroup`: `groupType`, `item*`, `presentation`, `viewMode`, `userSettingID`, `userSettingPresentation`. Проверено на выгрузках 2.11 (2 182 сравнения, 142 группы).
+
+Значение `right` (и `dcscor:value` в `dataParameters`) бывает `dcscor:DesignTimeValue` (ссылка на предопределённый элемент текстом) и `v8:StandardBeginningDate` — см. раздел 12.
 
 Типы сравнения (`comparisonType`):
 
@@ -876,9 +1011,21 @@ dcsset:settings
         <dcscor:value xsi:type="xs:string"/>
       </dcscor:item>
     </dcsset:appearance>
+    <dcsset:useInHeader>DontUse</dcsset:useInHeader>   <!-- опционально -->
   </dcsset:item>
 </dcsset:conditionalAppearance>
 ```
+
+Порядок элементов `dcsset:item` условного оформления (проверено на выгрузках 2.11, 745 элементов):
+
+```
+use?, selection, filter, appearance, presentation?, viewMode?, userSettingID?, userSettingPresentation?,
+useInGroup?, useInHierarchicalGroup?, useInOverall?, useInFieldsHeader?, useInHeader?, useInParameters?, useInFilter?
+```
+
+Флаги `useIn*` — области, где оформление **не** применяется. Встречено только значение `DontUse` (`useInHeader` 31, `useInFieldsHeader` 30, `useInParameters` 27, `useInFilter` 27, `useInOverall` 14, `useInGroup` 13, `useInHierarchicalGroup` 13); отсутствие элемента — оформление применяется. Взаимный порядок `presentation`/`viewMode`/`userSettingID` и `useIn*` в одном элементе не встречен.
+
+Сам `dcsset:conditionalAppearance` после `item*` может содержать `dcsset:viewMode` и `dcsset:userSettingID` (бывает и без `item`: только `viewMode` — 134, `viewMode` + `userSettingID` — 41). То же у `selection`, `filter`, `order` (порядок `item*`, `viewMode`, `userSettingID`, `userSettingPresentation`; проверено на выгрузках 2.11).
 
 ### 11.6. Параметры вывода (outputParameters)
 
@@ -902,7 +1049,7 @@ dcsset:settings
 | Параметр | Тип значения | Описание |
 |---|---|---|
 | `Заголовок` | `v8:LocalStringType` | Заголовок отчёта |
-| `МакетОформления` | `xs:string` | Имя макета оформления: `ОформлениеОтчетовЧерноБелый`, `Зеленый` и др. |
+| `МакетОформления` | `xs:string` | Имя макета оформления: стандартного (`Основной`, `Зеленый`, `Море`, `БезОформления`, англ. `Main`/`Green`/`Sea`/`None`) или макета конфигурации (`ОформлениеОтчетовЗеленый` и т.п., раздел 14) |
 | `РасположениеПолейГруппировки` | `dcsset:DataCompositionGroupFieldsPlacement` | `Together`, `Separately`, `SeparatelyAndInGroups` |
 | `РасположениеРеквизитов` | `dcsset:DataCompositionAttributesPlacement` | `Together`, `Separately`, `SeparatelyAndInGroups` |
 | `ГоризонтальноеРасположениеОбщихИтогов` | `dcscor:DataCompositionTotalPlacement` | `None`, `Begin`, `End`, `Auto` |
@@ -910,6 +1057,18 @@ dcsset:settings
 | `ВыводитьЗаголовок` | `dcsset:DataCompositionTextOutputType` | `Auto`, `DontOutput`, `Output` |
 | `ВыводитьПараметрыДанных` | `dcsset:DataCompositionTextOutputType` | То же |
 | `ВыводитьОтбор` | `dcsset:DataCompositionTextOutputType` | То же |
+| `РасположениеИтогов` | `dcscor:DataCompositionTotalPlacement` | `None` и др. (125) |
+| `ВыводитьЗаголовок` (альт.) | `xs:boolean` | встречается и булевым (164) |
+| `ТипДиаграммы` | `v8ui:ChartType` | `Pie`, … (85) |
+| `ТипДиаграммы.ВидПодписей` | `v8ui:ChartLabelType` | `SeriesValue`, … (37) |
+| `Периодичность` (и др. параметры-значения) | `dcscor:DesignTimeValue` | `Перечисление.Периодичность.Месяц` |
+| `СтПериод`, `Период`, `ПериодОтчета` | `v8:StandardPeriod` | стандартный период |
+| `НачалоПериода`, `КонецПериода` | `xs:dateTime` | |
+| `СвязиПараметровВыбора` | `dcscor:ChoiceParameterLinks` | |
+
+> Проверено на выгрузках 2.11: тип значения `dcscor:value` бывает записан с локальным префиксом (`d4p1:ChartType` с `xmlns:d4p1` на самом `value`) — тип разрешается по URI, а не по префиксу. Набор параметров не закрыт (в выгрузках встречаются и `ТипДиаграммы.*`, `ChartLegendPlacement`, `DataCompositionResourcesAutoPosition` и др.); парсер должен принимать любой `xsi:type` и сохранять значение как есть.
+
+Значения `МакетОформления` на выгрузках 2.11 (174): `Основной` 52, `МакетОформленияОтчетовЗеленый` 33, `ОформлениеОтчетовЗеленый` 27, `БезОформления` 25, `None` 6, `Green` 6, `Main` 5, `Зеленый` 5, `Море` 4, `ОформлениеОтчетовЧерноБелый` 2, `Sea` 1, без значения 8. Имя макета конфигурации разрешается по общим макетам (`CommonTemplates`) и макетам объекта; встречаются ссылки на макет, которого в данной конфигурации нет (в BUH 28 схем ссылаются на `МакетОформленияОтчетовЗеленый`, а такой общий макет есть только в УПП), — парсер не должен считать это ошибкой.
 
 ### 11.7. Параметры данных (dataParameters)
 
@@ -987,6 +1146,8 @@ dcsset:settings
 
 Пустая группировка (без `groupItems`) = детальные записи.
 
+Порядок элементов `StructureItemGroup` (проверено на выгрузках 2.11, 1 298 группировок): `name` | `use`, `groupItems`, `filter`, `order`, `selection`, `conditionalAppearance`, `outputParameters`, `item*`, `viewMode`, `userSettingID`, `userSettingPresentation`, `itemsViewMode`. `name` и `use` вместе не встречены (у `row` таблицы порядок `use`, `name`). Порядок `GroupItemField`: `use`?, `field`, `groupType`, `periodAdditionType`, `periodAdditionBegin`, `periodAdditionEnd`; кроме `GroupItemField` в `groupItems` бывает `dcsset:GroupItemAuto` (3).
+
 #### StructureItemTable — таблица (кросс-таблица)
 
 ```xml
@@ -1003,8 +1164,16 @@ dcsset:settings
     <dcsset:order>...</dcsset:order>
     <dcsset:selection>...</dcsset:selection>
   </dcsset:row>
+  <dcsset:columnsViewMode>Normal</dcsset:columnsViewMode>      <!-- опционально -->
+  <dcsset:columnsUserSettingID>GUID</dcsset:columnsUserSettingID>
+  <dcsset:rowsViewMode>Normal</dcsset:rowsViewMode>
+  <dcsset:rowsUserSettingID>GUID</dcsset:rowsUserSettingID>
 </dcsset:item>
 ```
+
+Порядок `StructureItemTable` (проверено на выгрузках 2.11, 92 таблицы): `name` | `use`, `column*`, `row*`, `selection`, `conditionalAppearance`, `outputParameters`, затем `viewMode`/`userSettingID` элемента, `columnsViewMode`, `columnsUserSettingID`, `rowsViewMode`, `rowsUserSettingID`. Значения `columnsViewMode`/`rowsViewMode` — встречено только `Normal` (по 15). Таблица бывает и вложенной в `StructureItemGroup` (9).
+
+`row` и `column` — это группировки (тот же состав, что у `StructureItemGroup`, без `xsi:type`): `use`, `name`, `groupItems`, `filter`, `order`, `selection`, `conditionalAppearance`, `outputParameters`, `item*` (вложенные группировки), `viewMode`, `userSettingID`. `row/name` — 18 из 89, `row/use` — 9.
 
 #### StructureItemChart — диаграмма
 
@@ -1027,6 +1196,62 @@ dcsset:settings
   <dcsset:outputParameters>...</dcsset:outputParameters>
 </dcsset:item>
 ```
+
+Порядок `StructureItemChart` (проверено на выгрузках 2.11, 66 диаграмм): `name` | `use`, `point`, `series`, `selection`, `conditionalAppearance`, `outputParameters`, `viewMode`, `userSettingID`, `userSettingPresentation`.
+
+#### StructureItemNestedObject — вложенная схема
+
+Элемент структуры, выводящий вложенную схему (`nestedSchema`, раздел 10.3). `objectID` — имя вложенной схемы; `settings` — её настройки (элемент `dcsset:settings` того же состава, что в разделе 11.1).
+
+```xml
+<dcsset:item xsi:type="dcsset:StructureItemNestedObject">
+  <dcsset:objectID>КалькуляцияСебестоимостиРегл</dcsset:objectID>
+  <dcsset:settings>
+    <dcsset:selection>
+      <dcsset:viewMode>Normal</dcsset:viewMode>
+    </dcsset:selection>
+    <dcsset:filter>…</dcsset:filter>
+    <dcsset:outputParameters>…</dcsset:outputParameters>
+  </dcsset:settings>
+</dcsset:item>
+```
+
+Порядок: `name`?, `objectID`, `settings`, `viewMode`?. Проверено на выгрузках 2.11: 10 элементов (And `Reports/ЗакрытиеМесяца` 9 — у одного есть `name`; УПП `Reports/КалькуляцияСебестоимости` 1 — с `viewMode`). Встречается на верхнем уровне `settings`.
+
+### 11.9. Пользовательские поля (userFields)
+
+Первый элемент `dcsset:settings` (раздел 11.1). Поля адресуются как `ПользовательскиеПоля.ПолеN`. Два типа элементов:
+
+```xml
+<dcsset:userFields>
+  <dcsset:item xsi:type="dcsset:UserFieldExpression">
+    <dcsset:dataPath>ПользовательскиеПоля.Поле1</dcsset:dataPath>
+    <dcsset:lwsTitle>…</dcsset:lwsTitle>
+    <dcsset:detailExpression>ОтработаноДней</dcsset:detailExpression>
+    <dcsset:detailExpressionPresentation>[Отработано дней]</dcsset:detailExpressionPresentation>
+    <dcsset:totalExpression>Сумма(ОтработаноДней)</dcsset:totalExpression>
+    <dcsset:totalExpressionPresentation>Сумма([Отработано дней])</dcsset:totalExpressionPresentation>
+  </dcsset:item>
+  <dcsset:item xsi:type="dcsset:UserFieldCase">
+    <dcsset:dataPath>ПользовательскиеПоля.Поле3</dcsset:dataPath>
+    <dcsset:lwsTitle>…</dcsset:lwsTitle>                   <!-- или dcsset:title -->
+    <dcsset:cases>
+      <dcsset:item>
+        <dcsset:filter>…</dcsset:filter>                    <!-- условие варианта, как раздел 11.3 -->
+        <dcsset:value xsi:type="xs:string">0ИГ</dcsset:value>
+        <dcsset:lwsPresentationValue>…</dcsset:lwsPresentationValue>  <!-- или dcsset:presentationValue -->
+      </dcsset:item>
+    </dcsset:cases>
+  </dcsset:item>
+</dcsset:userFields>
+```
+
+| Тип | Состав (порядок) |
+|---|---|
+| `UserFieldExpression` | `dataPath`, `lwsTitle`, `detailExpression`, `detailExpressionPresentation`, `totalExpression`, `totalExpressionPresentation` |
+| `UserFieldCase` | `dataPath`, `title` \| `lwsTitle`, `cases` → `item*` → `filter`, `value`, `presentationValue` \| `lwsPresentationValue` |
+
+`title`/`presentationValue` — простая строка (`<dcsset:title>Возраст интервалами</dcsset:title>`); `lwsTitle`/`lwsPresentationValue` — локализованная строка из `v8:item` без `xsi:type`. Префикс `dataPath` бывает и английским: `UserFields.field1` (УПП). Проверено на выгрузках 2.11: 15 блоков `userFields` (УПП 8 файлов, BUH 2, УТ 1), `UserFieldExpression` 157, `UserFieldCase` 13, вариантов `cases/item` 90 (`presentationValue` 84, `lwsPresentationValue` 6).
 
 ---
 
@@ -1060,6 +1285,32 @@ dcsset:settings
 ```xml
 <dcsset:left xsi:type="dcscor:Field">ИмяПоля</dcsset:left>
 ```
+
+### dcscor:DesignTimeValue — значение, заданное при разработке
+
+Ссылка на предопределённый элемент, пустую ссылку или значение перечисления, записанная текстом в виде `<ВидОбъекта>.<Имя>.<Значение>` (русские имена видов):
+
+```xml
+<dcsset:right xsi:type="dcscor:DesignTimeValue">ПланСчетов.Хозрасчетный.РасчетыПоОплатеТруда</dcsset:right>
+<dcsset:right xsi:type="dcscor:DesignTimeValue">Перечисление.ГруппыНачисленияУдержанияВыплаты.НачальноеСальдо</dcsset:right>
+<value xsi:type="dcscor:DesignTimeValue">ПланСчетов.Хозрасчетный.ПустаяСсылка</value>
+```
+
+Проверено на выгрузках 2.11: 1 262 значения — `right` отбора 749, `value` параметра схемы 357, `dcscor:value` в `dataParameters`/`outputParameters` 123, `availableValue/value` 33.
+
+### v8:StandardBeginningDate — стандартная дата начала
+
+```xml
+<dcsset:right xsi:type="v8:StandardBeginningDate">
+  <v8:variant xsi:type="v8:StandardBeginningDateVariant">BeginningOfThisDay</v8:variant>
+</dcsset:right>
+<dcscor:value xsi:type="v8:StandardBeginningDate">
+  <v8:variant xsi:type="v8:StandardBeginningDateVariant">Custom</v8:variant>
+  <v8:date>0001-01-01T00:00:00</v8:date>
+</dcscor:value>
+```
+
+`v8:date` есть только при `variant=Custom`. Значения `StandardBeginningDateVariant` на выгрузках 2.11 (156): `Custom` 110, `BeginningOfThisDay` 32, `BeginningOfNextDay` 6, `BeginningOfThisWeek` 3, `BeginningOfLastDay` 3, `BeginningOfNextWeek` 2. Встречается в `right` отбора и в `dcscor:value` параметров данных.
 
 ---
 
@@ -1197,4 +1448,6 @@ dcsset:settings
 | `item` (без префикса) | Оформление уровня: `level` (0-based уровень группировки) + `appearance` |
 | `appearance` | Список `dcscor:item` (`use?`, `parameter`, `value`) — те же параметры оформления, что в разделе 4.8: `Шрифт`, `СтильГраницы`, `ЦветГраницы`, `ЦветФона`, `ЦветТекста`, реже `ВертикальноеПоложение`, `ГоризонтальноеПоложение`, `АвтоОтступ` |
 
-Проверено на выгрузках 2.11: 9 макетов: 7 общих (And `ОформлениеОтчетовЗеленый`; BUH `ОформлениеОтчетовЗеленый`, `ОформлениеОтчетовЧерноБелый`, `МакетОформленияКомпоновкиДанныхРеестра`; УПП `МакетОформленияОтчетов`, `…Зеленый`, `…ЧерноБелый`) и 2 макета объектов (УПП `DataProcessors/РедактированиеДанныхРаспределения/Templates/МакетОформления`, УТ `Reports/ВедомостьПоПартиямТоваровНаСкладах/Templates/МакетОформленияКомпоновкиДанныхПесок`);, 226 областей, 602 уровня (`level` 0–5). Метаданные — как в разделе 0, но `<TemplateType>DataCompositionAppearanceTemplate</TemplateType>` (у общего макета — элемент `CommonTemplate`).
+Параметры оформления в макетах оформления на выгрузках 2.11 (2 001): `Шрифт` 462, `СтильГраницы` 447, `ЦветГраницы` 427, `ЦветФона` 328, `ЦветТекста` 327, `ВертикальноеПоложение` 7, `ГоризонтальноеПоложение` 2 (BUH `МакетОформленияКомпоновкиДанныхРеестра`, значение `Center`), `АвтоОтступ` 1 (УТ `…Песок`). Цвета (1 082): `#RRGGBB` 1 027, `style:…` 50, литерал `auto` 5 (BUH `ОформлениеОтчетовЧерноБелый`, УПП `МакетОформленияОтчетовЧерноБелый`, УПП `РедактированиеДанныхРаспределения/МакетОформления`; у таких элементов обычно `<dcscor:use>false</dcscor:use>`). Формы записи цвета — раздел 4.8.
+
+Проверено на выгрузках 2.11: 9 макетов: 7 общих (And `ОформлениеОтчетовЗеленый`; BUH `ОформлениеОтчетовЗеленый`, `ОформлениеОтчетовЧерноБелый`, `МакетОформленияКомпоновкиДанныхРеестра`; УПП `МакетОформленияОтчетов`, `…Зеленый`, `…ЧерноБелый`) и 2 макета объектов (УПП `DataProcessors/РедактированиеДанныхРаспределения/Templates/МакетОформления`, УТ `Reports/ВедомостьПоПартиямТоваровНаСкладах/Templates/МакетОформленияКомпоновкиДанныхПесок`); 226 областей, 602 уровня (`level` 0–5). Метаданные — как в разделе 0, но `<TemplateType>DataCompositionAppearanceTemplate</TemplateType>` (у общего макета — элемент `CommonTemplate`).

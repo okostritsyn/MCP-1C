@@ -26,8 +26,8 @@
     <leftHeader> … <rightFooter> — колонтитулы (опционально)
     <templateMode>true          — признак макета
     <stepDirection>             — направление перехода (опционально)
-    <defaultFormatIndex>        — индекс формата по умолчанию
-    <height>                    — общее количество строк
+    <defaultFormatIndex>        — индекс формата по умолчанию (опционально)
+    <height>                    — общее количество строк (опционально)
     <vgLevels>                  — глубина группировок строк (опционально)
     <vgRows>                    — видимых строк (обычно = height)
     <verticalPageBreak> ...     — принудительные разрывы страниц (опционально)
@@ -46,6 +46,8 @@
 ```
 
 > Порядок проверен на выгрузках 2.11 (2 239 макетов MXL, противоречий нет, кроме `picture` — см. «Палитра картинок»). Не встречались вместе, поэтому взаимный порядок не подтверждён: `verticalPageBreak`↔`vg`/`hg`, `printSettings`↔`repeatRows`↔`printArea`; `repeatRows` → `repeatColumns` подтверждено. Описание `stepDirection`, `verticalPageBreak`, `horizontalUnmerge`, `printArea`/`repeatRows`/`repeatColumns` — в разделах «Отмена объединений» и «Область печати, повторяемые строки, разрывы страниц».
+
+> `templateMode` есть во всех 2 239 макетах 2.11. `defaultFormatIndex` отсутствует в 32 макетах, `height` — в одном (HelpDesk `Reports/СтруктураСвязейДокумента/Templates/СтруктураСвязей`); парсер должен считать оба необязательными (без `height` число строк берётся из `rowsItem`).
 
 ## Индексация
 
@@ -223,7 +225,48 @@
 
 `<detailParameter>` — имя параметра расшифровки (для навигации при клике на ячейку).
 
-## Рисунки
+### Все дочерние элементы ячейки
+
+Проверено на выгрузках 2.11 (2 239 макетов, 2 534 380 ячеек `<c>` с содержимым). Порядок:
+
+```
+f · parameter | pictureParameter · tl · v · detailParameter · d · r · note · control
+```
+
+Подтверждены пары, встреченные вместе (`parameter`→`v`, `tl`→`detailParameter`→`note`, `v`→`detailParameter`→`control`, `v`→`note`→`control`, `tl`→`d`→`note`, `parameter`→`d`, `tl`→`r`); `detailParameter` и `d`, `tl` и `v` в одной ячейке не встречены.
+
+| Тег | Встречено | Смысл |
+|---|---:|---|
+| `f` | 2 534 380 | Индекс формата (всегда) |
+| `tl` | 1 080 092 | Текст (локализованная строка) |
+| `detailParameter` | 360 317 | Параметр расшифровки |
+| `parameter` | 43 229 | Параметр заполнения |
+| `v` | 18 942 | Значение ячейки-поля ввода (см. «Ячейка-поле ввода») |
+| `control` | 7 423 | Настройки элемента управления (base64) |
+| `note` | 227 | Примечание (см. «Примечание к ячейке»; внутри ячейки у `note` 15 тегов — после `pictureSize` есть ещё `zOrder`) |
+| `d` | 160 | Расшифровка, сохранённая в самой ячейке (значение, а не имя параметра) |
+| `r` | 81 | Целое число; смысл не установлен |
+| `pictureParameter` | 2 | Имя параметра-картинки (картинка подставляется программно) |
+
+`<d>` — сериализованное значение расшифровки с `xsi:type`:
+
+```xml
+<d xsi:type="v8:Structure">
+    <v8:Property name="Item">
+        <v8:Value xsi:nil="true"/>
+    </v8:Property>
+</d>
+<d xsi:type="xs:string">АктуальныеМатериалы</d>
+<d xsi:nil="true"/>
+```
+
+Встречено: `v8:Structure` (с одним или двумя `v8:Property`) — 130 (УПП `Reports/InteractiveTBS/Templates/AppearanceTemplates`), `xs:string` — 28 (BUH `CommonTemplates/ПолезнаяИнформация` и др.), `xsi:nil="true"` — 2.
+
+`<r>` (значения 1–108) встречен только в одном макете — УПП `Reports/InteractiveTBS/Templates/AppearanceTemplates`, после `tl`. Это не индекс рисунка (наибольший `id` рисунка там 66) и не номер строки; назначение не установлено — парсер должен его пропускать.
+
+`<pictureParameter>` — And/BUH `Reports/ИспользуемыеВнешниеРесурсы/Templates/ПредставленияРазрешений`: `<c><f>11</f><pictureParameter>Пиктограмма</pictureParameter></c>`.
+
+## Рисунки — краткий пример
 
 ```xml
 <drawing>
@@ -406,10 +449,11 @@
 | xsi:type                                  | Значения |
 |-------------------------------------------|----------|
 | `v8ui:SpreadsheetDocumentCellLineType`    | `Solid`, `None`, `Dotted`, `ThinDashed`, `LargeDashed`, `ThickDashed`, `Double` |
-| `v8ui:SpreadsheetDocumentDrawingLineType` | те же |
+| `v8ui:SpreadsheetDocumentDrawingLineType` | `None`, `Solid`, `Dotted`, `Dashed`, `DashDottedDotted` — **не те же**, что у ячеек |
 
-Атрибут `width` — толщина линии; в корпусе встречаются 0, 1, 2, 3. Атрибут `gap` на корпусе
-всегда `false`, но пишется всегда.
+Значения на выгрузках 2.11 (4 301 линия): `CellLineType` — `Solid` 2 633, `None` 1 370, `ThinDashed` 125, `Dotted` 83, `Double` 10, `ThickDashed` 6, `LargeDashed` 2; `DrawingLineType` — `None` 50, `Dashed` 9 (BUH `Catalogs/Организации/Templates/ПомощникРаботыФаксимильнойПечати`), `Solid` 7, `DashDottedDotted` 5 (УПП `CommonTemplates/СерийныйНомер`), `Dotted` 1. Значений `Dashed`/`DashDottedDotted` у `CellLineType` нет.
+
+Атрибут `width` — толщина линии; в корпусе встречаются 0, 1, 2, 3. Атрибут `gap` пишется всегда; обычно `false`, но на выгрузках 2.11 есть 6 линий `gap="true"` (все `CellLineType`=`Solid`, по одной в макете: BUH `CommonTemplates/ПФ_MXL_UK_КО2`, УПП и УТ `CommonTemplates/КО2_2009`, УПП `CommonTemplates/СчетЗаказ`, УТ `Documents/ЗаказПокупателя` и `Documents/СчетНаОплатуПокупателю/Templates/СчетЗаказ`). Парсер должен читать значение, а не предполагать `false`.
 
 ## Шрифты
 
@@ -465,9 +509,9 @@
     <bottomBorder>1</bottomBorder>          <!-- индекс линии нижней границы -->
     <width>24</width>                       <!-- ширина (для колонок) -->
     <height>84</height>                     <!-- высота (для строк) -->
-    <horizontalAlignment>Center</horizontalAlignment>   <!-- Left | Center | Right -->
-    <verticalAlignment>Center</verticalAlignment>       <!-- Top | Center -->
-    <textPlacement>Wrap</textPlacement>     <!-- Wrap = перенос по словам -->
+    <horizontalAlignment>Center</horizontalAlignment>   <!-- Left | Center | Right | Auto | Justify -->
+    <verticalAlignment>Center</verticalAlignment>       <!-- Top | Center | Bottom -->
+    <textPlacement>Wrap</textPlacement>     <!-- Wrap | Auto | Cut | Block -->
     <fillType>Parameter</fillType>          <!-- Parameter | Template | Text -->
     <format>                                <!-- строка формата (опционально) -->
         <v8:item>
@@ -499,6 +543,25 @@ pictureSizeMode · picHorizontalAlignment · picVerticalAlignment · textPositio
 ```
 
 Обрати внимание: `height` идёт РАНЬШЕ `width`, а `format` — после `valueType`.
+
+### Значения перечислимых свойств формата
+
+Проверено на выгрузках 2.11 (2 239 макетов):
+
+| Тег | Значения (кол-во) |
+|---|---|
+| `horizontalAlignment` | `Center` 43 329, `Left` 12 203, `Right` 10 187, `Auto` 568, `Justify` 297 (по ширине) |
+| `verticalAlignment` | `Center` 30 846, `Top` 19 439, `Bottom` 3 739 |
+| `textPlacement` | `Wrap` 24 458 (перенос), `Auto` 14 573, `Cut` 1 418 (обрезать), `Block` 356 (забивать) |
+| `fillType` | `Parameter` 17 217, `Text` 2 461, `Template` 1 016 |
+| `textOrientation` | `0` 93, `900` 93 (угол в десятых долях градуса) |
+| `detailsUse` | `Row` 569, `Cell` 360, `WithoutProcessing` 245 |
+| `pattern` | `WithoutPattern` 10, `Solid` 8, `Pattern10` 5 |
+| `picHorizontalAlignment` / `picVerticalAlignment` | `Center`; у вертикального также `Top`, `Bottom` |
+| `pictureSizeMode` | `RealSize` 2 |
+| `textPosition` | `Auto` 1 |
+
+`mask` — локализованная строка (`v8:item` × языков, например `9999` для `ru` и `uk`) или пустой `<mask/>` (43 вхождения: с элементами 29, пустых 14).
 
 ### Ширина и высота
 
@@ -597,6 +660,24 @@ pictureSizeMode · picHorizontalAlignment · picVerticalAlignment · textPositio
 **Структура `<valueType>`** — то же описание типов, что в метаданных: сначала все `<v8:Type>` и
 `<v8:TypeSet>` в порядке источника, затем блоки квалификаторов в порядке Number → String → Date.
 Голая категория без имени объекта (`CatalogRef`, `AnyRef`) — это `<v8:TypeSet>`, а не `<v8:Type>`.
+
+На выгрузках 2.11 в `valueType` формата: `v8:Type` 9 551, `v8:StringQualifiers` 5 637, `v8:NumberQualifiers` 3 395, `v8:DateQualifiers` 432 (`v8:DateFractions`: `Date` 399, `DateTime` 33), `v8:TypeSet` 3. Квалификаторы те же, что в метаданных:
+
+```xml
+<valueType>
+    <v8:Type>xs:string</v8:Type>
+    <v8:StringQualifiers>
+        <v8:Length>10</v8:Length>
+        <v8:AllowedLength>Variable</v8:AllowedLength>
+    </v8:StringQualifiers>
+</valueType>
+<valueType>
+    <v8:Type>xs:dateTime</v8:Type>
+    <v8:DateQualifiers>
+        <v8:DateFractions>DateTime</v8:DateFractions>
+    </v8:DateQualifiers>
+</valueType>
+```
 
 Ссылочные типы несут **локальное объявление пространства имён на каждом узле**:
 
@@ -715,7 +796,20 @@ current-config не объявляет, поэтому вынести объяв
 <merge>…</merge>
 ```
 
-Встречен в 13 макетах (16 элементов), идёт после `vgRows`, перед `merge`. По наблюдениям `position` — номер строки (значения не превышают `height`; например, `46, 93, 113, 153` при `height` 226), но встречаются и отрицательные значения (`-114`, `-169` в регламентированных отчётах BUH) — их смысл не установлен. Элемента `horizontalPageBreak` на выгрузках нет.
+Встречен в 13 макетах (16 элементов), идёт после `vgRows`, перед `merge`. Смысл `position` **не установлен**. Наблюдения на выгрузках 2.11:
+
+| Макет | `position` | `height` | колонок (`size`) |
+|---|---|---|---|
+| УПП `Reports/ФинансовыйАнализДанныхБюджетирования/…/ФинансовыйАнализ` | `46`, `93`, `113`, `153` | 226 | 13 |
+| УПП `Documents/КадровоеПеремещениеОрганизаций/…/П5_от_09_10_1995` | `43` | 105 | 10 |
+| УПП `Documents/ПриемНаРаботуВОрганизацию/…/П1_от_09_10_1995` | `59` | 105 | — |
+| УПП `Documents/УвольнениеИзОрганизаций/…/П8_от_09_10_1995` | `28` | 63 | — |
+| УПП `Documents/НачислениеОтпускаРаботникамОрганизаций/…/П6_от_09_10_1995` | `44` | **36** | 16 |
+| BUH `Reports/РегламентированныйОтчетДекларацияНДС/…` (5 макетов `ФормаОтчета2016…2020УФ_Декларация`) | `-114` | 169–173 | 61 |
+| BUH `Reports/РегламентированныйОтчетДекларацияОВалютныхЦенностях/…` | `-114`, `-169` | 69 | — |
+| BUH `Reports/РегламентированныйОтчетФорма5/…/ФормаОтчета2013УФ_РазделI` | `-169` | 37 | 40 |
+
+В большинстве случаев значение похоже на номер строки разрыва, но `44` при `height` 36 (и 16 колонках) не укладывается ни в строки, ни в колонки, а отрицательные значения (`-114`, `-169` — только в регламентированных отчётах BUH) не объясняются. Парсер должен принимать любое целое (в том числе отрицательное и больше `height`) и не интерпретировать его. Элемента `horizontalPageBreak` на выгрузках нет.
 
 `stepDirection` — направление перехода к следующей ячейке после ввода (по имени элемента; на платформе не проверялось); встречено только значение `WithoutMove` (3 макета УПП, например `CommonTemplates/ОЗ2`). Идёт сразу после `templateMode`, перед `defaultFormatIndex`:
 
@@ -775,8 +869,9 @@ current-config не объявляет, поэтому вынести объяв
 ```
 
 Конструкция редкая (188 макетов, 1 087 примечаний), но структура жёсткая: все четырнадцать тегов
-присутствуют у всех 1 087, порядок один и тот же, опциональных нет. Информации при этом меньше,
-чем тегов:
+присутствуют у всех 1 087, порядок один и тот же, опциональных нет. На выгрузках 2.11 (227 примечаний)
+тегов **пятнадцать**: после `pictureSize` у всех стоит ещё `<zOrder>` — парсер должен его допускать.
+Информации при этом меньше, чем тегов:
 
 | Тег | Наблюдение |
 |---|---|
@@ -852,21 +947,44 @@ AARnQUlBAACxjwv8YQUAAAAgY0hSTQAAeiYAAICEAAD6AAAAgOgAAHUwAADqYAAA</picture>
 <drawing>
     <drawingType>Picture</drawingType>
     <id>3</id>
-    <zOrder>3</zOrder>
-    <beginRow>1</beginRow>
-    <beginColumn>1</beginColumn>
-    <beginRowOffset>0</beginRowOffset>
-    <beginColumnOffset>0</beginColumnOffset>
-    <endRow>3</endRow>
-    <endColumn>2</endColumn>
-    <endRowOffset>34</endRowOffset>
-    <endColumnOffset>115</endColumnOffset>
     <formatIndex>4</formatIndex>
-    <pictureSize>Proportionally</pictureSize>
-    <pictureIndex>2</pictureIndex>
     <detailParameter>Расшифровка</detailParameter>
+    <beginRow>1</beginRow>
+    <beginRowOffset>0</beginRowOffset>
+    <endRow>3</endRow>
+    <endRowOffset>34</endRowOffset>
+    <beginColumn>1</beginColumn>
+    <beginColumnOffset>0</beginColumnOffset>
+    <endColumn>2</endColumn>
+    <endColumnOffset>115</endColumnOffset>
+    <autoSize>false</autoSize>
+    <pictureSize>Proportionally</pictureSize>
+    <zOrder>3</zOrder>
+    <pictureIndex>2</pictureIndex>
 </drawing>
 ```
+
+Порядок тегов `drawing` (проверено на выгрузках 2.11, 753 рисунка, отклонений нет):
+
+```
+drawingType · id · formatIndex · [text | parameter | detailParameter] · [value] ·
+beginRow · beginRowOffset · endRow · endRowOffset · beginColumn · beginColumnOffset ·
+endColumn · endColumnOffset · autoSize · pictureSize · zOrder · [pictureIndex | object]
+```
+
+Виды рисунков (`drawingType`) и их специфичные теги:
+
+| `drawingType` | Кол-во | Специфичное |
+|---|---:|---|
+| `Text` | 314 | `text` (локализованная строка надписи) — 245, `parameter` (имя параметра) — 32, без текста — 36; один раз после `text` идёт `<value xsi:type="xs:string">` (УПП `Reports/ВизитныеКарточкиРаботников`) |
+| `Picture` | 313 | `pictureIndex` (1-based ссылка в палитру `picture`); `detailParameter` — 9 |
+| `Line` | 84 | только геометрия и `formatIndex` (вид линии — `drawingBorder` формата) |
+| `Chart` | 25 | `<object xmlns:d3p1="http://v8.1c.ru/8.2/data/chart" xsi:type="d3p1:Chart">` — тело диаграммы; `detailParameter` — 3 (And `DataProcessors/Анд_ПанельБыстрогоЗапуска_*/Templates/ВыполнениеПроекта`) |
+| `Object` | 8 | `<object xsi:type="xs:base64Binary">` — внедрённый объект (OLE) в base64 (УПП `CommonTemplates/СерийныйНомер`, `Этикетка`) |
+| `Rectangle` | 5 | только геометрия и `formatIndex` |
+| `GanttChart` | 4 | `<object xmlns:d3p1="http://v8.1c.ru/8.2/data/chart" xsi:type="d3p1:GanttChart">` |
+
+Префикс `d3p1` у `object` объявляется на самом узле (корень `document` пространство `data/chart` не объявляет).
 
 Координаты строк и колонок здесь 0-based, в отличие от `<i>` ячейки. `<id>` и `<zOrder>`
 самостоятельны: на корпусе они расходятся у 8 253 рисунков из 11 268, так что выводить их
@@ -887,8 +1005,9 @@ AARnQUlBAACxjwv8YQUAAAAgY0hSTQAAeiYAAICEAAD6AAAAgOgAAHUwAADqYAAA</picture>
 `drawingHaveBottomBorder`. У ячейки таких свойств не бывает: все 2 135 записей корпуса с ними
 принадлежат рисункам. Остальное в записи — общие свойства (заливка, шрифт, выравнивание).
 
-Тело диаграмм (`Chart`, `GanttChart`) лежит в том же `<drawing>` в отдельном пространстве имён
-и здесь не разбирается.
+Тело диаграмм (`Chart`, `GanttChart`) лежит в том же `<drawing>` (элемент `object`) в отдельном
+пространстве имён `http://v8.1c.ru/8.2/data/chart` и здесь не разбирается — парсеру достаточно
+пропустить `object` целиком.
 
 ## Типичная структура макета печатной формы
 

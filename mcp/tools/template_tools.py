@@ -391,7 +391,11 @@ def _parse_dcs_element(root) -> Dict[str, Any]:
 
     def dataset(ds) -> Dict[str, Any]:
         info = {"name": (ds.findtext(q("name")) or "").strip(), "kind": _xsi_type(ds),
-                "fields": [field_info(f) for f in ds.findall(q("field")) if _xsi_type(f) == "DataSetFieldField"],
+                "fields": [field_info(f) if _xsi_type(f) == "DataSetFieldField"
+                           # Вложенный набор данных (табличная часть в наборе-запросе): только путь и заголовок
+                           else dict(field_info(f), roles=["вложенный набор"])
+                           for f in ds.findall(q("field"))
+                           if _xsi_type(f) in ("DataSetFieldField", "DataSetFieldNestedDataSet")],
                 "query_lines": len((ds.findtext(q("query")) or "").strip().split("\n")) if ds.findtext(q("query")) else 0,
                 "object": (ds.findtext(q("objectName")) or "").strip(),
                 "items": [dataset(i) for i in ds.findall(q("item"))]}

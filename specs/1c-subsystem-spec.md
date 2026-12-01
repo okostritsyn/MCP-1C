@@ -379,8 +379,40 @@ Ext/
 **Элемент `Command`:**
 - Атрибут `name` — полный путь команды (см. [формат ссылок на команды](#8-формат-ссылок-на-команды-в-commandinterface))
 - `Visibility` > `xr:Common` — видимость для всех пользователей: `true` (видима) / `false` (скрыта)
+- `Visibility` > `xr:Value name="Role.X"` (0..n, после `xr:Common`) — переопределение видимости для роли; формат тот же, что в корневом `SubsystemsVisibility` ([§4.2](#42-два-уровня-commandinterface))
 
 > **Семантика**: Определяет какие команды видимы/скрыты **по умолчанию** для всех пользователей в данном разделе. Перечисляются только команды, чья видимость **отличается** от автоматической.
+
+Видимость по ролям в подсистемах (проверено на выгрузках 2.11):
+
+```xml
+<!-- УНФ, Subsystems/Andersen/Subsystems/hr -->
+<Command name="Catalog.Анд_Соискатели.StandardCommand.Create">
+    <Visibility>
+        <xr:Common>false</xr:Common>
+        <xr:Value name="Role.Анд_ПолныеПрава">false</xr:Value>
+    </Visibility>
+</Command>
+<!-- УНФ, Subsystems/ИнтернетПоддержкаПользователей/Subsystems/Новости/Subsystems/КатегоризацияНовостей -->
+<Command name="0:60c8bc2e-853b-4622-8dbf-7628931c5c59">
+    <Visibility>
+        <xr:Common>true</xr:Common>
+        <xr:Value name="7bab5cc8-4056-454d-a7d6-e4b0f8a007c3">false</xr:Value>
+        ...
+        <xr:Value name="Role.ЧтениеНовостей">false</xr:Value>
+    </Visibility>
+</Command>
+```
+
+Голые UUID и `Role.X` перемешаны в одном `Visibility`; порядок `xr:Value` не алфавитный и для парсера значения не имеет.
+
+| Выгрузка | `xr:Value name="Role.X"` | `xr:Value name="<UUID>"` |
+|---|---|---|
+| HelpDesk | 1622 | — |
+| УНФ | 16 | 12 |
+| УПП, УТ, BAS Бухгалтерия | — | — |
+
+Голый UUID в `name` не находится ни в `ConfigDumpInfo.xml`, ни в других файлах — по аналогии с корневым `SubsystemsVisibility` это ссылка на удалённую роль. Парсер должен принимать `name` = `Role.X` | UUID.
 
 ### 4.4. CommandsPlacement — размещение команд в группах
 
@@ -464,6 +496,8 @@ Ext/
 </GroupsOrder>
 ```
 
+`Group` может быть **голым UUID** (проверено на выгрузках 2.11: 1 случай, BAS Бухгалтерия, `Subsystems/Покупки/Subsystems/НДС`, `110da4eb-1558-4a11-baea-cff453867567`; в выгрузке не находится) — по-видимому, ссылка на удалённую группу команд. Парсер должен её пропускать, а не падать.
+
 ---
 
 ## 5. Формат группы команд (CommandGroup)
@@ -519,6 +553,7 @@ CommandGroups/
 | `Auto` | По умолчанию (наиболее частое) |
 | `Picture` | Только картинка |
 | `PictureAndText` | Картинка с текстом |
+| `Text` | Только текст |
 
 #### Category
 
@@ -527,6 +562,9 @@ CommandGroups/
 | `ActionsPanel` | Панель действий (главное меню раздела) |
 | `FormCommandBar` | Командная панель формы |
 | `NavigationPanel` | Панель навигации |
+| `FormNavigationPanel` | Панель навигации формы |
+
+Проверено на выгрузках 2.11 (29 групп команд; в УТ их нет): `Representation` — `Auto` 23, `Picture` 3, `PictureAndText` 2, `Text` 1 (УНФ); `Category` — `FormCommandBar` 14, `ActionsPanel` 11, `NavigationPanel` 3, `FormNavigationPanel` 1 (УПП).
 
 #### Picture (расширенный формат)
 
@@ -654,7 +692,7 @@ CommonCommands/
 | `Synonym` | LocalString | да | Отображаемое имя |
 | `Comment` | string | да | Комментарий |
 | `Group` | string | да | Группа размещения команды |
-| `Representation` | enum | да | Способ отображения: `Auto`, `PictureAndText` |
+| `Representation` | enum | да | Способ отображения: `Auto`, `PictureAndText`, `Picture`, `Text` |
 | `ToolTip` | LocalString | да | Подсказка |
 | `Picture` | Picture | да | Иконка |
 | `Shortcut` | string | да | Сочетание клавиш. Пример: `F11`. Пустой тег если нет |
@@ -671,21 +709,43 @@ CommonCommands/
 **Панель навигации раздела:**
 - `NavigationPanelOrdinary` — обычные команды навигации
 - `NavigationPanelImportant` — важные команды навигации
+- `NavigationPanelSeeAlso` — «См. также»
 
 **Панель навигации формы:**
 - `FormNavigationPanelGoTo` — «Перейти» в форме
 - `FormNavigationPanelImportant` — важные в навигации формы
+- `FormNavigationPanelSeeAlso` — «См. также» в навигации формы
 
 **Командная панель формы:**
 - `FormCommandBarImportant` — важные на панели команд формы
 - `FormCommandBarCreateBasedOn` — «Создать на основании»
 
 **Панель действий:**
+- `ActionsPanelCreate` — «Создать»
 - `ActionsPanelTools` — сервисные действия
 - `ActionsPanelReports` — отчёты в панели действий
 
 **Пользовательская группа:**
 - `CommandGroup.<Имя>` — ссылка на группу команд
+
+Значения `Group` в выгрузках 2.11 (проверено на выгрузках 2.11, 445 общих команд):
+
+| `Group` | УНФ | HelpDesk | УПП | УТ | BAS Бух. |
+|---|---|---|---|---|---|
+| `NavigationPanelOrdinary` | 88 | — | 6 | — | 67 |
+| `NavigationPanelImportant` | — | 1 | — | 1 | 1 |
+| `NavigationPanelSeeAlso` | 6 | — | — | — | 2 |
+| `FormNavigationPanelGoTo` | 6 | 6 | 6 | 1 | 9 |
+| `FormNavigationPanelImportant` | 1 | — | 1 | — | 3 |
+| `FormNavigationPanelSeeAlso` | 2 | 3 | — | — | 1 |
+| `FormCommandBarImportant` | 13 | 4 | — | — | 12 |
+| `FormCommandBarCreateBasedOn` | 1 | — | 3 | — | 3 |
+| `ActionsPanelCreate` | 1 | 1 | 1 | — | 1 |
+| `ActionsPanelTools` | 25 | 2 | 3 | — | 24 |
+| `ActionsPanelReports` | 69 | — | — | — | 3 |
+| `CommandGroup.<Имя>` | 17 | 2 | 8 | — | 41 |
+
+`Representation` общих команд: `Auto` 405, `PictureAndText` 27, `Picture` 12, `Text` 1 (BAS Бухгалтерия). Порядок свойств — как в таблице выше (`Name … OnMainServerUnavalableBehavior`), без исключений.
 
 #### CommandParameterType — типы параметра
 
@@ -854,12 +914,32 @@ CommonCommand.<ИмяКоманды>
 ### 8.4. UUID-ссылки
 
 ```
-0:<UUID>
+<N>:<UUID>
 ```
 
 **Пример:** `0:91941f81-07dd-43a0-9baa-f5969b7472db`
 
 Формат `0:<UUID>` используется для команд из расширений или ссылок на объекты, недоступные по имени.
+
+**Выгрузки 2.11** (проверено на выгрузках 2.11; все пять — выгрузки основной конфигурации, не расширений, так что «команды из расширений» объясняют не всё). Наблюдаемые формы атрибута `Command@name`, кроме точечной нотации:
+
+| Форма | УНФ | HelpDesk | УПП | УТ | BAS Бух. | Где встречается |
+|---|---|---|---|---|---|---|
+| `0:<UUID>` | 98 | 18 | 3 | — | 22 | `CommandsVisibility`, `CommandsPlacement`, `CommandsOrder` |
+| `1:<UUID>` | 2 | — | — | — | — | `CommandsOrder`, группа `ActionsPanelCreate` |
+| `2:<UUID>` | 1 | — | — | — | — | `CommandsOrder`, группа `ActionsPanelCreate` |
+| `100:<UUID>` | 1 | — | — | — | — | `CommandsVisibility` |
+| `0` (без UUID) | — | — | — | — | 37 | `CommandsVisibility` 15, `CommandsPlacement` 2, `CommandsOrder` 20 |
+| `1` (без UUID) | — | — | — | — | 1 | `CommandsOrder` |
+
+Что известно о `<UUID>`:
+- Часть UUID — это `uuid` **объекта метаданных** (находится в `ConfigDumpInfo.xml` как запись без суффикса): `0:75bcec27-…` → `Report.ПлатежныйКалендарь`, `2:bf83958f-…` → `Catalog.Сотрудники`, `1:4ad30334-…` → `InformationRegister.Анд_РаботаНаПроектах`. Так разрешаются 77 из 98 ссылок `0:` в УНФ (в основном отчёты в `CommandsVisibility`), 1 из 18 в HelpDesk, 3 из 3 в УПП, 1 из 22 в BAS Бухгалтерии.
+- Остальные UUID (в том числе `100:6366c7e1-…`) не находятся ни в `ConfigDumpInfo.xml`, ни как `uuid` объекта — вероятно, ссылки на удалённые объекты или команды.
+- Что означает число `N` (`0`, `1`, `2`, `100`), по выгрузкам не установить. `1:` и `2:` встретились только в группе `ActionsPanelCreate` рядом с `…StandardCommand.Create` — возможно, номер стандартной команды объекта, но это не проверено.
+
+`name="0"` и `name="1"` без UUID (только BAS Бухгалтерия, например `Subsystems/ЗарплатаИКадры/Subsystems/НДФЛ`: шесть `<Command name="0">` подряд в `CommandsVisibility`) — **не уникальны в пределах файла**, поэтому `name` нельзя использовать как ключ команды. По-видимому, это «битые» ссылки на удалённые команды.
+
+**Требования к парсеру:** принимать `name` в трёх видах — точечная нотация, `<N>:<UUID>`, голое число; не падать на неразрешимых ссылках; не считать `name` уникальным.
 
 ---
 
@@ -873,7 +953,10 @@ CommonCommand.<ИмяКоманды>
 | `NavigationPanelOrdinary` | Навигация | Обычные команды |
 | `NavigationPanelSeeAlso` | Навигация | Блок «См. также» (нижняя часть) |
 | `ActionsPanelCreate` | Действия | Блок «Создать» |
+| `ActionsPanelReports` | Действия | Блок «Отчеты» |
 | `ActionsPanelTools` | Действия | Блок «Сервис» |
+
+В `CommandsPlacement`/`CommandsOrder`/`GroupsOrder` подсистем выгрузок 2.11 встречаются все семь значений: `NavigationPanelOrdinary`, `NavigationPanelImportant`, `NavigationPanelSeeAlso`, `ActionsPanelCreate`, `ActionsPanelReports`, `ActionsPanelTools` и `CommandGroup.<Имя>`; групп `FormNavigationPanel*`/`FormCommandBar*` в командном интерфейсе подсистем нет (они бывают только у `Group` самих команд, [§6.3](#63-свойства-properties)). Проверено на выгрузках 2.11. Изредка `Group` в `GroupsOrder` — голый UUID, см. [§4.7](#47-groupsorder--порядок-групп-команд).
 
 ### 9.2. Пользовательские группы
 

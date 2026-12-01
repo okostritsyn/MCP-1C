@@ -83,6 +83,8 @@ CommonForms/
 </MetaDataObject>
 ```
 
+**`ExtendedPresentation`** (multilang, обычно пустой `<ExtendedPresentation/>`) — последнее свойство после `UsePurposes`, но только у форм **обработок и отчётов** (`DataProcessors`, `Reports`: 1234 из 3982 форм объектов); у форм справочников, документов, регистров и прочих тега нет. У `CommonForm` есть всегда (361), между `UseStandardCommands` и `Explanation`. Непустой — 23 формы (в основном УПП). Проверено на выгрузках 2.11.
+
 #### CommonForm
 
 ```xml
@@ -440,7 +442,7 @@ Commands · Parameters · CommandInterface
 
 ## 5. AutoCommandBar — главная панель команд
 
-Всегда присутствует. Фиксированные `name="ФормаКоманднаяПанель"` и `id="-1"`.
+Всегда присутствует, `id="-1"` фиксирован. **Имя не фиксировано** (проверено на выгрузках 2.11, 4343 формы): `ФормаКоманднаяПанель` — 4277, пустое `name=""` — 45 (BUH 24, And 18, УПП 3), `Форма_КоманднаяПанель` — 15, `FormCommandBar` — 6 (УПП). Парсер должен искать панель по тегу `AutoCommandBar` — прямому потомку `<Form>`, а не по имени. В выгрузках встречены дочерние: `Autofill` (только `false`), `HorizontalAlign` (`Right`/`Center`), `ChildItems`. Свой `AutoCommandBar` есть и у каждой `Table` (§8.4).
 
 ```xml
 <AutoCommandBar name="ФормаКоманднаяПанель" id="-1">
@@ -468,25 +470,62 @@ Commands · Parameters · CommandInterface
 
 ### Все события формы
 
-| Имя события | Контекст | Описание |
-|-------------|----------|----------|
-| `OnCreateAtServer` | Сервер | Создание формы на сервере (инициализация) |
-| `OnOpen` | Клиент | Открытие формы на клиенте |
-| `BeforeClose` | Клиент | Перед закрытием формы |
-| `OnClose` | Клиент | При закрытии формы |
-| `AfterWrite` | Клиент | После записи объекта |
-| `BeforeWrite` | Клиент | Перед записью объекта |
-| `BeforeWriteAtServer` | Сервер | Перед записью на сервере |
-| `OnWriteAtServer` | Сервер | При записи на сервере |
-| `AfterWriteAtServer` | Сервер | После записи на сервере |
-| `OnReadAtServer` | Сервер | При чтении объекта |
-| `NotificationProcessing` | Клиент | Обработка межформенных оповещений |
-| `ChoiceProcessing` | Клиент | Обработка результата выбора |
-| `NewWriteProcessing` | Сервер | Создание нового объекта |
-| `FillCheckProcessingAtServer` | Сервер | Проверка заполнения |
-| `OnLoadUserSettingsAtServer` | Сервер | Загрузка пользовательских настроек (отчёты) |
-| `OnSaveUserSettingsAtServer` | Сервер | Сохранение пользовательских настроек (отчёты) |
-| `URLProcessing` | Клиент | Обработка навигационных ссылок |
+Проверено на выгрузках 2.11 (4343 формы; число — сколько форм содержат событие). Порядок `<Event>` внутри `<Events>` произвольный.
+
+| Имя события | Контекст | Форм | Описание |
+|-------------|----------|-----:|----------|
+| `OnCreateAtServer` | Сервер | 3443 | Создание формы на сервере (инициализация) |
+| `OnOpen` | Клиент | 1197 | Открытие формы на клиенте |
+| `NotificationProcessing` | Клиент | 782 | Обработка межформенных оповещений |
+| `OnClose` | Клиент | 511 | При закрытии формы |
+| `BeforeClose` | Клиент | 474 | Перед закрытием формы |
+| `OnReadAtServer` | Сервер | 362 | При чтении объекта |
+| `ChoiceProcessing` | Клиент | 287 | Обработка результата выбора |
+| `AfterWriteAtServer` | Сервер | 266 | После записи на сервере |
+| `BeforeWriteAtServer` | Сервер | 245 | Перед записью на сервере |
+| `AfterWrite` | Клиент | 226 | После записи объекта |
+| `FillCheckProcessingAtServer` | Сервер | 180 | Проверка заполнения |
+| `BeforeWrite` | Клиент | 159 | Перед записью объекта |
+| `BeforeLoadDataFromSettingsAtServer` | Сервер | 119 | Перед загрузкой данных из настроек (`SaveDataInSettings`) |
+| `OnWriteAtServer` | Сервер | 67 | При записи на сервере |
+| `OnSaveUserSettingsAtServer` | Сервер | 66 | Сохранение пользовательских настроек (отчёты) |
+| `OnLoadDataFromSettingsAtServer` | Сервер | 57 | При загрузке данных из настроек |
+| `OnLoadUserSettingsAtServer` | Сервер | 56 | Загрузка пользовательских настроек (отчёты) |
+| `OnSaveDataInSettingsAtServer` | Сервер | 37 | При сохранении данных в настройках |
+| `OnLoadVariantAtServer` | Сервер | 24 | Загрузка варианта отчёта |
+| `OnReopen` | Клиент | 18 | Повторное открытие уже открытой формы |
+| `NewWriteProcessing` | Клиент | 13 | Обработка записи нового объекта |
+| `URLProcessing` | Клиент | 12 | Обработка навигационных ссылок |
+| `ExternalEvent` | Клиент | 6 | Внешнее событие (внешняя компонента) |
+| `OnSaveVariantAtServer` | Сервер | 4 | Сохранение варианта отчёта |
+| `OnUpdateUserSettingSetAtServer` | Сервер | 4 | Обновление состава пользовательских настроек |
+| `BeforeLoadVariantAtServer` | Сервер | 4 | Перед загрузкой варианта (только BUH) |
+| `BeforeLoadUserSettingsAtServer` | Сервер | 3 | Перед загрузкой пользовательских настроек (только BUH; у `Table` — 99, §8.4) |
+| `NavigationProcessing` | Клиент | 2 | Обработка навигации (только And) |
+| `OnChangeDisplaySettings` | Клиент | 2 | Изменение параметров отображения (только And) |
+| `ActivationProcessing` | Клиент | 1 | Обработка активизации (только And) |
+| *GUID* | — | 19 | Событие с GUID вместо имени (30 событий), см. ниже |
+
+Парсер не должен ограничиваться этим списком: имя события — произвольная строка (в т.ч. GUID).
+
+### События с GUID-именем
+
+Атрибут `name` у `<Event>` формы бывает GUID (19 форм в And, HelpDesk, BUH; у событий элементов — не встречено). Значение — имя обработчика, как у обычного события; сохранять как есть. Соответствие выведено по имени обработчика и совпадает во всех выгрузках (проверено на выгрузках 2.11):
+
+| GUID | Обработчик (рус. имя события) | Форм |
+|------|-------------------------------|-----:|
+| `047d4d09-961c-4bdc-8519-eef10674c35b` | `ПослеЗаписи` | 6 |
+| `390d5e4b-e732-4c88-8748-9e211a416984` | `ПриЧтенииНаСервере` | 1 |
+| `7b15b3db-1cd0-4e1d-a74b-2c972c9e2226` | `ПриЗагрузкеПользовательскихНастроекНаСервере` | 2 |
+| `87ce636e-9de6-4e42-9395-f0f189d08397` | `ПриЗагрузкеВариантаНаСервере` | 2 |
+| `8a5894c9-d2ff-4c1d-b433-89cc352bbfbc` | `ПередЗаписью` | 3 |
+| `9cc34712-da5f-4faa-a653-343d2085fbe8` | `ПередЗаписью` | 2 |
+| `961ee7c6-0327-422b-adcb-97a90c46753d` | `ПриСохраненииПользовательскихНастроекНаСервере` | 2 |
+| `bf0ac0e1-bcbb-4dfe-8fc4-0b1923b461a6` | `ПередЗаписьюНаСервере` | 9 |
+| `c1bc0d3e-d35e-4207-a06b-ece68ed25314` | `ПриЗаписиНаСервере` | 2 |
+| `d817bccf-504e-4133-a79a-dd16e3a4df73` | `ПриОбновленииСоставаПользовательскихНастроекНаСервере` | 1 |
+
+GUID-события встречаются в формах, где одноимённое событие в текущем контексте недоступно (события записи в форме обработки или формы без основного реквизита-объекта, события настроек в форме хранилища настроек), и рядом с именованным событием того же обработчика (`8a5894c9…` и `BeforeWrite` → оба `ПередЗаписью` в форме справочника). Для `ПередЗаписью` встречено два разных GUID. Генератору создавать такие события не нужно; парсеру — сохранять.
 
 ### Типичные комбинации по типам форм
 
@@ -527,6 +566,9 @@ ChildItems
 ├── PictureDecoration   (лист)
 ├── PictureField        (лист)
 ├── CalendarField       (лист)
+├── RadioButtonField, SpreadSheetDocumentField, HTMLDocumentField, TextDocumentField,
+│   FormattedDocumentField, ChartField, GanttChartField, PlannerField,
+│   GraphicalSchemaField, ProgressBarField, TrackBarField   (листья, §8.17–§8.19)
 └── Button              (лист)
 ```
 
@@ -576,6 +618,47 @@ ChildItems
 
 Атрибут `formatted="true"` на `<Title>` означает форматированную строку.
 
+### 7.4. ExtendedTooltip и ContextMenu — служебные дочерние элементы
+
+Проверено на выгрузках 2.11 (110 510 `ExtendedTooltip`, 63 183 `ContextMenu`). Оба имеют `name` и `id` и входят в общую нумерацию `id` формы.
+
+**Где присутствуют** (правило без исключений — у 100% элементов типа):
+
+| Тип элемента | `ContextMenu` | `ExtendedTooltip` |
+|--------------|:---:|:---:|
+| `InputField`, `LabelField`, `CheckBoxField`, `RadioButtonField`, `PictureField`, `CalendarField`, `SpreadSheetDocumentField`, `HTMLDocumentField`, `TextDocumentField`, `FormattedDocumentField`, `ChartField`, `GanttChartField`, `PlannerField`, `GraphicalSchemaField`, `ProgressBarField`, `TrackBarField` | есть | есть |
+| `LabelDecoration`, `PictureDecoration` | есть | есть |
+| `Table` (+ свой `AutoCommandBar`) | есть | есть |
+| `SearchStringAddition`, `SearchControlAddition`, `ViewStatusAddition` | есть | есть |
+| `UsualGroup`, `Pages`, `Page`, `ColumnGroup`, `CommandBar`, `ButtonGroup`, `Popup`, `Button` | **нет** | есть |
+| `AutoCommandBar`, `ContextMenu`, `ExtendedTooltip` | нет | нет |
+
+Порядок — после всех свойств элемента, свойства после них не встречаются: `ContextMenu` → [`AutoCommandBar` у `Table`] → `ExtendedTooltip` → [у `Table`: `SearchStringAddition` → `ViewStatusAddition` → `SearchControlAddition`] → [`Events`] → [`ChildItems`]. То есть `Events` идёт **перед** `ChildItems` (у `Table`, `Pages`).
+
+**ContextMenu** — командная панель контекстного меню. Обычно пустой тег `<ContextMenu name="…КонтекстноеМеню" id="N"/>`; иначе содержит только `Autofill` (730, `false`) и `ChildItems` (919: `Button`, `ButtonGroup`, `Popup`). Событий нет.
+
+**ExtendedTooltip** — полноценная декорация-надпись (расширенная подсказка), обычно пустой тег `<ExtendedTooltip name="…РасширеннаяПодсказка" id="N"/>` (суффикс бывает и `ExtendedTooltip`). Встреченные свойства:
+
+| Свойство | Кол-во | Примечание |
+|----------|-------:|-----------|
+| `Title` | 643 | multilang, `formatted="false"` или `"true"` (форматированная строка) |
+| `AutoMaxWidth` | 85 | только `false`, только BUH |
+| `Height`, `Width`, `MaxWidth` | 50 / 9 / 1 | |
+| `HorizontalStretch` | 28 | |
+| `VerticalAlign` | 26 | |
+| `TextColor` | 22 | |
+| `Border` | 10 | |
+| `Font` | 9 | напр. `<Font ref="0" kind="StyleItem"/>` |
+| `Events` | 23 | только `URLProcessing` (ссылки в форматированном `Title`) |
+
+```xml
+<ExtendedTooltip name="ПотребоватьСменуПароляПриВходеРасширеннаяПодсказка" id="328">
+  <Events>
+    <Event name="URLProcessing">ПотребоватьСменуПароляПриВходеРасширеннаяПодсказкаОбработкаНавигационнойСсылки</Event>
+  </Events>
+</ExtendedTooltip>
+```
+
 ---
 
 ## 8. Типы UI-элементов — полное описание
@@ -611,6 +694,25 @@ ChildItems
 </UsualGroup>
 ```
 
+Уточнения по выгрузкам 2.11 (14 171 группа; проверено на выгрузках 2.11):
+
+| Свойство | Значения в выгрузках | Примечание |
+|----------|----------------------|-----------|
+| `Group` | `Horizontal` 6950, `Vertical` 6287, `AlwaysHorizontal` 98 | `AlwaysVertical` не встречен; `InCell` — только у `ColumnGroup` (§8.15), `HorizontalIfPossible` — только у `Page` (§8.5) |
+| `Behavior` | `Collapsible` 179, `PopUp` 1 | `Usual` — по умолчанию, не пишется |
+| `Representation` | `None` 11045, `NormalSeparation` 1103, `StrongSeparation` 401 | `WeakSeparation` не встречен |
+| `Collapsed` | `true` 144 | свёрнута при открытии (`Behavior=Collapsible`) |
+| `CollapsedRepresentationTitle` | multilang, 43 | заголовок свёрнутой группы |
+| `TitleDataPath` | 26 | путь к данным заголовка: `НадписьВидДоступа`, `Items.Программы.CurrentData.Наименование`; встречено и голое число (`43`) — сохранять как есть |
+| `ChildItemsWidth` | `Equal`, `LeftNarrowest`, `LeftWide`, `LeftNarrow`… | |
+| `ChildrenAlign` | `None`, `ItemsLeftTitlesLeft`, `ItemsLeftTitlesRight`, `ItemsRightTitlesLeft` | 8 |
+| `ShowLeftMargin` | `false` | 14 |
+| `VerticalSpacing` / `HorizontalSpacing` | `None`, `Half`, `Single`, `Double` | 32 / 8, **только BUH** |
+| `GroupVerticalAlign` / `GroupHorizontalAlign` | `Top`/`Center`/`Bottom`, `Left`/`Right` | 22 / 38 (BUH и And) |
+| `Shortcut`, `Format` | | редкие |
+
+У `UsualGroup` нет `ContextMenu` и `Events` (§7.4). Теги «только BUH» — не признак другой версии формата (все выгрузки 2.11), а свойства, которые в остальных конфигурациях просто не меняли от значения по умолчанию; парсер обязан их принимать у любых элементов: `GroupVerticalAlign` встречен у 12 типов элементов (BUH; в And — у `UsualGroup`, `Button`), `VerticalSpacing`/`HorizontalSpacing` — у `UsualGroup` и `Page` (только BUH), `Representation=Compact` у `ButtonGroup` — только BUH (76).
+
 ### 8.2. InputField — поле ввода
 
 Основной элемент ввода данных. Используется в ~80% форм.
@@ -629,7 +731,7 @@ ChildItems
   <AutoMaxHeight>true | false</AutoMaxHeight>
 
   <!-- Режим редактирования -->
-  <EditMode>Enter | EnterOnInput</EditMode>
+  <EditMode>EnterOnInput | Directly</EditMode>   <!-- Enter — по умолчанию, не пишется -->
   <MultiLine>true | false</MultiLine>
   <Wrap>true | false</Wrap>
   <ExtendedEdit>true | false</ExtendedEdit>
@@ -666,10 +768,12 @@ ChildItems
   <!-- Параметры выбора -->
   <ChoiceFoldersAndItems>Items | Folders | FoldersAndItems</ChoiceFoldersAndItems>
   <ChoiceParameters>
-    <v8:Parameter>
-      <v8:Name>name</v8:Name>
-      <v8:Value>value</v8:Value>
-    </v8:Parameter>
+    <app:item name="Отбор.ВидРасходовНУ">
+      <app:value xsi:type="FormChoiceListDesTimeValue">
+        <Presentation/>
+        <Value xsi:type="xr:DesignTimeRef">Enum.X.EnumValue.Y</Value>
+      </app:value>
+    </app:item>
   </ChoiceParameters>
 
   <!-- Стилизация -->
@@ -678,28 +782,54 @@ ChildItems
   <BorderColor>style:... | web:... | win:...</BorderColor>
   <Font>...</Font>
 
-  <!-- События -->
+  <!-- События: см. таблицу ниже -->
   <Events>
     <Event name="OnChange">...</Event>
     <Event name="StartChoice">...</Event>
-    <Event name="ChoiceProcessing">...</Event>
-    <Event name="Clearing">...</Event>
-    <Event name="AutoComplete">...</Event>
-    <Event name="TextEditEnd">...</Event>
-    <Event name="Opening">...</Event>
-    <Event name="OnEditEnd">...</Event>
-    <Event name="DragCheck">...</Event>
-    <Event name="Drag">...</Event>
-    <Event name="DragStart">...</Event>
   </Events>
 </InputField>
 ```
+
+**События `InputField`** (проверено на выгрузках 2.11, 23 616 полей, 6965 с `Events`): `OnChange` 5797, `StartChoice` 1328, `ChoiceProcessing` 465, `AutoComplete` 294, `Clearing` 267, `TextEditEnd` 223, `Opening` 188, `Tuning` 62 (кнопка настройки), `StartListChoice` 16, `EditTextChange` 15 (изменение текста редактирования). Событий `OnEditEnd`, `DragCheck`, `Drag`, `DragStart` у `InputField` в выгрузках нет.
+
+**`EditMode`**: `EnterOnInput` 12 576, `Directly` 71; значение `Enter` не пишется (по умолчанию). То же у `CheckBoxField`, `LabelField`, `PictureField`, `RadioButtonField`.
+
+**Дополнительные свойства `InputField`** (сверх шаблона; проверено на выгрузках 2.11):
+
+| Свойство | Кол-во | Значения / формат |
+|----------|-------:|-------------------|
+| `ChooseType` | 555 | `false` (запрет выбора типа у составного) |
+| `ChoiceListButton` | 512 | `true` / `false` |
+| `ChoiceList` | 469 | список `<xr:Item>` (`xr:Presentation`, `xr:CheckState`, `<xr:Value xsi:type="FormChoiceListDesTimeValue">` с `<Presentation>` multilang и `<Value xsi:type="xs:decimal\|xs:string\|xs:boolean\|xr:DesignTimeRef\|v8:FixedArray">`) |
+| `EditFormat`, `Format` | 468 / 292 | multilang-строка формата (`ДФ=ЧЧ:мм`, `БЛ=…; БИ=…`) |
+| `FooterHorizontalAlign`, `HeaderHorizontalAlign` | 387 / 433 | колонка таблицы |
+| `ShowInHeader`, `ShowInFooter`, `FixingInTable` (`Left`), `AutoCellHeight`, `CellHyperlink`, `HeaderPicture` | | колонка таблицы |
+| `FooterDataPath` | 268 | путь к итогу подвала: `Объект.НДФЛ.TotalНалог` |
+| `DropListWidth` | 215 | число (`40`, `9`…); в основном BUH (182) |
+| `AutoChoiceIncomplete` | 189 | `true` / `false` |
+| `MinValue` / `MaxValue` | 150 / 96 | `<MinValue xsi:type="xs:decimal">0</MinValue>` |
+| `ChoiceParameters` | 149 | `<app:item name="Отбор.X"><app:value xsi:type="FormChoiceListDesTimeValue">` (`Presentation` + `Value`, как элемент `ChoiceList`); тега `v8:Parameter` нет |
+| `ChoiceParameterLinks` | 147 | `<xr:Link><xr:Name>Отбор.Владелец</xr:Name><xr:DataPath xsi:type="xs:string">Объект.Owner</xr:DataPath><xr:ValueChange>Clear</xr:ValueChange></xr:Link>` |
+| `WarningOnEditRepresentation` / `WarningOnEdit` | 130 / 38 | `Show` / `DontShow`; текст — multilang |
+| `ChoiceButtonRepresentation` | 106 | `ShowInInputField`, `ShowInDropList`, `ShowInDropListAndInInputField` |
+| `QuickChoice` | 103 | `true` / `false` |
+| `EditTextUpdate` | 98 | `OnValueChange`, `DontUse` |
+| `ChoiceHistoryOnInput` | 68 | `DontUse` (единственное встреченное) |
+| `TypeLink` | 61 | `<xr:DataPath>Items.Т.CurrentData.Тип</xr:DataPath><xr:LinkItem>0</xr:LinkItem>`; в основном BUH |
+| `ChoiceButtonPicture` | 60 | картинка (`xr:Ref`/`xr:Abs`, §12) |
+| `TypeDomainEnabled` | 39 | `false` |
+| `IncompleteChoiceMode` | 38 | `OnActivate` |
+| `FooterFont`, `FooterText`, `TitleBackColor` | 33 / 10 / 6 | |
+| `AvailableTypes` | 20 | список `<v8:Type>` |
+| `MarkNegatives` | 20 | `true` |
+| `ChoiceForm` | 18 | имя формы выбора |
+| `ChoiceListHeight` | 16 | число строк |
 
 ### 8.3. Button — кнопка
 
 ```xml
 <Button name="..." id="...">
-  <Type>CommandBarButton | UsualButton | Hyperlink</Type>
+  <Type>CommandBarButton | UsualButton | Hyperlink | CommandBarHyperlink</Type>
   <CommandName>Form.Command.Name | Form.StandardCommand.Name | CommonCommand.Name</CommandName>
   <DataPath>Attribute</DataPath>
 
@@ -714,11 +844,15 @@ ChildItems
   <LocationInCommandBar>InCommandBar | InAdditionalSubmenu | InCommandBarAndInAdditionalSubmenu | Auto</LocationInCommandBar>
   <OnlyInAllActions>true | false</OnlyInAllActions>
 
-  <Events>
-    <Event name="Click">...</Event>
-  </Events>
+  <ExtendedTooltip name="..." id="..."/>   <!-- всегда; ContextMenu и Events у кнопки нет -->
 </Button>
 ```
+
+Проверено на выгрузках 2.11 (21 036 кнопок):
+- **`Events` у `Button` нет ни разу** — действие задаётся только командой (`CommandName` → `<Command>` с `<Action>`, §11). Нет и `ContextMenu`; `ExtendedTooltip` есть у всех.
+- `Type`, `CommandName`, `ExtendedTooltip` — у всех кнопок. `Type`: `CommandBarButton` 18 020, `UsualButton` 2198, `Hyperlink` 815, **`CommandBarHyperlink`** 3 (гиперссылка в командной панели).
+- `DataPath` (1138) — параметр команды; бывает путём к реквизиту или к элементу формы с префиксом `Items.` (`Items.Список.CurrentData.Ref`, 628) и `~Items.` (4), см. §15.
+- Прочие встреченные: `SkipOnInput`, `LocationInCommandBar`, `Representation`, `Title`, `DefaultButton`, `Picture`, `Enabled`, `Width`/`Height`, `TextColor`/`BackColor`/`BorderColor`/`Font`, `Visible`/`UserVisible`, `ToolTipRepresentation`, `DefaultItem`, `GroupHorizontalAlign`/`GroupVerticalAlign`, `AutoMaxWidth`, `Check` (18, кнопка-флажок), `PictureLocation`.
 
 ### 8.4. Table — таблица
 
@@ -732,7 +866,7 @@ ChildItems
 
   <!-- Отображение -->
   <Representation>List | Tree | HierarchicalList</Representation>
-  <TitleLocation>Top | None</TitleLocation>
+  <TitleLocation>Top | Left | Auto | None</TitleLocation>
   <HeightInTableRows>N</HeightInTableRows>
   <Header>true | false</Header>
   <Footer>true | false</Footer>
@@ -792,27 +926,87 @@ ChildItems
     <!-- InputField, LabelField, CheckBoxField, PictureField -->
   </ChildItems>
 
-  <!-- События -->
+  <!-- События (перед ChildItems, §7.4); полный список — ниже -->
   <Events>
     <Event name="Selection">...</Event>
     <Event name="OnActivateRow">...</Event>
-    <Event name="BeforeRowChange">...</Event>
-    <Event name="BeforeAddRow">...</Event>
-    <Event name="BeforeDeleteRow">...</Event>
-    <Event name="AfterDeleteRow">...</Event>
-    <Event name="DragStart">...</Event>
-    <Event name="Drag">...</Event>
-    <Event name="DragCheck">...</Event>
-    <Event name="Drop">...</Event>
   </Events>
 </Table>
 ```
+
+Проверено на выгрузках 2.11 (3832 таблицы).
+
+**Обязательные дочерние элементы** (у 100% таблиц, в этом порядке, после свойств): `ContextMenu`, `AutoCommandBar`, `ExtendedTooltip`, `SearchStringAddition`, `ViewStatusAddition`, `SearchControlAddition`; затем необязательные `Events` (2133) и `ChildItems` (3659; таблица без колонок — 173). `DataPath` — у всех (у 13 — с префиксом `Items.`).
+
+**Блок свойств динамического списка.** У таблицы, привязанной к реквизиту `cfg:DynamicList` (1578), — и только у неё — всегда есть 9 тегов подряд: `AutoRefresh`, `AutoRefreshPeriod` (обычно `60`), `Period`, `ChoiceFoldersAndItems`, `RestoreCurrentRow`, `TopLevelParent` (`xsi:nil="true"`), `ShowRoot`, `AllowRootChoice`, `UpdateOnDataChange` (`Auto`); за ними необязательный `UserSettingsGroup` (448), затем `ContextMenu`:
+
+```xml
+<AutoRefresh>false</AutoRefresh>
+<AutoRefreshPeriod>60</AutoRefreshPeriod>
+<Period>
+  <v8:variant xsi:type="v8:StandardPeriodVariant">Custom</v8:variant>
+  <v8:startDate>0001-01-01T00:00:00</v8:startDate>
+  <v8:endDate>0001-01-01T00:00:00</v8:endDate>
+</Period>
+<ChoiceFoldersAndItems>Items</ChoiceFoldersAndItems>
+<RestoreCurrentRow>false</RestoreCurrentRow>
+<TopLevelParent xsi:nil="true"/>
+<ShowRoot>true</ShowRoot>
+<AllowRootChoice>false</AllowRootChoice>
+<UpdateOnDataChange>Auto</UpdateOnDataChange>
+<UserSettingsGroup>ГруппаБыстрыеОтборы</UserSettingsGroup>
+```
+
+**Свойства таблицы сверх шаблона:**
+
+| Свойство | Кол-во | Значения |
+|----------|-------:|----------|
+| `Representation` | 2989 | `List` 2381, `Tree` 608 (`HierarchicalList` не встречен) |
+| `RowFilter` | 1519 | всегда `<RowFilter xsi:nil="true"/>` |
+| `InitialTreeView` | 1293 | `ExpandTopLevel`, `ExpandAllLevels` |
+| `ChoiceMode` | 601 | `true` (таблица в режиме выбора) |
+| `RestoreCurrentRow` | 1578 | `false` 1555, `true` 23 |
+| `UserSettingsGroup` | 448 | имя группы формы для пользовательских настроек; бывает `1:<UUID>` (13) |
+| `SelectionMode` | 331 | `SingleRow` (`MultiRow` — по умолчанию) |
+| `RowSelectionMode` | 230 | `Row` |
+| `TitleLocation` | 174 | `Top`, `Left`, **`Auto`** (31; `Auto` встречен только у `Table`) |
+| `ViewMode` | 124 | `QuickAccess`, `All` |
+| `SettingsNamedItemDetailedRepresentation` | 112 | `false` (в основном BUH) |
+| `InitialListView` | 86 | `Beginning`, `End` |
+| `SearchOnInput` | 74 | `Use`, `DontUse` |
+| `AutoAddIncomplete` | 63 | `false`, `true` |
+| `HorizontalScrollBar` / `VerticalScrollBar` | 50 / 9 | `DontUse`, `UseAlways` |
+| `Output` | 40 | `Enable`, `Disable` |
+| `MultipleChoice` | 35 | `true` |
+| `CurrentRowUse` | 22 | `SelectionPresentationAndChoice`, `SelectionPresentation`, `Choice` (только BUH) |
+| `RowInputMode` | 15 | `AfterCurrentRow` |
+| `HeaderHeight`, `FooterHeight`, `TitleFont`, `TitleHeight`, `TitleTextColor`, `Shortcut` | | редкие |
+
+Значения панелей: `SearchStringLocation` — `None`/`CommandBar`/`Top`; `ViewStatusLocation` — `None`/`Top`; `SearchControlLocation` — `None`/`CommandBar`; `CommandBarLocation` — `None`/`Top`/`Bottom`; `FileDragMode` — `AsFile` (3828).
+
+**События таблицы** (2133 таблицы с `Events`):
+
+| Событие | Кол-во | | Событие | Кол-во |
+|---------|-------:|-|---------|-------:|
+| `Selection` | 859 | | `ValueChoice` | 81 |
+| `OnActivateRow` | 664 | | `Drag` | 71 |
+| `BeforeAddRow` | 503 | | `ChoiceProcessing` | 69 |
+| `BeforeRowChange` | 360 | | `DragCheck` | 68 |
+| `OnChange` | 325 | | `DragStart` | 38 |
+| `BeforeDeleteRow` | 253 | | `BeforeEditEnd` | 35 |
+| `OnStartEdit` | 229 | | `OnActivateCell` | 21 |
+| `OnEditEnd` | 170 | | `DragEnd` | 13 |
+| `AfterDeleteRow` | 106 | | `NewWriteProcessing`, `BeforeExpand` | 10 / 10 |
+| `BeforeLoadUserSettingsAtServer` | 99 (только BUH) | | `OnActivateField` | 7 |
+| `OnGetDataAtServer` | 3 | | `OnCurrentParentChange`, `BeforeCollapse` | 2 / 1 |
+
+Окончание перетаскивания — **`DragEnd`**, события `Drop` в выгрузках нет.
 
 ### 8.5. Pages / Page — вкладки
 
 ```xml
 <Pages name="..." id="...">
-  <PagesRepresentation>None | TabsOnTop | TabsOnBottom | TabsOnLeft | TabsOnRight</PagesRepresentation>
+  <PagesRepresentation>None | TabsOnTop | TabsOnBottom | TabsOnLeftHorizontal | TabsOnRightHorizontal</PagesRepresentation>
 
   <Events>
     <Event name="OnCurrentPageChange">...</Event>
@@ -824,9 +1018,12 @@ ChildItems
       <Picture>
         <xr:Ref>StdPicture.Name</xr:Ref>
       </Picture>
+      <Group>Horizontal | HorizontalIfPossible | AlwaysHorizontal</Group>
       <ShowTitle>true | false</ShowTitle>
+      <TitleDataPath>Объект.Товары.RowsCount</TitleDataPath>
       <ChildItemsWidth>LeftWidest | RightWidest | Equal</ChildItemsWidth>
 
+      <ExtendedTooltip name="..." id="..."/>
       <ChildItems>
         <!-- Любые UI-элементы -->
       </ChildItems>
@@ -835,34 +1032,45 @@ ChildItems
 </Pages>
 ```
 
+Проверено на выгрузках 2.11 (1407 `Pages`, 4185 `Page`):
+- `PagesRepresentation` (902): `None` 888, `TabsOnLeftHorizontal` 7, `TabsOnBottom` 6, `TabsOnRightHorizontal` 1; `TabsOnTop` — по умолчанию, не пишется. Значений `TabsOnLeft`/`TabsOnRight` без суффикса нет.
+- `Pages`: единственное событие `OnCurrentPageChange` (95); `Events` стоит перед `ChildItems`. Встречаются также `EnableContentChange`, `ToolTipRepresentation`, `GroupVerticalAlign` (BUH).
+- `Page.Group` (550): `Horizontal` 424, **`HorizontalIfPossible`** 99 (только у `Page`), `AlwaysHorizontal` 27; нет тега — вертикально.
+- `Page.TitleDataPath` (218) — данные в заголовке вкладки, чаще `Объект.<ТЧ>.RowsCount` (число строк). Также `Picture`, `BackColor`, `HorizontalSpacing`/`VerticalSpacing` (BUH), `ScrollOnCompress`.
+- У `Pages` и `Page` нет `ContextMenu`; у `Page` нет `Events`.
+
 ### 8.6. CommandBar — командная панель
 
 ```xml
 <CommandBar name="..." id="...">
-  <CommandSource>Form | FormCommandPanelGlobalCommands</CommandSource>
-  <Autofill>true | false</Autofill>
+  <HorizontalLocation>Left | Center | Right</HorizontalLocation>
+  <CommandSource>Form | FormCommandPanelGlobalCommands | Item.ИмяТаблицы</CommandSource>
   <EnableContentChange>true | false</EnableContentChange>
-  <HorizontalLocation>Left | Right</HorizontalLocation>
-  <VerticalLocation>Top | Bottom</VerticalLocation>
 
+  <ExtendedTooltip name="..." id="..."/>
   <ChildItems>
-    <!-- Button, ButtonGroup, Popup -->
+    <!-- Button, ButtonGroup, Popup, *Addition -->
   </ChildItems>
 </CommandBar>
 ```
+
+Проверено на выгрузках 2.11 (1446 панелей): `CommandSource` (466) — `Form` 425, `FormCommandPanelGlobalCommands` 5 или **`Item.<ИмяЭлемента>`** (`Item.Список`, `Item.Содержание` — команды таблицы формы). `HorizontalLocation`: `Right`, `Center`. Тегов `Autofill` и `VerticalLocation` у `CommandBar` в выгрузках нет. Событий и `ContextMenu` нет.
 
 ### 8.7. ButtonGroup — группа кнопок
 
 ```xml
 <ButtonGroup name="..." id="...">
-  <Representation>Auto | Compact | Separate</Representation>
-  <CommandSource>Form | FormCommandPanelGlobalCommands | CommandPanel</CommandSource>
+  <CommandSource>Form | FormCommandPanelGlobalCommands | Item.ИмяЭлемента</CommandSource>
+  <Representation>Compact</Representation>
 
+  <ExtendedTooltip name="..." id="..."/>
   <ChildItems>
-    <!-- Button, ButtonGroup -->
+    <!-- Button, ButtonGroup, Popup -->
   </ChildItems>
 </ButtonGroup>
 ```
+
+Проверено на выгрузках 2.11 (2607 групп): `CommandSource` (625) — `FormCommandPanelGlobalCommands` 266, `Form` 131, `Item.<Имя>` (`Item.Отборы` 37, `Item.Список` 33…); значения `CommandPanel` нет. `Representation` встречен только в BUH (76) и только `Compact`. У `ButtonGroup` бывает XML-атрибут `DisplayImportance="Usual"` (88, §7.2). Событий и `ContextMenu` нет.
 
 ### 8.8. Popup — выпадающее меню
 
@@ -934,14 +1142,19 @@ ChildItems
 <CheckBoxField name="..." id="...">
   <DataPath>Реквизит.Свойство</DataPath>
   <TitleLocation>Left | Right | Top | Bottom | None</TitleLocation>
-  <CheckBoxType>Auto | Checkbox | Tumbler</CheckBoxType>
-  <EditMode>Enter | EnterOnInput</EditMode>
+  <CheckBoxType>Auto | CheckBox | Tumbler</CheckBoxType>
+  <EditMode>EnterOnInput | Directly</EditMode>
+  <ThreeState>true</ThreeState>
 
+  <ContextMenu name="..." id="..."/>
+  <ExtendedTooltip name="..." id="..."/>
   <Events>
     <Event name="OnChange">...</Event>
   </Events>
 </CheckBoxField>
 ```
+
+Проверено на выгрузках 2.11 (3572 флажка): `CheckBoxType` (3524) — `Auto` 3497, **`CheckBox`** 15 (именно так, с заглавной `B`), `Tumbler` 12. `EditMode` — `EnterOnInput` 771, `Directly` 171. **`ThreeState`** (48, только `true`) — флажок с тремя состояниями. Как колонка таблицы: `ShowInHeader`, `HeaderPicture`, `HeaderHorizontalAlign`, `FooterHorizontalAlign`, `FixingInTable`, `ShowInFooter`. Также `EditFormat` (24, multilang `БЛ=…; БИ=…`), `WarningOnEditRepresentation`, `EqualItemsWidth`, `ItemWidth`. Единственное событие — `OnChange` (1319).
 
 ### 8.12. PictureDecoration — декоративная картинка
 
@@ -986,12 +1199,11 @@ ChildItems
 
   <Events>
     <Event name="Click">...</Event>
-    <Event name="StartDrag">...</Event>
-    <Event name="DragCheck">...</Event>
-    <Event name="Drag">...</Event>
   </Events>
 </PictureField>
 ```
+
+Проверено на выгрузках 2.11 (574 поля): единственное встреченное событие — `Click` (16); `StartDrag`/`DragCheck`/`Drag` у `PictureField` не встречены. Также `PictureSize` (`Proportionally`, `AutoSize`, `Stretch`), `HeaderPicture`, `EditMode`, `FileDragMode` (`AsFile`).
 
 ### 8.14. CalendarField — календарь
 
@@ -1000,17 +1212,21 @@ ChildItems
   <DataPath>Реквизит.Дата</DataPath>
   <TitleLocation>Left | Right | Top | Bottom | None</TitleLocation>
   <WidthInMonths>N</WidthInMonths>
-  <HeightInWeeks>N</HeightInWeeks>
+  <HeightInMonths>N</HeightInMonths>
   <ShowCurrentDate>true | false</ShowCurrentDate>
-  <BeginOfRepresentationPeriod>date</BeginOfRepresentationPeriod>
-  <EndOfRepresentationPeriod>date</EndOfRepresentationPeriod>
+  <ShowMonthsPanel>true | false</ShowMonthsPanel>
+  <SelectionMode>Interval</SelectionMode>
 
+  <ContextMenu name="..." id="..."/>
+  <ExtendedTooltip name="..." id="..."/>
   <Events>
     <Event name="Selection">...</Event>
     <Event name="OnPeriodOutput">...</Event>
   </Events>
 </CalendarField>
 ```
+
+Проверено на выгрузках 2.11 (12 полей: And 4, HelpDesk 4, BUH 4): размер в месяцах — `WidthInMonths` (6) и **`HeightInMonths`** (4), тега `HeightInWeeks` нет; `BeginOfRepresentationPeriod`/`EndOfRepresentationPeriod` не встречены. Также `ShowCurrentDate` (`false`), `ShowMonthsPanel`, `SelectionMode` (`Interval`), `Border`. События: `OnPeriodOutput` 5, `Selection` 5, `OnChange` 4, `OnActivateDate` 2.
 
 ### 8.15. ColumnGroup — группа колонок таблицы
 
@@ -1062,6 +1278,71 @@ ChildItems
 
 `<AdditionSource>` всегда содержит ровно `<Item>` и `<Type>` в этом порядке и идёт первым дочерним элементом (до него может стоять лишь редкое свойство вроде `Enabled` или `ToolTipRepresentation`). Остальные свойства — как у поля (`Title`, `Width`, `MaxWidth`, `HorizontalStretch`, `HorizontalLocation`, …), затем `ContextMenu` и `ExtendedTooltip`.
 
+### 8.17. RadioButtonField — переключатель
+
+```xml
+<RadioButtonField name="ВариантЗаполнения" id="12">
+  <DataPath>ВариантЗаполнения</DataPath>
+  <TitleLocation>None</TitleLocation>
+  <RadioButtonType>Auto | Tumbler | RadioButtons</RadioButtonType>
+  <ColumnsCount>1</ColumnsCount>
+  <ChoiceList>
+    <xr:Item>
+      <xr:Presentation/>
+      <xr:CheckState>0</xr:CheckState>
+      <xr:Value xsi:type="FormChoiceListDesTimeValue">
+        <Presentation>...</Presentation>          <!-- multilang -->
+        <Value xsi:type="xs:decimal">1</Value>
+      </xr:Value>
+    </xr:Item>
+  </ChoiceList>
+  <ContextMenu name="..." id="..."/>
+  <ExtendedTooltip name="..." id="..."/>
+  <Events>
+    <Event name="OnChange">...</Event>
+  </Events>
+</RadioButtonField>
+```
+
+Проверено на выгрузках 2.11 (530 полей во всех выгрузках, кроме УТ): `RadioButtonType` — у всех 530; `ChoiceList` — 526 (формат — как у `InputField`, §8.2); `ColumnsCount` 264 (`1`…`4`); также `EqualColumnsWidth`, `ItemWidth`, `ItemHeight`, `ItemTitleHeight`, `EditMode` (`EnterOnInput`), `ToolTipRepresentation`, `VerticalAlign`. Единственное событие — `OnChange` (400).
+
+### 8.18. SpreadSheetDocumentField — поле табличного документа
+
+```xml
+<SpreadSheetDocumentField name="ТабличныйДокумент" id="5">
+  <DataPath>ТабличныйДокумент</DataPath>              <!-- реквизит типа mxl:SpreadsheetDocument -->
+  <TitleLocation>None</TitleLocation>
+  <VerticalScrollBar>true</VerticalScrollBar>
+  <HorizontalScrollBar>true</HorizontalScrollBar>
+  <ViewScalingMode>Normal</ViewScalingMode>
+  <SelectionShowMode>WhenActive</SelectionShowMode>
+  <ContextMenu name="..." id="..."/>
+  <ExtendedTooltip name="..." id="..."/>
+  <Events>
+    <Event name="Selection">...</Event>
+    <Event name="DetailProcessing">...</Event>
+  </Events>
+</SpreadSheetDocumentField>
+```
+
+Проверено на выгрузках 2.11 (333 поля): `VerticalScrollBar` и `HorizontalScrollBar` — у всех, **булевы** (`true`/`false`, в отличие от `Table`, где это перечисление); `ViewScalingMode` (`Normal`) 83, `SelectionShowMode` (`WhenActive`) 41, `ShowGroups`, `ShowHeaders`, `ShowGrid`, `Protection`, `Edit`, `Output` (`Enable`), `EnableStartDrag`/`EnableDrag`, `CommandSet`. События: `Selection` 105, `DetailProcessing` 92, `OnChangeAreaContent` 79, `OnActivate` 57, `AdditionalDetailProcessing` 40, `OnChange` 1.
+
+### 8.19. Прочие поля: HTML, текст, диаграммы, планировщик, индикаторы
+
+Общая структура — как у поля: `DataPath`, свойства, затем `ContextMenu` → `ExtendedTooltip` → [`Events`]; `TitleLocation` почти всегда `None`. Проверено на выгрузках 2.11:
+
+| Элемент | Кол-во | Специфичные свойства | События |
+|---------|-------:|----------------------|---------|
+| `HTMLDocumentField` | 136 | `Output`, `WarningOnEditRepresentation`, `EditMode`; бывает атрибут `DisplayImportance` | `OnClick` 82, `DocumentComplete` 15, `OnChange` 3 |
+| `ChartField` | 34 | — (настройки диаграммы — в `Settings xsi:type="d4p1:Chart"` реквизита, §9) | `Selection` 4, `DetailProcessing` 4 |
+| `TextDocumentField` | 24 | `ReadOnly`, `EditMode` | `OnChange` 1 |
+| `FormattedDocumentField` | 20 | `CommandSet`, `AutoMaxHeight`, `EditMode` | `OnChange` 4 |
+| `ProgressBarField` | 15 | `ShowPercent` (`true`) | — |
+| `TrackBarField` | 5 | `MaxValue`, `Step`, `LargeStep`, `MarkingStep`, `MarkingAppearance` (`DontShow`/`BothSides`) | `OnChange` 4 |
+| `GanttChartField` | 3 | — (`Settings xsi:type="d4p1:GanttChart"`) | `Selection`, `DetailProcessing`, `OnIntervalEditEnd` |
+| `PlannerField` | 3 | `EnableDrag` (`Settings xsi:type="pl:Planner"`) | `BeforeCreate`, `BeforeDelete`, `BeforeStartEdit`, `BeforeStartQuickEdit`, `OnEditEnd`, `OnCurrentRepresentationPeriodChange`, `DragCheck`, `Drag` |
+| `GraphicalSchemaField` | 1 | `Edit` (`false`) | `Selection` |
+
 ---
 
 ## 9. Attributes — реквизиты формы
@@ -1111,6 +1392,30 @@ ChildItems
 | `<Settings>` | зависит от `xsi:type` | `DynamicList` (§9.4), `v8:TypeDescription`, `mxl:SpreadsheetDocument`, `d4p1:Chart`, `d4p1:GanttChart`, `pl:Planner` — с локальными префиксами (§1) |
 
 `<ConditionalAppearance>` — не реквизит, а условное оформление элементов формы; стоит **внутри `<Attributes>` последним**, после всех `<Attribute>` (341 форма). Содержимое — элементы `dcsset:item` в грамматике СКД (см. [1c-dcs-spec.md](1c-dcs-spec.md)). Парсер, перебирающий детей `<Attributes>` как реквизиты, должен его пропускать.
+
+**`<Settings>` не только у `DynamicList`** (проверено на выгрузках 2.11): `DynamicList` 1585, `v8:TypeDescription` 287, `mxl:SpreadsheetDocument` 27, `d4p1:Chart` 30, `pl:Planner` 3, `d4p1:GanttChart` 2.
+
+- `xsi:type="v8:TypeDescription"` — тип элементов у реквизита `v8:ValueListType` (список значений); содержимое — как у `<Type>` (`v8:Type`, `v8:TypeSet`, `v8:StringQualifiers`/`NumberQualifiers`/`DateQualifiers`):
+
+  ```xml
+  <Attribute name="ВариантыОтчетов" id="4">
+    <Type><v8:Type>v8:ValueListType</v8:Type></Type>
+    <Settings xsi:type="v8:TypeDescription">
+      <v8:Type>cfg:CatalogRef.ВариантыОтчетов</v8:Type>
+    </Settings>
+  </Attribute>
+  ```
+
+- `xsi:type="mxl:SpreadsheetDocument"` — встроенный (начальный) табличный документ реквизита типа `mxl:SpreadsheetDocument`. Префикс `mxl` объявлен **локально на самом `<Settings>`** (§1); содержимое — в грамматике табличного документа ([1c-spreadsheet-spec.md](1c-spreadsheet-spec.md)), обычно пустой документ:
+
+  ```xml
+  <Settings xmlns:mxl="http://v8.1c.ru/8.2/data/spreadsheet" xsi:type="mxl:SpreadsheetDocument">
+    <mxl:columns>
+      <mxl:size>0</mxl:size>
+    </mxl:columns>
+    <mxl:vgRows>0</mxl:vgRows>
+  </Settings>
+  ```
 
 ### 9.1. Система типов
 
@@ -1403,9 +1708,14 @@ ChildItems
     <Use>Auto</Use>
     <Mark>true | false</Mark>
     <ParameterUse>...</ParameterUse>
+    <FunctionalOptions>
+      <Item>FunctionalOption.СтандартныеПодсистемыВЛокальномРежиме</Item>
+    </FunctionalOptions>
   </Command>
 </Commands>
 ```
+
+Проверено на выгрузках 2.11: у команд формы встречены только `Title`, `ToolTip`, `Action`, `CurrentRowUse`, `Picture`, `Representation`, `ModifiesSavedData`, `Shortcut`, **`FunctionalOptions`** (263 — команда видна только при включённой функциональной опции; формат как у реквизита, §9) и `Use` (129). Тегов `ModifiesData`, `ChangedStateSavedData`, `Mark`, `ParameterUse` в выгрузках нет.
 
 ### CommandInterface — командный интерфейс формы
 
@@ -1539,6 +1849,11 @@ ChildItems
 | `Отчет.НачалоПериода` | Параметр отчёта |
 | `Запись.ОКОФ` | Поле записи регистра |
 | `ТекстСообщения` | Реквизит формы верхнего уровня |
+| `Items.Список.CurrentData.Ref` | Данные **элемента формы** (текущая строка таблицы) |
+| `~Список.Сотрудник` | Поле динамического списка с префиксом `~` |
+| `~Items.Список.CurrentData.Ref` | Комбинация обоих префиксов |
+
+Префиксы (проверено на выгрузках 2.11, 45 тыс. `DataPath`): `Items.` — 874 (`Button` 628 — параметр команды, `InputField` 124, `LabelField` 66, `Table` 13, `CheckBoxField` 4); `~` — 122 (`LabelField` 102, `CheckBoxField` 19, `InputField` 1); `~Items.` — 4 (`Button`, HelpDesk). Значение `~` у полей формы не установлено точно (тот же префикс — в `UseAlways`, §9); парсер должен снимать префикс при разрешении пути и сохранять его. `Items.<Элемент>.CurrentData.<Поле>` встречается также в `TitleDataPath`, `TypeLink/xr:DataPath` и `CommandInterface/Item/Attribute`.
 
 ---
 
@@ -1562,19 +1877,10 @@ ChildItems
 | RadioButtonField | ~8.5% |
 | CalendarField | ~5% |
 
+Число элементов по выгрузкам 2.11 (4343 формы): `ExtendedTooltip` 110 510, `ContextMenu` 63 183, `InputField` 23 616, `Button` 21 036, `UsualGroup` 14 171, `LabelField` 11 713, `AutoCommandBar` 8175, `LabelDecoration` 5729, `Page` 4185, `Table` 3832 (и столько же каждого `*Addition`), `CheckBoxField` 3572, `ButtonGroup` 2607, `ColumnGroup` 1558, `PictureDecoration` 1473, `CommandBar` 1446, `Pages` 1407, `Popup` 917, `PictureField` 574, `RadioButtonField` 530, `SpreadSheetDocumentField` 333, `HTMLDocumentField` 136, `ChartField` 34, `TextDocumentField` 24, `FormattedDocumentField` 20, `ProgressBarField` 15, `CalendarField` 12, `TrackBarField` 5, `GanttChartField` 3, `PlannerField` 3, `GraphicalSchemaField` 1.
+
 ---
 
-## 17. Элементы, не встреченные в конфигурации
+## 17. Редкие элементы управления
 
-Следующие элементы управления существуют в платформе, но не использованы в БП 3.0:
-
-- `TrackBarField`
-- `ProgressBarField`
-- `TextDocumentField`
-- `SpreadSheetDocumentField`
-- `HTMLDocumentField`
-- `ChartField`
-- `GanttChartField`
-- `PlannerField`
-- `GraphicalSchemaField`
-- `FormattedDocumentField`
+В исходной версии спецификации (БП 3.0) элементы `TrackBarField`, `ProgressBarField`, `TextDocumentField`, `SpreadSheetDocumentField`, `HTMLDocumentField`, `ChartField`, `GanttChartField`, `PlannerField`, `GraphicalSchemaField`, `FormattedDocumentField` считались не встреченными. В выгрузках 2.11 встречены **все**; описаны в §8.17–§8.19, количества — в §16. Проверено на выгрузках 2.11.

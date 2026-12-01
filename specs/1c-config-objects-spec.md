@@ -79,10 +79,15 @@ Ext/                               # Расширение конфигураци
 │   ├── ValueManagerModule.bsl # Модуль менеджера значения — только для констант (опционально)
 │   ├── RecordSetModule.bsl   # Модуль набора записей — для регистров (опционально)
 │   ├── Predefined.xml        # Предопределённые элементы (опционально)
-│   ├── Help.xml              # Метаданные справки (опционально)
+│   ├── Help.xml              # Метаданные справки: список <Page>ru</Page><Page>uk</Page>… (опционально)
 │   ├── Help/
-│   │   └── ru.html           # HTML-страница справки
-│   ├── Flowchart.xml         # Карта маршрута — только для бизнес-процессов
+│   │   ├── ru.html           # HTML-страница справки — по файлу на язык (<lang>.html)
+│   │   ├── uk.html           # …например, украинская (УПП, УТ, BUH)
+│   │   └── _files/           # Картинки и прочие ресурсы страниц (опционально)
+│   ├── Flowchart.xml         # Карта маршрута — только для бизнес-процессов (§13.3)
+│   ├── Flowchart/Items/<Элемент>/Picture.gif  # Картинки декораций карты маршрута (§13.3)
+│   ├── Schedule.xml          # Расписание — только для регламентных заданий (§22.2)
+│   ├── Aggregates.xml        # Агрегаты — только для регистров накопления (§9.9)
 │   └── Content.xml           # Состав плана обмена — только для планов обмена
 ├── Forms/
 │   ├── <ИмяФормы>.xml        # Метаданные (дескриптор) формы
@@ -91,20 +96,34 @@ Ext/                               # Расширение конфигураци
 │   │       ├── Form.xml      # Описание управляемой формы (FormType=Managed)
 │   │       ├── Form.bin      # …или обычная форма в двоичном виде (FormType=Ordinary)
 │   │       ├── Form/
-│   │       │   └── Module.bsl  # Модуль управляемой формы
-│   │       └── Help.xml      # Справка формы (опционально)
+│   │       │   ├── Module.bsl  # Модуль управляемой формы
+│   │       │   └── Items/<Элемент>/Picture.png  # Картинки элементов формы (см. ниже)
+│   │       ├── Help.xml      # Справка формы (опционально)
+│   │       └── Help/ru.html  # …и её страницы
 │   └── ...
 ├── Templates/
 │   ├── <ИмяМакета>.xml       # Метаданные (дескриптор) макета
 │   ├── <ИмяМакета>/
 │   │   └── Ext/
-│   │       └── Template.xml  # Тело макета (MXL, СКД и др.; .bin/.txt — по типу макета)
+│   │       ├── Template.xml  # Тело макета (MXL, СКД, оглавление HTML)
+│   │       ├── Template.bin  # …или двоичные данные / внешняя компонента
+│   │       ├── Template.txt  # …или текстовый документ
+│   │       └── Template/     # Страницы HTML-макета: <lang>.html и _files/ (§6.4)
 │   └── ...
+├── Recalculations/
+│   └── <ИмяПерерасчета>.xml  # Перерасчёт — только для регистров расчёта (§9.8)
 └── Commands/
     └── <ИмяКоманды>/
         └── Ext/
             └── CommandModule.bsl  # Модуль команды (сама команда описана в ChildObjects владельца)
 ```
+
+**Файлы, которые парсер должен ожидать** (проверено на выгрузках 2.11, все 5 конфигураций):
+- **Справка.** `Ext/Help.xml` (корень `<Help>` в пространстве `http://v8.1c.ru/8.3/xcf/extrnprops`) перечисляет языки элементами `<Page>`; на каждый язык — свой `Ext/Help/<lang>.html`. Кроме `ru.html` встречается `uk.html` (УПП 172, УТ 56, BUH 788). Картинки страниц лежат в `Ext/Help/_files/` (имена произвольные, с пробелами и кириллицей). Своя справка есть и у форм: `Forms/<Имя>/Ext/Help.xml` + `Ext/Help/<lang>.html`.
+- **Картинки элементов формы.** `Forms/<Имя>/Ext/Form/Items/<ИмяЭлемента>/<Свойство>.<ext>`, где имя файла — имя свойства-картинки: `Picture` (`.png`, `.gif`, `.bmp`), `HeaderPicture`, `RowsPicture`, `ValuesPicture`, `ChoiceButtonPicture`. То же у общих форм (`CommonForms/<Имя>/Ext/Form/Items/…`).
+- **Команды.** У команды объекта нет своего XML: свойства — в `ChildObjects` владельца (§6.5), каталог `Commands/<Имя>/` содержит только `Ext/CommandModule.bsl`.
+- **Тело макета** — `Template.xml`, `Template.bin` или `Template.txt` в зависимости от `TemplateType` (§6.4); каталога может не быть вовсе.
+- **Обычная форма** — `Ext/Form.bin` вместо `Ext/Form.xml` (§6.3).
 
 **Модули без исходного текста** (проверено на выгрузках 2.11). Вместо `<Модуль>.bsl` модуль может лежать как `<Модуль>.bin` — например, `Ext/ObjectModule.bin` и `Ext/ManagerModule.bin` у обработки, поставленной без исходного кода (`УТ: DataProcessors/тдТекДокИ1С/Ext/`). Текста BSL в таком файле нет; парсер должен проверять оба варианта и не считать отсутствие `.bsl` отсутствием модуля.
 
@@ -214,6 +233,7 @@ Ext/                               # Расширение конфигураци
 | Подписка на событие | `<EventSubscription>` |
 | HTTP-сервис | `<HTTPService>` |
 | Веб-сервис | `<WebService>` |
+| Перерасчёт (подчинённый регистру расчёта, файл `Recalculations/<Имя>.xml`) | `<Recalculation>` (§9.8) |
 
 Атрибут `uuid` — уникальный идентификатор объекта.
 
@@ -236,6 +256,7 @@ Ext/                               # Расширение конфигураци
 | CommonModule, ScheduledJob, EventSubscription | нет | нет |
 | HTTPService, WebService | нет | есть |
 | Constant, DefinedType | есть | нет |
+| Recalculation (§9.8) | есть | есть (только `Dimension`) |
 | Остальные виды этой спецификации (Catalog, Document, регистры, ChartOf*, Report, DataProcessor, …) | есть | есть (может быть пустым `<ChildObjects/>`) |
 
 Блок `<StandardAttributes>` внутри `<Properties>` тоже необязателен: он выгружается, только если хотя бы один стандартный реквизит изменён относительно умолчаний, и тогда содержит **полный** набор стандартных реквизитов вида (см. §5). Парсер должен проверять наличие каждой секции, а не предполагать её.
@@ -272,12 +293,13 @@ Ext/                               # Расширение конфигураци
 | Constant | Manager, ValueManager, ValueKey |
 | InformationRegister | Record, Manager, Selection, List, RecordSet, RecordKey, RecordManager |
 | AccumulationRegister | Record, Manager, Selection, List, RecordSet, RecordKey |
-| AccountingRegister | Record, Manager, Selection, List, RecordSet, RecordKey |
-| CalculationRegister | Record, Manager, Selection, List, RecordSet, RecordKey + Recalcs |
+| AccountingRegister | Record, Manager, Selection, List, RecordSet, RecordKey + ExtDimensions |
+| CalculationRegister | Record, Manager, Selection, List, RecordSet, RecordKey + Recalcs (имя `RecalculationsManager.<Регистр>`) |
+| Recalculation (перерасчёт, `Recalculations/<Имя>.xml`) | Record, Manager, RecordSet — см. §9.8 |
 | ChartOfAccounts | Object, Ref, Selection, List, Manager |
-| ChartOfCharacteristicTypes | Object, Ref, Selection, List, Manager |
+| ChartOfCharacteristicTypes | Object, Ref, Selection, List, Manager + Characteristic |
 | ChartOfCalculationTypes | Object, Ref, Selection, List, Manager + Displacing, Base, Leading |
-| BusinessProcess | Object, Ref, Selection, List, Manager |
+| BusinessProcess | Object, Ref, Selection, List, Manager + RoutePointRef (`BusinessProcessRoutePointRef.<Имя>`) |
 | Task | Object, Ref, Selection, List, Manager |
 | ExchangePlan | Object, Ref, Selection, List, Manager |
 | DocumentJournal | Selection, List, Manager |
@@ -437,6 +459,18 @@ Ext/                               # Расширение конфигураци
 </Type>
 ```
 
+**Наборы типов `v8:TypeSet`** (проверено на выгрузках 2.11, все 5 конфигураций). Кроме `DefinedType.X` в `<v8:TypeSet>` встречаются:
+
+| Значение | Смысл | Где встречается |
+|---|---|---|
+| `cfg:Characteristic.<ПВХ>` | Тип значения характеристики (все типы из `Type` ПВХ) | реквизиты-значения доп. реквизитов и сведений (926) |
+| `cfg:AnyRef` | Любая ссылка | реквизиты, параметры (174) |
+| `cfg:CatalogRef`, `cfg:DocumentRef`, `cfg:EnumRef`, `cfg:ExchangePlanRef`, `cfg:ChartOfCharacteristicTypesRef`, `cfg:ChartOfAccountsRef`, `cfg:ChartOfCalculationTypesRef`, `cfg:BusinessProcessRef`, `cfg:TaskRef` | Все ссылки вида (без имени) | реквизиты, `Type` критериев отбора, `CommandParameterType` |
+| `cfg:BusinessProcessRoutePointRef` | Все точки маршрута всех бизнес-процессов | реквизиты (УТ) |
+| `cfg:CatalogObject`, `cfg:DocumentObject`, `cfg:ExchangePlanObject`, `cfg:ChartOf*Object`, `cfg:BusinessProcessObject`, `cfg:TaskObject`, `cfg:*RegisterRecordSet`, `cfg:SequenceRecordSet`, `cfg:RecalculationRecordSet`, `cfg:ConstantValueManager` | Все объекты / наборы записей вида | `Source` подписок на события (§23) |
+
+`v8:Type` и `v8:TypeSet` могут стоять в одном `<Type>` вперемешку. Тип точки маршрута конкретного бизнес-процесса пишется обычным `<v8:Type>cfg:BusinessProcessRoutePointRef.<ИмяБП></v8:Type>`. `cfg:AnyIBRef` в выгрузках 2.11 не встречается.
+
 ### 4.4. Свойства представления
 
 ```xml
@@ -533,6 +567,8 @@ Ext/                               # Расширение конфигураци
 </Characteristics>
 ```
 
+> Проверено на выгрузках 2.11: элементы `xr:DataPathField`, `xr:MultipleValuesUseField`, `xr:MultipleValuesKeyField`, `xr:MultipleValuesOrderField` в 2.11 не встречаются (появились в более поздних версиях формата), а `xr:TypesFilterValue` бывает и `xsi:type="xr:DesignTimeRef"`. Парсер должен считать эти элементы необязательными.
+
 ---
 
 ## 5. Стандартные реквизиты (StandardAttributes)
@@ -540,6 +576,25 @@ Ext/                               # Расширение конфигураци
 Каждый объект имеет набор предопределённых стандартных реквизитов, задаваемых в секции `<StandardAttributes>` внутри `<Properties>`.
 
 Секция необязательна: её нет, если все стандартные реквизиты имеют свойства по умолчанию. Если же она есть, в ней перечислен **полный** набор стандартных реквизитов вида — независимо от `Hierarchical`, `Owners` и т.п. (проверено на выгрузках 2.11: у всех 394 справочников с секцией — одни и те же 9 реквизитов `PredefinedDataName Predefined Ref DeletionMark IsFolder Owner Parent Description Code`, в том числе у неиерархических и без владельцев). Порядок реквизитов в секции не совпадает с порядком в таблице ниже, на него нельзя опираться.
+
+**Фактический порядок в выгрузках 2.11** (одинаков во всех 5 конфигурациях; для части видов отличается от порядка, который приводит upstream `meta-dsl`, — парсер должен собирать реквизиты по `name`):
+
+| Вид | Порядок `xr:StandardAttribute name=…` |
+|---|---|
+| Catalog | `PredefinedDataName Predefined Ref DeletionMark IsFolder Owner Parent Description Code` |
+| Document | `Posted Ref DeletionMark Date Number` |
+| Enum | `Order Ref` |
+| ChartOfAccounts | `PredefinedDataName Order OffBalance Type Description Code Parent Predefined DeletionMark Ref` |
+| ChartOfCharacteristicTypes | `PredefinedDataName ValueType Description Code IsFolder Parent Predefined DeletionMark Ref` |
+| ExchangePlan | `ThisNode ReceivedNo SentNo Ref DeletionMark Description Code` |
+| BusinessProcess | `Started HeadTask Completed Ref DeletionMark Date Number` |
+| Task | `Executed Description RoutePoint BusinessProcess Ref DeletionMark Date Number` |
+| DocumentJournal | `Type Ref Date Posted DeletionMark Number` |
+| InformationRegister | `Active LineNumber Recorder Period` |
+| AccumulationRegister | `[RecordType] Active LineNumber Recorder Period` (`RecordType` — только у `RegisterType=Balance`) |
+| AccountingRegister | `Account RecordType Active LineNumber Recorder Period` (And, план счетов без субконто) |
+
+У `ChartOfCalculationTypes` и `CalculationRegister` блока `<StandardAttributes>` в выгрузках 2.11 нет ни разу.
 
 ### 5.1. Формат стандартного реквизита
 
@@ -648,7 +703,9 @@ Ext/                               # Расширение конфигураци
 | Period | + | + | + | - |
 | Recorder | +* | + | + | + |
 | LineNumber | +* | + | + | + |
+| RecordType | - | +**** | +***** | - |
 | Account | - | - | + | - |
+| PeriodAdjustment | - | - | +****** | - |
 | ExtDimension1..3 | - | - | + | - |
 | ExtDimensionType1..3 | - | - | + | - |
 | RegistrationPeriod | - | - | - | + |
@@ -660,7 +717,7 @@ Ext/                               # Расширение конфигураци
 | EndOfBasePeriod | - | - | - | +*** |
 | ReversingEntry | - | - | - | + |
 
-`*` — если WriteMode = RecorderSubordinate. `**` — если ActionPeriod = true. `***` — если BasePeriod = true. Как и для объектов, это условия использования: в выгруженной секции `<StandardAttributes>` набор полный (проверено на выгрузках 2.11: у всех 499 регистров сведений с секцией — `Active LineNumber Period Recorder`, включая независимые и непериодические).
+`*` — если WriteMode = RecorderSubordinate. `**` — если ActionPeriod = true. `***` — если BasePeriod = true. `****` — только у регистра остатков (`RegisterType=Balance`): в выгрузках 2.11 у всех 39 регистров остатков с блоком `<StandardAttributes>` он есть, у всех 31 оборотного — нет. `*****` — вид движения бухгалтерии (`Дебет`/`Кредит`); по `meta-dsl` — только при `Correspondence=false`, но в And (`AccountingRegisters/Управленческий.xml`, `Correspondence=true`) он в блоке есть, так что парсер не должен выводить его наличие из `Correspondence`. `******` — при `PeriodAdjustmentLength > 0` (в выгрузках 2.11 не встречен: у всех 6 регистров бухгалтерии длина 0). `ExtDimension1..3`/`ExtDimensionType1..3` — по числу `MaxExtDimensionCount` плана счетов (у плана с `MaxExtDimensionCount=0` их нет). Как и для объектов, это условия использования: в выгруженной секции `<StandardAttributes>` набор полный (проверено на выгрузках 2.11: у всех 499 регистров сведений с секцией — `Active LineNumber Period Recorder`, включая независимые и непериодические).
 
 ### 5.4. LinkByType (связь по типу)
 
@@ -728,7 +785,7 @@ Ext/                               # Расширение конфигураци
 | `InformationRegister` | `Resource Attribute Dimension Form Template Command` |
 | `AccumulationRegister` | `Resource Attribute Dimension Form Template Command` |
 | `AccountingRegister` | `Dimension Resource Attribute Form Template Command` |
-| `CalculationRegister` | `Resource Attribute Dimension Recalculation Form Template Command` (Recalculation — XSD) |
+| `CalculationRegister` | `Resource Attribute Dimension Recalculation Form Template Command` (Recalculation проверен на выгрузках 2.11, §9.8) |
 | `DocumentJournal` | `Column Form Template Command` |
 | `Table` (внешнего источника) | `Field Form Command Template` |
 | `ExternalDataSource` | `Table Cube Function` (XSD) |
@@ -772,13 +829,15 @@ Ext/                               # Расширение конфигураци
         <ChoiceForm/>
         <LinkByType/>
         <ChoiceHistoryOnInput>Auto</ChoiceHistoryOnInput>
+        <Use>ForItem</Use>               <!-- Только у реквизитов справочника; стоит ПЕРЕД Indexing -->
         <Indexing>DontIndex</Indexing>
         <FullTextSearch>Use</FullTextSearch>
         <DataHistory>Use</DataHistory>
-        <Use>ForItem</Use>               <!-- Только для справочников с иерархией -->
     </Properties>
 </Attribute>
 ```
+
+`Use` у реквизита справочника стоит между `ChoiceHistoryOnInput` и `Indexing` и выгружается **всегда**, в том числе у неиерархических справочников (проверено на выгрузках 2.11: 5295 реквизитов справочников, у всех одна и та же последовательность свойств; значения `ForItem` 5248, `ForFolderAndItem` 45, `ForFolder` 2). У табличной части справочника `Use` — последнее свойство (§6.2).
 
 **Специфичные свойства реквизита:**
 
@@ -786,7 +845,8 @@ Ext/                               # Расширение конфигураци
 |---|---|---|
 | `Indexing` | enum | `DontIndex` \| `Index` \| `IndexWithAdditionalOrder` |
 | `ChoiceFoldersAndItems` | enum | `Items` \| `Folders` \| `FoldersAndItems` |
-| `Use` | enum | `ForItem` \| `ForFolder` \| `ForFolderAndItem` (только для справочников) |
+| `Use` | enum | `ForItem` \| `ForFolder` \| `ForFolderAndItem` (только для справочников, всегда присутствует) |
+| `QuickChoice` | enum | `Auto` \| `Use` \| `DontUse` — у реквизита это перечисление, а у самого объекта (§7.1, §16.1) — boolean |
 | `FillFromFillingValue` | boolean | Заполнять из значения по умолчанию |
 
 > **Различие хранимых и нехранимых объектов**: Свойства `Indexing`, `FullTextSearch`, `DataHistory`, `FillFromFillingValue`, `FillValue` присутствуют только у **хранимых** объектов (Catalog, Document, ExchangePlan, ChartOf*, BusinessProcess, Task). У объектов DataProcessor и Report (как в конфигурации, так и внешних EPF/ERF) эти свойства **отсутствуют**. Свойство `Use` есть только у справочников (Catalog).
@@ -978,10 +1038,12 @@ XML-элемент: `<Catalog>`. Категория InternalInfo: CatalogObject,
 
 ```xml
 <EditType>InDialog</EditType>               <!-- InDialog | InList | BothWays -->
-<QuickChoice>true</QuickChoice>
-<ChoiceMode>BothWays</ChoiceMode>            <!-- BothWays -->
-<PredefinedDataUpdate>Auto</PredefinedDataUpdate>  <!-- Auto | DontAutoUpdate -->
+<QuickChoice>true</QuickChoice>              <!-- boolean (у реквизитов — enum Auto|Use|DontUse) -->
+<ChoiceMode>BothWays</ChoiceMode>            <!-- BothWays | FromForm | QuickChoice -->
+<PredefinedDataUpdate>Auto</PredefinedDataUpdate>  <!-- Auto | DontAutoUpdate | AutoUpdate -->
 ```
+
+Значения проверены на выгрузках 2.11 (744 справочника): `QuickChoice` на уровне объекта — `true`/`false`, а на уровне реквизита — `Auto`/`Use`/`DontUse`, так что тип свойства зависит от уровня; `ChoiceMode` — `BothWays` 728, `FromForm` 9, `QuickChoice` 7; `PredefinedDataUpdate` — `Auto` 733, `DontAutoUpdate` 6, `AutoUpdate` 5.
 
 ### 7.2. Предопределённые элементы (Predefined.xml)
 
@@ -1132,6 +1194,8 @@ XML-элемент: `<Document>`. Категория InternalInfo: DocumentObjec
 - **Number** — номер документа
 - **Posted** — проведён
 
+В блоке `<StandardAttributes>` выгрузки 2.11 порядок другой: `Posted Ref DeletionMark Date Number` (133 документа с блоком, все 5 конфигураций; см. §5).
+
 ---
 
 ## 9. Регистры
@@ -1143,17 +1207,30 @@ XML-элемент: `<InformationRegister>`.
 **Специфичные свойства:**
 
 ```xml
+<EditType>InList</EditType>                     <!-- InDialog | InList | BothWays — способ редактирования записей -->
+<DefaultRecordForm>InformationRegister.КурсыВалют.Form.ФормаЗаписи</DefaultRecordForm>  <!-- основная форма записи (или пусто) -->
+<DefaultListForm/>
+<AuxiliaryRecordForm/>                          <!-- дополнительная форма записи -->
+<AuxiliaryListForm/>
 <InformationRegisterPeriodicity>Month</InformationRegisterPeriodicity>
     <!-- Nonperiodical | Second | Day | Month | Quarter | Year | RecorderPosition -->
 <WriteMode>Independent</WriteMode>              <!-- Independent | RecorderSubordinate -->
 <MainFilterOnPeriod>true</MainFilterOnPeriod>
 <EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>
 <EnableTotalsSliceLast>false</EnableTotalsSliceLast>
+<RecordPresentation>...</RecordPresentation>                  <!-- v8:item, представление записи -->
+<ExtendedRecordPresentation>...</ExtendedRecordPresentation>  <!-- v8:item, расширенное представление записи -->
 ```
 
 - `WriteMode=Independent` — записи создаются напрямую, без документа-регистратора
 - `WriteMode=RecorderSubordinate` — записи привязаны к документу-регистратору
 - `RecorderPosition` — непериодический, но подчинённый регистратору (период = момент записи регистратора)
+
+**Полный порядок свойств** (проверено на выгрузках 2.11: все 1057 регистров сведений, одна последовательность; `StandardAttributes` есть у 499):
+
+`Name Synonym Comment UseStandardCommands EditType DefaultRecordForm DefaultListForm AuxiliaryRecordForm AuxiliaryListForm [StandardAttributes] InformationRegisterPeriodicity WriteMode MainFilterOnPeriod IncludeHelpInContents DataLockControlMode FullTextSearch EnableTotalsSliceFirst EnableTotalsSliceLast RecordPresentation ExtendedRecordPresentation ListPresentation ExtendedListPresentation Explanation DataHistory UpdateDataHistoryImmediatelyAfterWrite ExecuteAfterWriteDataHistoryVersionProcessing`
+
+Свойства, которых нет у других регистров: `EditType` (`InList` 555, `InDialog` 485, `BothWays` 17), формы записи `DefaultRecordForm`/`AuxiliaryRecordForm` (у регистра сведений есть форма записи, у остальных регистров — только форма списка) и представления записи `RecordPresentation`/`ExtendedRecordPresentation`. Пустая форма — `<DefaultRecordForm/>`; заполненная — ссылка `InformationRegister.<Имя>.Form.<Форма>`.
 
 **Дочерние объекты (ChildObjects):**
 
@@ -1164,22 +1241,25 @@ XML-элемент: `<InformationRegister>`.
 
 ### 9.2. Измерение (Dimension)
 
-Дополнительные свойства по сравнению с обычным реквизитом:
+Дополнительные свойства по сравнению с обычным реквизитом (пример — регистр сведений; у других видов регистров набор свой, см. §9.7):
 
 ```xml
 <Dimension uuid="...">
     <Properties>
-        <!-- Все свойства как у Attribute, плюс: -->
+        <!-- Общий блок реквизита (Name … ChoiceHistoryOnInput), затем: -->
         <Master>true</Master>                           <!-- Ведущее измерение -->
         <MainFilter>true</MainFilter>                   <!-- Основной отбор -->
         <DenyIncompleteValues>true</DenyIncompleteValues> <!-- Запрет незаполненных -->
+        <Indexing>DontIndex</Indexing>
+        <FullTextSearch>Use</FullTextSearch>
+        <DataHistory>Use</DataHistory>
     </Properties>
 </Dimension>
 ```
 
 ### 9.3. Ресурс (Resource)
 
-Структура идентична реквизиту (Attribute), дополнительных специфичных свойств нет. Семантически ресурс — это хранимое значение, по которому возможна агрегация.
+Общий блок реквизита плюс свойства, зависящие от вида регистра (§9.7). Семантически ресурс — это хранимое значение, по которому возможна агрегация. У ресурса регистра сведений есть `Indexing`, у ресурсов остальных регистров — нет (только `FullTextSearch`).
 
 ### 9.4. Регистры накопления (AccumulationRegisters)
 
@@ -1195,7 +1275,9 @@ XML-элемент: `<AccumulationRegister>`.
 - `Balance` — хранит остатки (приход/расход → итоговое сальдо)
 - `Turnovers` — хранит только обороты (без остатков)
 
-**Дочерние объекты:** `<Dimension>`, `<Resource>`, `<Attribute>`.
+**Полный порядок свойств** (проверено на выгрузках 2.11, все 294 регистра накопления): `Name Synonym Comment UseStandardCommands DefaultListForm AuxiliaryListForm RegisterType IncludeHelpInContents [StandardAttributes] DataLockControlMode FullTextSearch EnableTotalsSplitting ListPresentation ExtendedListPresentation Explanation`. Стандартный реквизит `RecordType` (вид движения) — только у `RegisterType=Balance` (§5.3).
+
+**Дочерние объекты:** `<Dimension>`, `<Resource>`, `<Attribute>`. Набор свойств полей — §9.7. Агрегаты оборотного регистра — `Ext/Aggregates.xml` (§9.9).
 
 ### 9.5. Регистры бухгалтерии (AccountingRegisters)
 
@@ -1209,9 +1291,11 @@ XML-элемент: `<AccountingRegister>`.
 <PeriodAdjustmentLength>3</PeriodAdjustmentLength>
 ```
 
-**Стандартные реквизиты** включают Account, ExtDimension1-3, ExtDimensionType1-3 — субконто и виды субконто, привязанные к счёту через LinkByType.
+**Полный порядок свойств** (проверено на выгрузках 2.11, все 6 регистров бухгалтерии): `Name Synonym Comment UseStandardCommands IncludeHelpInContents ChartOfAccounts Correspondence PeriodAdjustmentLength DefaultListForm AuxiliaryListForm [StandardAttributes] DataLockControlMode EnableTotalsSplitting FullTextSearch ListPresentation ExtendedListPresentation Explanation`.
 
-**Дочерние объекты:** `<Dimension>` (доп. разрезы, напр. Организация). Ресурсы и реквизиты в ChildObjects обычно отсутствуют — суммы определяются через корреспонденцию.
+**Стандартные реквизиты** включают Account, ExtDimension1-3, ExtDimensionType1-3 — субконто и виды субконто, привязанные к счёту через LinkByType (их число — `MaxExtDimensionCount` плана счетов), а также `RecordType` и `PeriodAdjustment` (§5.3).
+
+**Дочерние объекты:** `<Dimension>` (доп. разрезы, напр. Организация), `<Resource>` и `<Attribute>`. Ресурсы и реквизиты в регистрах бухгалтерии есть: в выгрузках 2.11 у 6 регистров — 15 измерений, 20 ресурсов и 21 реквизит; ресурсы — суммы, количества, валютные суммы (`Сумма`, `Количество`, `ВалютнаяСумма`, `СуммаВал`…), реквизиты — `Содержание`, `НомерЖурнала` и т.п. Порядок групп — `Dimension Resource Attribute` (§6). Специфичные свойства полей (`Balance`, `AccountingFlag`, `ExtDimensionAccountingFlag`) — §9.7.
 
 ### 9.6. Регистры расчёта (CalculationRegisters)
 
@@ -1229,7 +1313,110 @@ XML-элемент: `<CalculationRegister>`.
 <ScheduleDate>InformationRegister.ГрафикиРаботы.Dimension.Дата</ScheduleDate>
 ```
 
-**Специфика реквизитов:** реквизиты могут содержать элемент `<ScheduleLink>` — ссылку на измерение графика.
+**Полный порядок свойств** (проверено на выгрузках 2.11, все 10 регистров расчёта): `Name Synonym Comment UseStandardCommands DefaultListForm AuxiliaryListForm Periodicity ActionPeriod BasePeriod Schedule ScheduleValue ScheduleDate ChartOfCalculationTypes IncludeHelpInContents DataLockControlMode FullTextSearch ListPresentation ExtendedListPresentation Explanation`. Блока `StandardAttributes` в выгрузках 2.11 у регистров расчёта нет.
+
+**Специфика полей:** измерения и реквизиты содержат `<ScheduleLink>` — ссылку на измерение регистра-графика (`InformationRegister.<График>.Dimension.<Имя>`) или пустой `<ScheduleLink/>`; измерения ещё и `<BaseDimension>` (boolean). См. §9.7.
+
+**Дочерние объекты:** `<Resource>`, `<Attribute>`, `<Dimension>`, `<Recalculation>` (перерасчёты, §9.8), `<Form>`, `<Template>`, `<Command>` — в этом порядке групп.
+
+### 9.7. Набор свойств полей по видам регистров
+
+Все поля регистров (`Dimension`, `Resource`, `Attribute`) начинаются общим блоком реквизита:
+
+`Name Synonym Comment Type PasswordMode Format EditFormat ToolTip MarkNegatives Mask MultiLine ExtendedEdit MinValue MaxValue [FillFromFillingValue FillValue] FillChecking ChoiceFoldersAndItems ChoiceParameterLinks ChoiceParameters QuickChoice CreateOnInput ChoiceForm LinkByType ChoiceHistoryOnInput`
+
+`FillFromFillingValue` и `FillValue` есть **только у полей регистра сведений**. Дальше идут свойства вида (проверено на выгрузках 2.11, все 5 конфигураций; внутри каждой клетки последовательность одна для всех полей):
+
+| Регистр | Dimension | Resource | Attribute |
+|---|---|---|---|
+| Сведений | `Master MainFilter DenyIncompleteValues Indexing FullTextSearch DataHistory` (2550) | `Indexing FullTextSearch DataHistory` (3432) | `Indexing FullTextSearch DataHistory` (650) |
+| Накопления | `DenyIncompleteValues Indexing FullTextSearch UseInTotals` (1727) | `FullTextSearch` (632) | `Indexing FullTextSearch` (540) |
+| Бухгалтерии | `Balance AccountingFlag DenyIncompleteValues Indexing FullTextSearch` (15) | `Balance AccountingFlag ExtDimensionAccountingFlag FullTextSearch` (20) | `Indexing FullTextSearch` (21) |
+| Расчёта | `DenyIncompleteValues BaseDimension ScheduleLink Indexing FullTextSearch` (26) | `FullTextSearch` (36) | `ScheduleLink Indexing FullTextSearch` (131) |
+
+| Свойство | Тип | Описание |
+|---|---|---|
+| `Master` | boolean | Ведущее измерение регистра сведений |
+| `MainFilter` | boolean | Основной отбор |
+| `DenyIncompleteValues` | boolean | Запрет незаполненных значений |
+| `UseInTotals` | boolean | Использовать измерение в итогах (РН; `false` у 72 из 1727 измерений) |
+| `Balance` | boolean | Балансовый (РБ): поле участвует в балансе (`Дт = Кт`) |
+| `AccountingFlag` | ссылка или пусто | Признак учёта плана счетов `ChartOfAccounts.<План>.AccountingFlag.<Имя>`, от которого зависит заполнение поля (РБ) |
+| `ExtDimensionAccountingFlag` | ссылка или пусто | Признак учёта субконто `ChartOfAccounts.<План>.ExtDimensionAccountingFlag.<Имя>` (только ресурсы РБ) |
+| `BaseDimension` | boolean | Базовое измерение (РР) |
+| `ScheduleLink` | ссылка или пусто | Связь с измерением регистра-графика `InformationRegister.<График>.Dimension.<Имя>` (РР) |
+
+`DataHistory` есть только у полей регистра сведений; `Indexing` — у всех измерений и реквизитов, но не у ресурсов (кроме регистра сведений).
+
+### 9.8. Перерасчёт (Recalculation)
+
+Подчинённый объект регистра расчёта. В `ChildObjects` регистра записан **только именем** (`<Recalculation>ПерерасчетВзносовВФонды</Recalculation>`), а описан в отдельном файле `CalculationRegisters/<Регистр>/Recalculations/<Имя>.xml` с собственным `InternalInfo` (проверено на выгрузках 2.11: 4 перерасчёта — 3 в УПП, 1 в BUH). Это второй, кроме таблицы внешнего источника (§26), подчинённый объект со своим `InternalInfo` в отдельном файле.
+
+```xml
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" ... version="2.11">
+    <Recalculation uuid="942013c8-18b9-4301-9ad0-d568974693f3">
+        <InternalInfo>
+            <xr:GeneratedType name="RecalculationRecord.ВзносыВФонды.ПерерасчетВзносовВФонды" category="Record">
+                <xr:TypeId>...</xr:TypeId>
+                <xr:ValueId>...</xr:ValueId>
+            </xr:GeneratedType>
+            <xr:GeneratedType name="RecalculationManager.ВзносыВФонды.ПерерасчетВзносовВФонды" category="Manager">...</xr:GeneratedType>
+            <xr:GeneratedType name="RecalculationRecordSet.ВзносыВФонды.ПерерасчетВзносовВФонды" category="RecordSet">...</xr:GeneratedType>
+        </InternalInfo>
+        <Properties>
+            <Name>ПерерасчетВзносовВФонды</Name>
+            <Synonym>...</Synonym>
+            <Comment/>
+            <DataLockControlMode>Automatic</DataLockControlMode>
+        </Properties>
+        <ChildObjects>
+            <Dimension uuid="ef0eaa26-da37-4324-beb2-a55def52a02c">
+                <Properties>
+                    <Name>Сотрудник</Name>
+                    <Synonym>...</Synonym>
+                    <Comment/>
+                    <RegisterDimension>CalculationRegister.ВзносыВФонды.Dimension.Сотрудник</RegisterDimension>
+                    <LeadingRegisterData>
+                        <xr:Item xsi:type="xr:MDObjectRef">CalculationRegister.ОсновныеНачисленияРаботниковОрганизаций.Dimension.Сотрудник</xr:Item>
+                    </LeadingRegisterData>
+                </Properties>
+            </Dimension>
+        </ChildObjects>
+    </Recalculation>
+</MetaDataObject>
+```
+
+**Правила:**
+- `GeneratedType` перерасчёта — три категории `Record`, `Manager`, `RecordSet`; имя **трёхчастное**: `Recalculation<Категория>.<Регистр>.<Перерасчёт>`. У регистра расчёта при этом всегда (даже без перерасчётов) есть категория `Recalcs` с именем `RecalculationsManager.<Регистр>`.
+- Свойства перерасчёта — `Name Synonym Comment DataLockControlMode`.
+- Измерение перерасчёта (`Dimension uuid`) имеет только `Name Synonym Comment RegisterDimension LeadingRegisterData`: `RegisterDimension` — измерение своего регистра, `LeadingRegisterData` — список `xr:Item xsi:type="xr:MDObjectRef"` с измерениями ведущих регистров (в выгрузках — по одному элементу). `InternalInfo` у измерения нет.
+- Модулей и других файлов у перерасчёта нет; в правах ролей он адресуется как `CalculationRegister.<Регистр>.Recalculation.<Имя>` (§29), в составе плана обмена — так же.
+
+### 9.9. Агрегаты регистра накопления (Ext/Aggregates.xml)
+
+Оборотный регистр накопления может иметь файл `AccumulationRegisters/<Имя>/Ext/Aggregates.xml` (проверено на выгрузках 2.11: 5 файлов в УПП, 53 агрегата; у всех пяти регистров `RegisterType=Turnovers`):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<AccumulationRegisterAggregates xmlns="http://v8.1c.ru/8.3/xcf/extrnprops"
+        xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"
+        xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        version="2.11">
+    <Aggregate id="b6436eaf-97f1-45be-82a3-ddb76a0a7ffa">
+        <Use>Always</Use>                <!-- Always | Auto -->
+        <Periodicity>Auto</Periodicity>  <!-- в выгрузках только Auto -->
+        <Dimensions>
+            <Dimension ref="AccumulationRegister.Продажи.Dimension.Номенклатура">true</Dimension>
+            <Dimension ref="AccumulationRegister.Продажи.Dimension.Контрагент">false</Dimension>
+            <!-- … по элементу на КАЖДОЕ измерение регистра … -->
+        </Dimensions>
+    </Aggregate>
+</AccumulationRegisterAggregates>
+```
+
+- Корень `<AccumulationRegisterAggregates>` в пространстве `http://v8.1c.ru/8.3/xcf/extrnprops`, атрибут `version`.
+- `<Aggregate id="GUID">` — последовательность `Use Periodicity Dimensions`; `Use`: `Always` (5) или `Auto` (48).
+- `<Dimensions>` перечисляет **все** измерения регистра в порядке `ChildObjects` (сверено для всех 53 агрегатов); значение `true` — измерение входит в агрегат, `false` — нет. Ссылка — в атрибуте `ref` (`AccumulationRegister.<Имя>.Dimension.<Измерение>`).
 
 ---
 
@@ -1249,6 +1436,10 @@ XML-элемент: `<ChartOfAccounts>`.
 <AutoOrderByCode>true</AutoOrderByCode>
 <OrderLength>5</OrderLength>
 ```
+
+**Свойства `Hierarchical` у плана счетов нет** — иерархия счетов (субсчета) встроена, а не настраивается (проверено на выгрузках 2.11: 6 планов счетов, ни у одного нет `Hierarchical`, `HierarchyType`, `LevelCount`, `FoldersOnTop`). Стандартный реквизит `Parent` при этом есть (§5).
+
+**Полный порядок свойств** (проверено на выгрузках 2.11): `Name Synonym Comment UseStandardCommands IncludeHelpInContents BasedOn ExtDimensionTypes MaxExtDimensionCount CodeMask CodeLength DescriptionLength CodeSeries CheckUnique DefaultPresentation [StandardAttributes] Characteristics [StandardTabularSections] PredefinedDataUpdate EditType QuickChoice ChoiceMode InputByString SearchStringModeOnInputByString FullTextSearchOnInputByString ChoiceDataGetModeOnInputByString CreateOnInput ChoiceHistoryOnInput DefaultObjectForm DefaultListForm DefaultChoiceForm AuxiliaryObjectForm AuxiliaryListForm AuxiliaryChoiceForm AutoOrderByCode OrderLength DataLockFields DataLockControlMode FullTextSearch DataHistory UpdateDataHistoryImmediatelyAfterWrite ExecuteAfterWriteDataHistoryVersionProcessing ObjectPresentation ExtendedObjectPresentation ListPresentation ExtendedListPresentation Explanation`.
 
 ### 10.2. Специфичные стандартные реквизиты
 
@@ -1319,6 +1510,35 @@ XML-элемент: `<ChartOfCharacteristicTypes>`.
 
 Стандартный реквизит **ValueType** определяет тип значения конкретного вида характеристики.
 
+Порядок свойств (проверено на выгрузках 2.11, 36 ПВХ; блок `StandardAttributes` есть у половины, порядок остальных совпадает):
+
+```
+Name Synonym Comment UseStandardCommands IncludeHelpInContents CharacteristicExtValues Type Hierarchical
+FoldersOnTop CodeLength CodeAllowedLength DescriptionLength CodeSeries CheckUnique Autonumbering
+DefaultPresentation [StandardAttributes] Characteristics PredefinedDataUpdate EditType QuickChoice ChoiceMode
+InputByString CreateOnInput SearchStringModeOnInputByString ChoiceDataGetModeOnInputByString
+FullTextSearchOnInputByString ChoiceHistoryOnInput DefaultObjectForm DefaultFolderForm DefaultListForm
+DefaultChoiceForm DefaultFolderChoiceForm AuxiliaryObjectForm AuxiliaryFolderForm AuxiliaryListForm
+AuxiliaryChoiceForm AuxiliaryFolderChoiceForm BasedOn DataLockFields DataLockControlMode FullTextSearch
+ObjectPresentation ExtendedObjectPresentation ListPresentation ExtendedListPresentation Explanation
+DataHistory UpdateDataHistoryImmediatelyAfterWrite ExecuteAfterWriteDataHistoryVersionProcessing
+```
+
+Значения в выгрузках 2.11:
+
+| Свойство | Значения (кол-во) | Примечание |
+|---|---|---|
+| `CodeSeries` | `WholeCharacteristicKind` 33, `WithinSubordination` 3 | у ПВХ своё значение «во всём плане», не `WholeCatalog` |
+| `Hierarchical` | `false` 23, `true` 13 | у ПВХ — только группы (иерархии элементов нет) |
+| `CodeLength` | 0…20 (0 — 9 ПВХ без кода) | |
+| `CodeAllowedLength` | `Fixed` 27, `Variable` 9 | |
+| `EditType` | `InDialog` 18, `InList` 13, `BothWays` 5 | |
+| `DataLockControlMode` | `Automatic` 20, `Managed` 16 | |
+| `ChoiceMode` | `BothWays` | |
+| `DefaultPresentation` | `AsDescription` | |
+| `CreateOnInput` | `DontUse` | |
+| `QuickChoice` | `false` (boolean) | |
+
 ---
 
 ## 12. Планы видов расчёта (ChartsOfCalculationTypes)
@@ -1328,12 +1548,14 @@ XML-элемент: `<ChartOfCalculationTypes>`.
 ### 12.1. Специфичные свойства
 
 ```xml
-<DependenceOnCalculationTypes>OnActionPeriod</DependenceOnCalculationTypes>  <!-- OnActionPeriod -->
+<DependenceOnCalculationTypes>OnActionPeriod</DependenceOnCalculationTypes>  <!-- DontUse | OnActionPeriod | OnRegistrationPeriod -->
 <BaseCalculationTypes>
     <xr:Item xsi:type="xr:MDObjectRef">ChartOfCalculationTypes.Начисления</xr:Item>
 </BaseCalculationTypes>
 <ActionPeriodUse>true</ActionPeriodUse>
 ```
+
+`DependenceOnCalculationTypes` в выгрузках 2.11: `OnActionPeriod` 6, `OnRegistrationPeriod` 4 (из 10 ПВР); `DontUse` — по `meta-dsl`, в выгрузках не встречен.
 
 ### 12.2. Дополнительные генерируемые типы
 
@@ -1362,7 +1584,22 @@ XML-элемент: `<BusinessProcess>`.
 <NumberAllowedLength>Variable</NumberAllowedLength>
 <CheckUnique>true</CheckUnique>
 <Autonumbering>true</Autonumbering>
+<NumberPeriodicity>Year</NumberPeriodicity>            <!-- Nonperiodical | Year | Quarter | Month | Day, как у документа -->
+<Task>Task.ЗадачаИсполнителя</Task>                    <!-- Задача, которую создают точки маршрута -->
+<CreateTaskInPrivilegedMode>false</CreateTaskInPrivilegedMode>
 ```
+
+**Полный порядок свойств** (проверено на выгрузках 2.11: 5 бизнес-процессов в HelpDesk, УПП, УТ):
+
+`Name Synonym Comment UseStandardCommands EditType InputByString CreateOnInput SearchStringModeOnInputByString ChoiceDataGetModeOnInputByString FullTextSearchOnInputByString DefaultObjectForm DefaultListForm DefaultChoiceForm AuxiliaryObjectForm AuxiliaryListForm AuxiliaryChoiceForm ChoiceHistoryOnInput NumberType NumberLength NumberAllowedLength CheckUnique [StandardAttributes] Characteristics Autonumbering BasedOn NumberPeriodicity Task CreateTaskInPrivilegedMode DataLockFields DataLockControlMode IncludeHelpInContents FullTextSearch ObjectPresentation ExtendedObjectPresentation ListPresentation ExtendedListPresentation Explanation DataHistory UpdateDataHistoryImmediatelyAfterWrite ExecuteAfterWriteDataHistoryVersionProcessing`
+
+| Свойство | Тип | Описание |
+|---|---|---|
+| `Task` | ссылка `Task.<Имя>` | Задача бизнес-процесса (во всех 5 заполнена) |
+| `NumberPeriodicity` | enum | Периодичность номера: в выгрузках `Year` 3, `Nonperiodical` 2 |
+| `CreateTaskInPrivilegedMode` | boolean | Создавать задачи в привилегированном режиме (`false` 4, `true` 1) |
+
+**InternalInfo:** `Object Ref Selection List Manager RoutePointRef` — шестая категория `RoutePointRef` даёт тип точки маршрута `BusinessProcessRoutePointRef.<Имя>` (у всех 5). В реквизитах он пишется как `<v8:Type>cfg:BusinessProcessRoutePointRef.<Имя></v8:Type>`, набор всех точек — `<v8:TypeSet>cfg:BusinessProcessRoutePointRef</v8:TypeSet>` (§4.3).
 
 ### 13.2. Стандартные реквизиты
 
@@ -1371,9 +1608,120 @@ XML-элемент: `<BusinessProcess>`.
 - **HeadTask** — ведущая задача
 - **Ref**, **DeletionMark**, **Date**, **Number**
 
+Порядок в блоке `<StandardAttributes>` (HelpDesk): `Started HeadTask Completed Ref DeletionMark Date Number`.
+
 ### 13.3. Карта маршрута (Flowchart.xml)
 
-Файл `Ext/Flowchart.xml` содержит визуальную схему маршрута бизнес-процесса с точками действий, условиями и переходами.
+Файл `Ext/Flowchart.xml` содержит графическую схему маршрута бизнес-процесса: точки маршрута и соединяющие их линии. Формат проверен на выгрузках 2.11 (5 файлов: HelpDesk 1, УПП 1, УТ 3). Пример (HelpDesk, `BusinessProcesses/Задание/Ext/Flowchart.xml`, сокращено):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<GraphicalSchema xmlns="http://v8.1c.ru/8.3/xcf/scheme"
+        xmlns:sch="http://v8.1c.ru/8.2/data/graphscheme"
+        xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:v8="http://v8.1c.ru/8.1/data/core"
+        xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web"
+        xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.11">
+    <BackColor>style:FieldBackColor</BackColor>
+    <GridEnabled>true</GridEnabled>
+    <DrawGridMode>Lines</DrawGridMode>
+    <GridHorizontalStep>20</GridHorizontalStep>
+    <GridVerticalStep>20</GridVerticalStep>
+    <PrintParameters>...</PrintParameters>
+    <Items>
+        <Start id="1" uuid="0e506886-d155-46df-9ace-ce806b7c0b6b">
+            <Properties>
+                <Name>Старт</Name>
+                <Title/>
+                <ToolTip/>
+                <TabOrder>1</TabOrder>
+                <!-- … общие свойства оформления … -->
+                <Location top="20" left="380" bottom="60" right="420"/>
+                <Border width="1" gap="false">
+                    <v8ui:style xsi:type="sch:ConnectorLineType">Solid</v8ui:style>
+                </Border>
+                <Picture/>
+                <PictureSize>AutoSize</PictureSize>
+            </Properties>
+            <Events>
+                <Event name="BeforeStart">СтартПередСтартом</Event>
+            </Events>
+        </Start>
+        <ConnectionLine id="2">
+            <Properties>
+                <Name>Линия1</Name>
+                <!-- … общие свойства оформления … -->
+                <PivotPoints>
+                    <Point x="400" y="60"/>
+                    <Point x="400" y="100"/>
+                </PivotPoints>
+                <Connect>
+                    <From><Item>Старт</Item><PortIndex>4</PortIndex></From>
+                    <To><Item>Выполнить</Item><PortIndex>2</PortIndex></To>
+                </Connect>
+                <Line width="1" gap="false">
+                    <v8ui:style xsi:type="sch:ConnectorLineType">Solid</v8ui:style>
+                </Line>
+                <DecorativeLine>false</DecorativeLine>
+                <TextLocation>FirstSegment</TextLocation>
+                <BeginArrow>None</BeginArrow>
+                <EndArrow>Filled</EndArrow>
+            </Properties>
+        </ConnectionLine>
+        <Activity id="3" uuid="fa123bb1-d6d4-46b6-9285-47328d5526b2">
+            <Properties>
+                <Name>Выполнить</Name>
+                <Title><v8:item><v8:lang>ru</v8:lang><v8:content>Выполнить</v8:content></v8:item></Title>
+                <!-- … общие свойства, Location, Border, Picture, PictureSize … -->
+                <TaskDescription>Выполнить</TaskDescription>
+                <Explanation>Исполнитель</Explanation>
+                <Group>true</Group>
+                <AddressingAttributes>
+                    <AddressingAttribute ref="Task.ЗадачаИсполнителя.AddressingAttribute.Исполнитель">
+                        <Value xsi:nil="true"/>
+                    </AddressingAttribute>
+                </AddressingAttributes>
+            </Properties>
+            <Events>
+                <Event name="InteractiveActivationProcessing"/>
+                <Event name="BeforeCreateTasks">ВыполнитьПередСозданиемЗадач</Event>
+                <Event name="OnCreateTask">ВыполнитьПриСозданииЗадач</Event>
+                <Event name="OnExecute">ВыполнитьПриВыполнении</Event>
+                <Event name="CheckExecutionProcessing">...</Event>
+                <Event name="BeforeExecute"/>
+                <Event name="BeforeExecuteInteractively"/>
+            </Events>
+        </Activity>
+    </Items>
+</GraphicalSchema>
+```
+
+**Правила:**
+- Корень `<GraphicalSchema>` в пространстве `http://v8.1c.ru/8.3/xcf/scheme` (не `MDClasses`); стили линий типизированы через `xsi:type="sch:ConnectorLineType"` из `http://v8.1c.ru/8.2/data/graphscheme`. Дочерние элементы корня: `BackColor GridEnabled DrawGridMode GridHorizontalStep GridVerticalStep PrintParameters Items` (у всех 5 файлов).
+- Каждый элемент `<Items>` имеет атрибут `id` (целое; идёт по возрастанию, но с пропусками — номера удалённых элементов не переиспользуются); точки маршрута, кроме того, — атрибут `uuid` (идентификатор точки маршрута). У `ConnectionLine` и `Decoration` атрибута `uuid` нет.
+- Все элементы начинают `Properties` общим блоком: `Name Title ToolTip TabOrder BackColor TextColor LineColor GroupNumber ZOrder Hyperlink Transparent Font HorizontalAlign VerticalAlign PictureLocation`. Линии ссылаются на элементы **по имени** (`<Item>`), номер порта — `<PortIndex>` (в выгрузках 0–5).
+- Порядок элементов в `<Items>` — порядок `id` (порядок создания), а не логика маршрута; маршрут восстанавливается по `ConnectionLine/Connect`.
+
+**Виды элементов** (в выгрузках 2.11, всего 130):
+
+| Элемент | `uuid` | Свойства после общего блока | События (`<Events>`) |
+|---|---|---|---|
+| `Start` (5) | да | `Location Border Picture PictureSize` | `BeforeStart` |
+| `Activity` (29) | да | `Location Border Picture PictureSize TaskDescription Explanation Group AddressingAttributes` | `InteractiveActivationProcessing BeforeCreateTasks OnCreateTask OnExecute CheckExecutionProcessing BeforeExecute BeforeExecuteInteractively` |
+| `Condition` (4) | да | `Location Border Picture PictureSize TruePortIndex FalsePortIndex` | `ConditionCheck` |
+| `Split` (3) | да | `Location Border Picture PictureSize` | — |
+| `Join` (3) | да | `Location Border Picture PictureSize` | — |
+| `Completion` (6) | да | `Location Border Picture PictureSize` | `OnComplete` |
+| `SubBusinessProcess` (1) | да | `Location Border Picture PictureSize Subprocess TaskDescription` | `BeforeCreateTasks OnCreateTask OnCreateSubBusinessProcesses OnExecute BeforeExecute BeforeCreateSubBusinessProcesses` |
+| `ConnectionLine` (63) | нет | `PivotPoints [ManualyMovedSegments] Connect Line DecorativeLine TextLocation BeginArrow EndArrow` | — |
+| `Decoration` (16) | нет | `Location Picture PictureSize Shape FlipMode Angle` | — |
+
+- `Event` пишется всегда, даже без обработчика: `<Event name="BeforeExecute"/>`; с обработчиком — имя процедуры модуля объекта текстом.
+- `Activity/Group` — групповая точка маршрута (boolean). `AddressingAttributes` — по элементу `<AddressingAttribute ref="Task.<Задача>.AddressingAttribute.<Имя>">` на каждый реквизит адресации задачи, с `<Value>` (в выгрузках всегда `xsi:nil="true"`).
+- `Condition`: `TruePortIndex`/`FalsePortIndex` — номера портов выходов «Истина»/«Ложь».
+- `SubBusinessProcess/Subprocess` — ссылка `BusinessProcess.<Имя>`.
+- `ConnectionLine`: `DecorativeLine=true` — линия-оформление вне маршрута (6 из 63); `BeginArrow`/`EndArrow` — `None`/`Filled`; `ManualyMovedSegments` (с опечаткой, как в платформе) — необязательный (8 из 63).
+- `Decoration`: `Shape` — `None`, `Block`, `Document`; картинка задаётся `<Picture><Abs xmlns="http://v8.1c.ru/8.3/xcf/readable">Picture.gif</Abs><LoadTransparent xmlns="…/xcf/readable">false</LoadTransparent></Picture>` (пространство `readable` объявлено на каждом элементе как default, без префикса `xr`), а сам файл лежит в `Ext/Flowchart/Items/<ИмяДекорации>/Picture.gif` (УПП, 5 декораций). Пустая картинка — `<Picture/>`.
 
 ---
 
@@ -1386,12 +1734,18 @@ XML-элемент: `<Task>`.
 ```xml
 <NumberType>String</NumberType>
 <NumberLength>14</NumberLength>
-<TaskNumberAutoPrefix>BusinessProcessNumber</TaskNumberAutoPrefix>  <!-- Автопрефикс -->
+<TaskNumberAutoPrefix>BusinessProcessNumber</TaskNumberAutoPrefix>  <!-- BusinessProcessNumber | DontUse -->
 <DescriptionLength>150</DescriptionLength>
 <Addressing>InformationRegister.ИсполнителиЗадач</Addressing>     <!-- Регистр адресации -->
 <MainAddressingAttribute>Task.ЗадачаИсполнителя.AddressingAttribute.Исполнитель</MainAddressingAttribute>
 <CurrentPerformer>SessionParameter.АвторизованныйПользователь</CurrentPerformer>
 ```
+
+`TaskNumberAutoPrefix` в выгрузках 2.11: `DontUse` 3, `BusinessProcessNumber` 1 (из 4 задач). `Addressing`, `MainAddressingAttribute`, `CurrentPerformer` могут быть пустыми (у 2 задач нет регистра адресации). `DefaultPresentation` — `AsDescription` | `AsNumber`.
+
+**Полный порядок свойств** (проверено на выгрузках 2.11: 4 задачи в HelpDesk, УПП, УТ):
+
+`Name Synonym Comment UseStandardCommands NumberType NumberLength NumberAllowedLength CheckUnique Autonumbering TaskNumberAutoPrefix DescriptionLength Addressing MainAddressingAttribute CurrentPerformer BasedOn [StandardAttributes] Characteristics DefaultPresentation EditType InputByString SearchStringModeOnInputByString FullTextSearchOnInputByString ChoiceDataGetModeOnInputByString CreateOnInput DefaultObjectForm DefaultListForm DefaultChoiceForm AuxiliaryObjectForm AuxiliaryListForm AuxiliaryChoiceForm ChoiceHistoryOnInput IncludeHelpInContents DataLockFields DataLockControlMode FullTextSearch ObjectPresentation ExtendedObjectPresentation ListPresentation ExtendedListPresentation Explanation DataHistory UpdateDataHistoryImmediatelyAfterWrite ExecuteAfterWriteDataHistoryVersionProcessing`
 
 ### 14.2. Стандартные реквизиты
 
@@ -1400,6 +1754,8 @@ XML-элемент: `<Task>`.
 - **RoutePoint** — точка маршрута
 - **BusinessProcess** — бизнес-процесс
 - **Ref**, **DeletionMark**, **Date**, **Number**
+
+Порядок в блоке `<StandardAttributes>` (HelpDesk): `Executed Description RoutePoint BusinessProcess Ref DeletionMark Date Number`.
 
 ### 14.3. Реквизит адресации (AddressingAttribute)
 
@@ -1411,13 +1767,16 @@ XML-элемент: `<Task>`.
         <Name>Исполнитель</Name>
         <Synonym>...</Synonym>
         <Type>...</Type>
-        <AddressingDimension>InformationRegister.ИсполнителиЗадач.Dimension.Исполнитель</AddressingDimension>
+        <!-- … общий блок реквизита до ChoiceHistoryOnInput … -->
         <Indexing>Index</Indexing>
+        <AddressingDimension>InformationRegister.ИсполнителиЗадач.Dimension.Исполнитель</AddressingDimension>
         <FullTextSearch>Use</FullTextSearch>
         <DataHistory>Use</DataHistory>
     </Properties>
 </AddressingAttribute>
 ```
+
+Порядок свойств (проверено на выгрузках 2.11: 10 реквизитов адресации, одна последовательность): общий блок реквизита `Name … MinValue MaxValue FillFromFillingValue FillValue FillChecking … ChoiceHistoryOnInput`, затем `Indexing AddressingDimension FullTextSearch DataHistory` — `AddressingDimension` стоит **между** `Indexing` и `FullTextSearch`. Реквизиты адресации перечисляются в карте маршрута бизнес-процесса (`Activity/AddressingAttributes`, §13.3).
 
 ---
 
@@ -1434,12 +1793,20 @@ XML-элемент: `<ExchangePlan>`.
 <DescriptionLength>100</DescriptionLength>
 ```
 
+**Полный порядок свойств** (проверено на выгрузках 2.11: все 41 план обмена, одна последовательность; `StandardAttributes` есть у 28):
+
+`Name Synonym Comment UseStandardCommands CodeLength CodeAllowedLength DescriptionLength DefaultPresentation EditType QuickChoice ChoiceMode InputByString SearchStringModeOnInputByString FullTextSearchOnInputByString ChoiceDataGetModeOnInputByString DefaultObjectForm DefaultListForm DefaultChoiceForm AuxiliaryObjectForm AuxiliaryListForm AuxiliaryChoiceForm [StandardAttributes] Characteristics BasedOn DistributedInfoBase IncludeConfigurationExtensions CreateOnInput ChoiceHistoryOnInput IncludeHelpInContents DataLockFields DataLockControlMode FullTextSearch ObjectPresentation ExtendedObjectPresentation ListPresentation ExtendedListPresentation Explanation DataHistory UpdateDataHistoryImmediatelyAfterWrite ExecuteAfterWriteDataHistoryVersionProcessing`
+
+В отличие от справочника, у плана обмена нет `CodeType`, `CodeSeries`, `CheckUnique`, `Autonumbering`, `Hierarchical` и `PredefinedDataUpdate`. `DistributedInfoBase=true` — у 7 из 41; `IncludeConfigurationExtensions` везде `false`.
+
 ### 15.2. Стандартные реквизиты
 
 - **ThisNode** — этот узел
 - **SentNo** — номер отправленного
 - **ReceivedNo** — номер принятого
 - **Ref**, **DeletionMark**, **Description**, **Code**
+
+Порядок в блоке `<StandardAttributes>` выгрузки 2.11: `ThisNode ReceivedNo SentNo Ref DeletionMark Description Code` (28 планов обмена).
 
 ### 15.3. InternalInfo — ThisNode
 
@@ -1483,9 +1850,13 @@ XML-элемент: `<Enum>`. Категория InternalInfo: EnumRef, EnumMana
 
 ```xml
 <UseStandardCommands>false</UseStandardCommands>
-<QuickChoice>true</QuickChoice>
-<ChoiceMode>BothWays</ChoiceMode>
+<QuickChoice>true</QuickChoice>              <!-- boolean: true 1133, false 3 -->
+<ChoiceMode>BothWays</ChoiceMode>            <!-- BothWays 1107 | QuickChoice 29 -->
 ```
+
+**Полный порядок свойств** (проверено на выгрузках 2.11, все 1136 перечислений): `Name Synonym Comment UseStandardCommands [StandardAttributes] Characteristics QuickChoice ChoiceMode DefaultListForm DefaultChoiceForm AuxiliaryListForm AuxiliaryChoiceForm ListPresentation ExtendedListPresentation Explanation ChoiceHistoryOnInput`.
+
+**Дочерние объекты:** кроме `EnumValue` у перечисления бывают формы (`EnumValue Form` — 5 перечислений, например And `Enums/ТипыНалогообложенияНДС/Forms/ПродажаНаЭкспорт.xml`), по канону также `Template` и `Command` (§6; в выгрузках 2.11 команд у перечислений нет). `ChildObjects` может быть пустым (5 перечислений без значений).
 
 ### 16.2. Стандартные реквизиты
 
@@ -1646,6 +2017,8 @@ XML-элемент: `<DocumentJournal>`. Категория InternalInfo: Docume
 - **DeletionMark** — пометка удаления
 - **Number** — номер
 
+Это и есть порядок в блоке `<StandardAttributes>` выгрузки 2.11 (28 журналов с блоком).
+
 ### 19.3. Графы журнала (Column)
 
 ```xml
@@ -1666,6 +2039,8 @@ XML-элемент: `<DocumentJournal>`. Категория InternalInfo: Docume
 ```
 
 Каждая графа ссылается на реквизиты нескольких документов через `<References>`.
+
+Кроме граф, у журнала бывают формы и команды: в выгрузках 2.11 группы `Column Form` (64 журнала), `Column Form Command` (7), только `Column` (4). Порядок свойств журнала: `Name Synonym Comment DefaultForm AuxiliaryForm UseStandardCommands RegisteredDocuments IncludeHelpInContents [StandardAttributes] ListPresentation ExtendedListPresentation Explanation` (все 75).
 
 ---
 
@@ -1760,7 +2135,39 @@ XML-элемент: `<ScheduledJob>`.
 | `RestartCountOnFailure` | int | Количество перезапусков при аварийном завершении |
 | `RestartIntervalOnFailure` | int | Интервал перезапуска (секунды) |
 
-**InternalInfo** и **ChildObjects** отсутствуют.
+**InternalInfo** и **ChildObjects** отсутствуют. Порядок свойств фиксирован (проверено на выгрузках 2.11, все 149 заданий): `Name Synonym Comment MethodName Description Key Use Predefined RestartCountOnFailure RestartIntervalOnFailure`.
+
+### 22.2. Расписание (Ext/Schedule.xml)
+
+Расписание задания лежит отдельно — в `ScheduledJobs/<Имя>/Ext/Schedule.xml`. Файл необязателен: в выгрузках 2.11 он есть у 97 заданий из 149; у остальных расписание не задано. Пример (And, `ScheduledJobs/Анд_ЗагрузкаДанныхVPN/Ext/Schedule.xml`):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<JobSchedule xmlns="http://v8.1c.ru/8.3/xcf/extrnprops"
+        xmlns:ent="http://v8.1c.ru/8.1/data/enterprise"
+        xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.11">
+    <Schedule BeginDate="0001-01-01" EndDate="0001-01-01" BeginTime="23:01:00" EndTime="00:00:00"
+              CompletionTime="00:00:00" CompletionInterval="0" RepeatPeriodInDay="0" RepeatPause="0"
+              WeekDayInMonth="0" DayInMonth="0" WeeksPeriod="1" DaysRepeatPeriod="1">
+        <ent:WeekDays>1 2 3 4 5 6 7</ent:WeekDays>
+        <ent:Months>1 2 3 4 5 6 7 8 9 10 11 12</ent:Months>
+        <ent:DetailedDailySchedules BeginDate="0001-01-01" EndDate="0001-01-01" BeginTime="13:30:00"
+              EndTime="00:00:00" CompletionTime="00:00:00" CompletionInterval="0" RepeatPeriodInDay="0"
+              RepeatPause="0" WeekDayInMonth="0" DayInMonth="0" WeeksPeriod="1" DaysRepeatPeriod="0">
+            <ent:WeekDays/>
+            <ent:Months/>
+        </ent:DetailedDailySchedules>
+    </Schedule>
+</JobSchedule>
+```
+
+**Правила** (проверено на выгрузках 2.11: 97 файлов во всех 5 конфигурациях):
+- Корень `<JobSchedule>` в пространстве `http://v8.1c.ru/8.3/xcf/extrnprops`, единственный дочерний элемент — `<Schedule>` (без префикса).
+- Параметры расписания — **атрибуты** `<Schedule>`, всегда все 12 в одном порядке: `BeginDate EndDate BeginTime EndTime CompletionTime CompletionInterval RepeatPeriodInDay RepeatPause WeekDayInMonth DayInMonth WeeksPeriod DaysRepeatPeriod`. Даты — `ГГГГ-ММ-ДД` (`0001-01-01` = не задана), время — `ЧЧ:ММ:СС`, интервалы — секунды (`RepeatPeriodInDay`: 60, 300, 3600, 10800…).
+- Дочерние элементы `<Schedule>` — в пространстве `ent` (`http://v8.1c.ru/8.1/data/enterprise`): `ent:WeekDays` (номера дней недели 1–7 через пробел), `ent:Months` (номера месяцев 1–12 через пробел), затем ноль или больше `ent:DetailedDailySchedules`.
+- `ent:DetailedDailySchedules` — детальное дневное расписание (несколько запусков в день по разным правилам): те же 12 атрибутов и вложенные `ent:WeekDays`/`ent:Months` (как правило, пустые). Встречается в 4 файлах из 97 (And 2, HelpDesk 1, BUH 1; по 2–3 элемента в файле).
+- `DayInMonth` (0 или 1–31), `WeekDayInMonth` (0 = не задан), `WeeksPeriod`, `DaysRepeatPeriod` (0, 1, 7) — числа.
 
 ---
 
@@ -1845,6 +2252,7 @@ XML-элемент: `<HTTPService>`. Трёхуровневая вложенно
         <Properties>
             <Name>ПоказателиМонитора</Name>
             <Synonym>...</Synonym>
+            <Comment/>
             <Template>/v1/kpi/</Template>
         </Properties>
         <ChildObjects>
@@ -1852,6 +2260,7 @@ XML-элемент: `<HTTPService>`. Трёхуровневая вложенно
                 <Properties>
                     <Name>Получить</Name>
                     <Synonym>...</Synonym>
+                    <Comment/>
                     <HTTPMethod>GET</HTTPMethod>
                     <Handler>ПоказателиМонитораПолучить</Handler>
                 </Properties>
@@ -1860,6 +2269,10 @@ XML-элемент: `<HTTPService>`. Трёхуровневая вложенно
     </URLTemplate>
 </ChildObjects>
 ```
+
+Порядок свойств (проверено на выгрузках 2.11: 5 сервисов, 32 шаблона, 41 метод): сервис — `Name Synonym Comment RootURL ReuseSessions SessionMaxAge`; шаблон — `Name Synonym Comment Template`; метод — `Name Synonym Comment HTTPMethod Handler`. `Comment` у шаблона и метода присутствует всегда (в выгрузках — пустой).
+
+`HTTPMethod`: в выгрузках 2.11 встречены `GET` 23, `POST` 13, `PUT` 4, `DELETE` 1. Полный список значений (по `meta-dsl`): `GET`, `HEAD`, `PUT`, `POST`, `DELETE`, `PATCH`, `MERGE`, `OPTIONS`, `TRACE`, `CONNECT`, `PROPFIND`, `PROPPATCH`, `MOVE`, `COPY`, `LOCK`, `UNLOCK`, `MKCOL` и `Any` (любой метод). `ReuseSessions`: `DontUse` | `Use` | `AutoUse`.
 
 Код обработчиков — в файле `Ext/Module.bsl`.
 
@@ -1877,11 +2290,32 @@ XML-элемент: `<WebService>`. Трёхуровневая вложенно�
     <Synonym>...</Synonym>
     <Comment/>
     <Namespace>http://www.1c.ru/SSL/EnterpriseDataUpload_1_0_1_1</Namespace>
-    <XDTOPackages>...</XDTOPackages>
+    <XDTOPackages>
+        <xr:Item>
+            <xr:Presentation/>
+            <xr:CheckState>0</xr:CheckState>
+            <xr:Value xsi:type="xr:MDObjectRef">XDTOPackage.EnterpriseDataExchange_1_0_1_1</xr:Value>
+        </xr:Item>
+        <xr:Item>
+            <xr:Presentation/>
+            <xr:CheckState>0</xr:CheckState>
+            <xr:Value xsi:type="xs:string">http://v8.1c.ru/8.1/data/core</xr:Value>
+        </xr:Item>
+    </XDTOPackages>
+    <DescriptorFileName>EnterpriseDataUpload_1_0_1_1.1cws</DescriptorFileName>
     <ReuseSessions>DontUse</ReuseSessions>
     <SessionMaxAge>20</SessionMaxAge>
 </Properties>
 ```
+
+Порядок свойств фиксирован (проверено на выгрузках 2.11: 32 веб-сервиса): `Name Synonym Comment Namespace XDTOPackages DescriptorFileName ReuseSessions SessionMaxAge`.
+
+| Свойство | Описание |
+|---|---|
+| `XDTOPackages` | Список `<xr:Item>`, у каждого — `xr:Presentation` (пусто), `xr:CheckState` (`0`) и `xr:Value`. Значение `xsi:type="xr:MDObjectRef"` — пакет конфигурации `XDTOPackage.<Имя>` (17); `xsi:type="xs:string"` — URI внешнего пространства имён, например `http://v8.1c.ru/8.1/data/core` (12). Пустой список — `<XDTOPackages/>` (8) |
+| `DescriptorFileName` | Имя файла описания сервиса `<Имя>.1cws`. Обычно совпадает с именем сервиса, но не всегда (11 из 32 отличаются: регистром — `Exchange_2_0_1_6` → `exchange_2_0_1_6.1cws`, или совсем — `SiteExchange` → `ExchangeWithSites.1cws`, `MobileService` → `mobile.1cws`) — это имя публикации, его нельзя выводить из `Name` |
+| `ReuseSessions` | `DontUse` \| `Use` \| `AutoUse` (в выгрузках — везде `DontUse`) |
+| `SessionMaxAge` | Время жизни сеанса, секунды (везде `20`) |
 
 ### 25.2. Дочерние объекты: Operation → Parameter
 
@@ -1896,6 +2330,7 @@ XML-элемент: `<WebService>`. Трёхуровневая вложенно�
             <Nillable>false</Nillable>
             <Transactioned>false</Transactioned>
             <ProcedureName>ПроверкаПодключения</ProcedureName>
+            <DataLockControlMode>Managed</DataLockControlMode>
         </Properties>
         <ChildObjects>
             <Parameter uuid="...">
@@ -1917,6 +2352,19 @@ XML-элемент: `<WebService>`. Трёхуровневая вложенно�
 | `XDTOValueType` | string | Тип XDTO (`xs:string`, `xs:boolean`, `xs:int`, `xs:base64Binary` и др.) |
 | `TransferDirection` | enum | `In` \| `Out` \| `InOut` |
 | `Nillable` | boolean | Допускает пустое значение |
+
+Порядок свойств (проверено на выгрузках 2.11: 233 операции, 536 параметров): операция — `Name Synonym Comment XDTOReturningValueType Nillable Transactioned ProcedureName DataLockControlMode`; параметр — `Name Synonym Comment XDTOValueType Nillable TransferDirection`. `DataLockControlMode` операции — `Managed` во всех 233; `Comment` присутствует всегда и бывает заполнен (46 операций). `TransferDirection`: `In` 425, `Out` 73, `InOut` 38.
+
+**Типы XDTO** (`XDTOReturningValueType`, `XDTOValueType`) записываются как QName `префикс:ИмяТипа`:
+- типы XML Schema и платформы — через префиксы, объявленные в корне файла: `xs:string`, `xs:boolean`, `xs:base64Binary`, `v8:UUID`, `v8:Structure`, `v8:ValueStorage`, `v8:ValueTable`…;
+- тип из пакета XDTO (своего пространства имён) — через **локальный префикс, объявленный прямо на элементе**: имя префикса генерирует платформа (в выгрузках — `d6p1` у операции 17 раз, `d8p1` у параметра 22 раза: число в имени зависит от глубины вложенности), URI — пространство имён пакета:
+
+```xml
+<XDTOReturningValueType xmlns:d6p1="http://www.1c.ru/1cFresh/Application/Permissions/Management/1.0.0.1">d6p1:PermissionsRequestsList</XDTOReturningValueType>
+<XDTOValueType xmlns:d8p1="http://www.1c.ru/SaaS/ServiceCommon">d8p1:ErrorDescription</XDTOValueType>
+```
+
+Парсер должен разрешать префикс по объявлениям `xmlns` в области видимости элемента (а не по таблице корня) и хранить тип как пару «URI + локальное имя».
 
 Код операций — в файле `Ext/Module.bsl`.
 
@@ -1940,6 +2388,8 @@ ExternalDataSources/PG/Tables/products/Forms/ФормаСписка.xml (+ Forms
 **Параметров соединения в метаданных нет.** Строка соединения, пользователь, пароль и тип СУБД
 задаются в режиме «Предприятие» (стандартная функция «Управление внешними источниками данных») и
 хранятся в информационной базе. В конфигурации у источника всего четыре свойства.
+
+> Проверено на выгрузках 2.11 (`And/ExternalDataSources/Kerio` — 3 таблицы, `УПП/ExternalDataSources/SUN` — 6 таблиц, 13 файлов): раскладка файлов, `InternalInfo` (`Manager`/`TablesManager`/`CubesManager` у источника, 8 типов у таблицы), свойства источника (`Name Synonym Comment DataLockControlMode`), 38 свойств таблицы в том же порядке, поля `Field` с полным набором свойств реквизита + `NameInDataSource`/`ReadOnly`/`AllowNull`, `xr:Field` с полным путём, форма таблицы (`SUN/Tables/dbo_SGS_ACNT/Forms/ФормаВыбора`) совпадают с описанием ниже. Все таблицы — `TableType=Table`; модулей таблиц в выгрузках нет. **Не сверено с выгрузками** (их там нет): `Function`, `TableType=Expression`, кубы (`Cube`, `DimensionTable`) — описаны по данным upstream.
 
 ### 26.1. Свойства источника
 
@@ -2127,7 +2577,7 @@ ExternalDataSources/PG/Tables/products/Forms/ФормаСписка.xml (+ Forms
 
 Свойство именно новое: платформа 8.3.24 при загрузке молча его отбраковывает («Свойство не входит в состав объекта метаданных»), сообщая при этом об успехе.
 
-**Изменения в версии 2.19 (платформа 8.3.26):** новых элементов нет; изменилась только выгрузка ролей — право, совпадающее с `setForNewObjects`, больше не пишется (см. [1c-role-spec.md](1c-role-spec.md#версии-формата)).
+**Изменения в версии 2.19 (платформа 8.3.26):** новых элементов нет; по данным upstream изменилась только выгрузка ролей — право, совпадающее с `setForNewObjects`, больше не пишется. На выгрузках 2.11 это правило уже действует, поэтому парсер достраивает умолчания для любой версии (см. [1c-role-spec.md](1c-role-spec.md#версии-формата)).
 
 **Изменения в версии 2.20 (платформа 8.3.27):**
 
@@ -2158,7 +2608,7 @@ ExternalDataSources/PG/Tables/products/Forms/ФормаСписка.xml (+ Forms
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Name, Synonym, Comment | + | + | + | + | + | + | + | + | + | + | + | + | + | + | + | + | + |
 | Code, Description | + | - | - | - | - | - | - | - | + | + | + | - | +* | + | - | - | - |
-| Hierarchical | + | - | - | - | - | - | - | - | + | + | - | - | - | - | - | - | - |
+| Hierarchical | + | - | - | - | - | - | - | - | -** | + | - | - | - | - | - | - | - |
 | Owners | + | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
 | NumberType/Length | - | + | - | - | - | - | - | - | - | - | - | + | + | - | - | - | - |
 | Posting | - | + | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
@@ -2180,7 +2630,7 @@ ExternalDataSources/PG/Tables/products/Forms/ФормаСписка.xml (+ Forms
 | Column | - | - | - | - | - | - | - | - | - | - | - | - | - | - | + | - | - |
 | AddressingAttribute | - | - | - | - | - | - | - | - | - | - | - | - | + | - | - | - | - |
 
-`+*` — Description (без Code) у задач.
+`+*` — Description (без Code) у задач. `-**` — у плана счетов свойства `Hierarchical` нет: иерархия встроена (§10.1, проверено на выгрузках 2.11).
 
 Сокращения: Cat=Справочник, Doc=Документ, Const=Константа, InfoReg=РегСведений, AccReg=РегНакопления, AcctReg=РегБухгалтерии, CalcReg=РегРасчёта, CoA=ПланСчетов, CoCT=ПВХ, CoCaT=ПВР, BP=БизнесПроцесс, EP=ПланОбмена, DJ=ЖурналДокументов, Rep=Отчёт, DP=Обработка.
 
@@ -2209,7 +2659,60 @@ ExternalDataSource.{Источник}.Table.{Таблица}.Field.{Поле}   
 ExternalDataSource.{Источник}.Table.{Таблица}.Form.{Форма}      # На форму таблицы
 ```
 
-Виды объектов в ссылках: `Catalog`, `Document`, `Enum`, `InformationRegister`, `AccumulationRegister`, `AccountingRegister`, `CalculationRegister`, `ChartOfAccounts`, `ChartOfCharacteristicTypes`, `ChartOfCalculationTypes`, `BusinessProcess`, `Task`, `ExchangePlan`, `DocumentJournal`, `Report`, `DataProcessor`, `CommonForm`, `CommonPicture`, `SessionParameter`, `Constant`, `ExternalDataSource`.
+Виды объектов в ссылках: `Catalog`, `Document`, `Enum`, `InformationRegister`, `AccumulationRegister`, `AccountingRegister`, `CalculationRegister`, `ChartOfAccounts`, `ChartOfCharacteristicTypes`, `ChartOfCalculationTypes`, `BusinessProcess`, `Task`, `ExchangePlan`, `DocumentJournal`, `Report`, `DataProcessor`, `CommonForm`, `CommonPicture`, `SessionParameter`, `Constant`, `ExternalDataSource`, а также (проверено на выгрузках 2.11) `CommonModule`, `CommonCommand`, `CommonTemplate`, `CommonAttribute`, `CommandGroup`, `FilterCriterion`, `FunctionalOption`, `FunctionalOptionsParameter`, `DefinedType`, `Subsystem`, `Role`, `Sequence`, `SettingsStorage`, `StyleItem`, `Style`, `Language`, `Interface`, `DocumentNumerator`, `ScheduledJob`, `EventSubscription`, `WebService`, `HTTPService`, `XDTOPackage`, `Configuration` (последний — только в правах ролей: `Configuration.<ИмяКонфигурации>`).
+
+### 29.1. Сегменты подчинённых объектов
+
+Кроме перечисленных выше, в выгрузках 2.11 встречаются сегменты (источник — дескрипторы объектов, `Rights.xml` ролей, `CommandInterface.xml`, `Predefined.xml`, `Content.xml`, `Aggregates.xml`, `Flowchart.xml`):
+
+```
+{Вид}.{Объект}.Command.{Имя}                                  # Команда объекта
+{Вид}.{Объект}.StandardCommand.{Имя}                          # Стандартная команда: OpenList, Open, Create… (только командный интерфейс)
+{Вид}.{Объект}.TabularSection.{ТЧ}.StandardAttribute.{Имя}    # Стандартный реквизит ТЧ (в выгрузках — Ref, в Characteristics)
+ChartOfAccounts.{План}.StandardTabularSection.ExtDimensionTypes.StandardAttribute.{Имя}  # TurnoversOnly, Predefined, ExtDimensionType, LineNumber
+ChartOfCalculationTypes.{План}.StandardTabularSection.{ТЧ}.StandardAttribute.{Имя}       # ТЧ LeadingCalculationTypes | DisplacingCalculationTypes | BaseCalculationTypes; реквизиты CalculationType, Predefined, LineNumber
+ChartOfAccounts.{План}.AccountingFlag.{Имя}                   # Признак учёта
+ChartOfAccounts.{План}.ExtDimensionAccountingFlag.{Имя}       # Признак учёта субконто
+CalculationRegister.{Регистр}.Recalculation.{Имя}             # Перерасчёт (§9.8)
+WebService.{Сервис}.Operation.{Имя}                           # Операция веб-сервиса
+HTTPService.{Сервис}.URLTemplate.{Шаблон}.Method.{Имя}        # Метод HTTP-сервиса (пятичастная ссылка)
+Subsystem.{A}.Subsystem.{B}.Subsystem.{C}…                    # Вложенная подсистема, глубина произвольная (в выгрузках до 4 уровней)
+CommonModule.{Модуль}.{Процедура}                             # Обработчик (Handler, MethodName)
+{Вид}.{Объект}.EmptyRef                                       # Пустая ссылка (FillValue, DesignTimeRef)
+{Вид}.{Объект}.{ИмяПредопределённого}                         # Предопределённый элемент (DesignTimeRef)
+Enum.{Перечисление}.EnumValue.{Значение}                      # Значение перечисления (DesignTimeRef)
+```
+
+- **Предопределённый элемент** в `xr:DesignTimeRef` записывается **без сегмента-вида**: `Catalog.НаборыДополнительныхРеквизитовИСведений.Справочник_ДоговорыКонтрагентов`, `ChartOfAccounts.Управленческий.Банк` (третий сегмент — имя из `Predefined.xml`). Его нельзя спутать с подчинённым объектом только по числу частей — нужно проверять, что третий сегмент не служебное слово (`Attribute`, `Form`, `EmptyRef`…). Так же адресуются виды субконто в `Predefined.xml` (`ExtDimensionType name="ChartOfCharacteristicTypes.<ПВХ>.<Имя>"`, §7.2).
+- **`EmptyRef`** встречается у всех ссылочных видов: `Catalog`, `Document`, `Enum`, `ChartOfAccounts`, `ChartOfCharacteristicTypes`, `ExchangePlan`, `BusinessProcess`, `Task`.
+- **`StandardCommand`** — только в командном интерфейсе (`Ext/CommandInterface.xml`, `MainSectionCommandInterface.xml`, атрибут `name`), в том числе у `CommonForm`, `Constant`, `Enum`.
+- `StandardTabularSection…`, `Recalculation`, `Operation`, `URLTemplate…Method`, `Configuration` встречаются прежде всего в правах ролей (`Rights.xml`, [1c-role-spec.md](1c-role-spec.md)); `AccountingFlag`/`ExtDimensionAccountingFlag` — в `Predefined.xml` плана счетов (`Flag ref=…`, §7.2) и в свойствах полей регистра бухгалтерии (§9.7).
+
+### 29.2. Сырая форма `<TypeId>.<ValueId>`
+
+Если тип значения не удаётся выразить именем (объект удалён или тип отсутствует в конфигурации), `xr:DesignTimeRef` записывается двумя GUID через точку:
+
+```xml
+<xr:FillValue xsi:type="xr:DesignTimeRef">357cf802-45da-4084-adb7-a07496253859.00000000-0000-0000-0000-000000000000</xr:FillValue>
+<v8:Value xsi:type="xr:DesignTimeRef">195e505d-d40e-4c76-b1f1-be25d65c4144.4392f3b3-dde5-4608-9573-91063e0958e3</v8:Value>
+```
+
+Первый GUID — идентификатор типа, второй — значения (нулевой GUID = пустая ссылка). В выгрузках 2.11 такие значения встречаются в `FillValue` реквизитов и стандартных реквизитов, в `ChoiceParameters` (`app:value`, `v8:Value`), в `TypesFilterValue` характеристик — во всех 5 конфигурациях (например, 38 файлов в `BUH/Catalogs`); первый GUID не совпадает ни с одним `xr:TypeId` выгрузки. Парсер должен принимать такую форму и не пытаться разобрать её как `Вид.Имя`.
+
+В формах встречается ещё одна сырая форма — `N:<uuid>` (например, `<MainTable>1:81d900be-…</MainTable>`), см. [1c-form-spec.md](1c-form-spec.md).
+
+### 29.3. Виртуальные таблицы
+
+В свойстве `MainTable` динамического списка формы ссылка может указывать на виртуальную таблицу — четвёртым сегментом (проверено на выгрузках 2.11, `Form.xml`):
+
+| Ссылка | Таблица |
+|---|---|
+| `InformationRegister.{Регистр}.SliceLast` | Срез последних (7) |
+| `AccumulationRegister.{Регистр}.Balance` | Остатки (7) |
+| `AccountingRegister.{Регистр}.RecordsWithExtDimensions` | Движения с субконто (1) |
+| `Task.{Задача}.TasksByExecutive` | Задачи по исполнителю (2) |
+
+В дескрипторах объектов (`*.xml` вида) виртуальные таблицы не встречаются.
 
 Ссылки на внешний источник — единственные **шестичастные**: между видом и подчинённой сущностью стоит имя источника. Разбор с конца (как в ролях) на них не работает — считать надо с начала.
 
@@ -2228,11 +2731,12 @@ ExternalDataSource.{Источник}.Table.{Таблица}.Form.{Форма}  
 | InformationRegister | Record, Manager, Selection, List, RecordSet, RecordKey, RecordManager |
 | AccumulationRegister | Record, Manager, Selection, List, RecordSet, RecordKey |
 | AccountingRegister | Record, ExtDimensions, RecordSet, RecordKey, Selection, List, Manager |
-| CalculationRegister | Record, Manager, Selection, List, RecordSet, RecordKey |
+| CalculationRegister | Record, Manager, Selection, List, RecordSet, RecordKey, Recalcs (`RecalculationsManager.<Регистр>`; в выгрузках 2.11 — у всех 10 регистров расчёта, даже без перерасчётов) |
 | ChartOfAccounts | Object, Ref, Selection, List, Manager |
 | ChartOfCharacteristicTypes | Object, Ref, Selection, List, Characteristic, Manager |
 | ChartOfCalculationTypes | Object, Ref, Selection, List, Manager, DisplacingCalculationTypes, DisplacingCalculationTypesRow, BaseCalculationTypes, BaseCalculationTypesRow, LeadingCalculationTypes, LeadingCalculationTypesRow |
 | BusinessProcess | Object, Ref, Selection, List, Manager, RoutePointRef |
+| CalculationRegister → Recalculation | Record, Manager, RecordSet (в `Recalculations/<Имя>.xml`, §9.8) |
 | Task | Object, Ref, Selection, List, Manager |
 | ExchangePlan | Object, Ref, Selection, List, Manager (+ ThisNode как отдельный UUID-элемент) |
 | DocumentJournal | Selection, List, Manager |
@@ -2244,7 +2748,7 @@ ExternalDataSource.{Источник}.Table.{Таблица}.Form.{Форма}  
 
 Формат `name` в XML: `{Prefix}.{ObjectName}`, где Prefix = `{MetaType}{Category}` (например `CatalogObject.Номенклатура`, `AccountingRegisterExtDimensions.Хозрасчетный`).
 
-Исключение — таблица внешнего источника: имя **трёхчастное**, `{Prefix}.{Источник}.{Таблица}` (`ExternalDataSourceTableRef.PG.products`), а префикс строится от `ExternalDataSourceTable`, а не от имени вида. У `<Field>` и `<Function>` блока `InternalInfo` нет вовсе — только атрибут `uuid`.
+Исключение — таблица внешнего источника: имя **трёхчастное**, `{Prefix}.{Источник}.{Таблица}` (`ExternalDataSourceTableRef.PG.products`), а префикс строится от `ExternalDataSourceTable`, а не от имени вида. Так же трёхчастно имя у перерасчёта: `RecalculationRecordSet.{Регистр}.{Перерасчёт}` (префикс от `Recalculation`, §9.8). У `<Field>` и `<Function>` блока `InternalInfo` нет вовсе — только атрибут `uuid`.
 
 Примечание: TabularSection/TabularSectionRow генерируются динамически для каждой табличной части. ChartOfAccounts может иметь условные ExtDimensionTypes/ExtDimensionTypesRow (зависит от наличия `extDimensionTypes`).
 

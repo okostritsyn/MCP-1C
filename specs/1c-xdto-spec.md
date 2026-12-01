@@ -5,6 +5,8 @@
 
 Источники: выгрузки Бухгалтерия предприятия (8.3.24), ERP 2 (8.3.24) — 760 пакетов.
 
+**Совместимость с `2.11`** (проверено на выгрузках 2.11: 166 пакетов — УНФ 93, BAS Бухгалтерия 71, УПП 2; в HelpDesk и УТ пакетов нет). Формат тот же: дескриптор `<Имя>.xml` с четырьмя свойствами `Name Synonym Comment Namespace`, модель — `Ext/Package.bin` (во всех 166 — UTF-8 с BOM + `<package xmlns="http://v8.1c.ru/8.1/xdto" …>`), файлов `.xdto` нет. Встречаются все элементы § 3 (`package`, `import`, `objectType`, `valueType`, `typeDef`, `property`, `enumeration`, `pattern`); атрибуты BAS Бухгалтерии (`lowerBound`, `upperBound`, `nillable`, `form`, `fixed`, `default`, `abstract`, `open`, `ordered`, `variety`, `*Length`, `totalDigits`, `fractionDigits`) этой спецификацией покрыты, расхождений не найдено.
+
 > **Связанные спецификации:**
 > - Корневая структура конфигурации — [1c-configuration-spec.md](1c-configuration-spec.md)
 > - DSL навыков (XSD как формат описания) — `xdto-dsl-spec.md` (внешний, в репозитории [cc-1c-skills](https://github.com/Nikolay-Shirokov/cc-1c-skills/tree/main/docs); в `specs/` не входит)

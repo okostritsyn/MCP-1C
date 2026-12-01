@@ -33,7 +33,12 @@
 | `ConfigDumpInfo.xml` | Версии объектов (служебный) | [1c-configuration-spec.md § 3](1c-configuration-spec.md#3-configdumpinfoxml--служебный-файл-выгрузки) |
 | `Ext/` | Модули, интерфейс, начальная страница | [1c-configuration-spec.md § 4](1c-configuration-spec.md#4-ext--корневой-каталог-конфигурации) |
 | `Ext/ParentConfigurations.bin` | Состояние поддержки (конфигурации поставщика, пообъектные правила) | [1c-support-state-spec.md](1c-support-state-spec.md) |
+| `Ext/ParentConfigurations/<Имя>.cf` | Файл конфигурации поставщика (бинарный, десятки–сотни МБ; не разбирается) | [1c-configuration-spec.md § 4.5](1c-configuration-spec.md#45-бинарные-файлы) |
+| `Ext/Help.xml` + `Ext/Help/<язык>.html` | Справка конфигурации | [1c-configuration-spec.md § 4.4a](1c-configuration-spec.md#44a-справка-конфигурации-help) |
+| `Ext/Logo.xml`, `Ext/Splash.xml`, `Ext/MainSectionPicture.xml` + `<Имя>/Picture.*` | Логотип, заставка, картинка главного раздела (`ExtPicture`) | [1c-configuration-spec.md § 4.4](1c-configuration-spec.md#44-картинки) |
 | `Languages/` | Языки конфигурации | [1c-configuration-spec.md § 5](1c-configuration-spec.md#5-языки-languages) |
+
+Ни один файл `Ext/` не обязателен; состав по видам приложения (обычное 8.2 / Taxi) — таблица в [1c-configuration-spec.md § 4](1c-configuration-spec.md#4-ext--корневой-каталог-конфигурации) (проверено на выгрузках 2.11).
 
 ---
 
@@ -143,7 +148,17 @@
 | Справка (Help) | `Ext/Help/` | Встроенная справка | [1c-help-spec.md § 1](1c-help-spec.md#1-структура-файлов) |
 | Предопределённые элементы | `Predefined.xml` | Предопределённые справочники/ПВХ | [1c-config-objects-spec.md § 7.2](1c-config-objects-spec.md#72-предопределённые-элементы-predefinedxml) |
 | Состав плана обмена | `Content.xml` | Объекты синхронизации | [1c-config-objects-spec.md § 15.4](1c-config-objects-spec.md#154-состав-плана-обмена-contentxml) |
-| Карта маршрута | `Flowchart.xml` | Маршрут бизнес-процесса | [1c-config-objects-spec.md § 13.3](1c-config-objects-spec.md#133-карта-маршрута-flowchartxml) |
+| Карта маршрута | `Ext/Flowchart.xml` | Маршрут бизнес-процесса | [1c-config-objects-spec.md § 13.3](1c-config-objects-spec.md#133-карта-маршрута-flowchartxml) |
+| Расписание регламентного задания | `ScheduledJobs/<Имя>/Ext/Schedule.xml` | Корень `JobSchedule` (`xcf/extrnprops`), `Schedule` с атрибутами `BeginDate`…`DaysRepeatPeriod`, дочерние `ent:WeekDays`, `ent:Months` и др. | [1c-config-objects-spec.md § 22](1c-config-objects-spec.md#22-регламентные-задания-scheduledjobs) |
+| Перерасчёт | `CalculationRegisters/<Рег>/Recalculations/<Имя>.xml` | Подчинённый объект регистра расчёта: в `ChildObjects` регистра — только имя (`<Recalculation>X</Recalculation>`), описание с собственным `InternalInfo` (`RecalculationRecord.*` и др.) — в отдельном файле | [1c-config-objects-spec.md § 9.6](1c-config-objects-spec.md#96-регистры-расчёта-calculationregisters) |
+| Агрегаты | `AccumulationRegisters/<Рег>/Ext/Aggregates.xml` | Корень `AccumulationRegisterAggregates` (`xcf/extrnprops`): `Aggregate id` → `Use`, `Periodicity`, `Dimensions/Dimension ref="…"` | [1c-config-objects-spec.md § 9.4](1c-config-objects-spec.md#94-регистры-накопления-accumulationregisters) |
+| Справка объекта/формы | `Ext/Help.xml` + `Ext/Help/<язык>.html` | `Help` → `Page` по языкам | [1c-help-spec.md § 1](1c-help-spec.md#1-структура-файлов) |
+| Картинка | `CommonPictures/<Имя>/Ext/Picture.xml` + `Ext/Picture/Picture.<ext>` | `ExtPicture`; `.png`/`.bmp`/`.gif`/`.ico`/`.jpg`/`.tif` или адаптивный `.zip` | [1c-configuration-spec.md § 6.1](1c-configuration-spec.md#61-commonpicture--общая-картинка) |
+| Тело общего макета | `CommonTemplates/<Имя>/Ext/Template.{xml,bin,txt}` | Зависит от `TemplateType` | [1c-configuration-spec.md § 6.2](1c-configuration-spec.md#62-commontemplate--общий-макет) |
+| Интерфейс 8.2 | `Interfaces/<Имя>/Ext/Interface.bin` | Скобочный формат: панели, меню, команды по `uuid` объекта | [1c-configuration-spec.md § 6.18](1c-configuration-spec.md#618-interface--интерфейс-82) |
+| Модель XDTO | `XDTOPackages/<Имя>/Ext/Package.bin` | XML `http://v8.1c.ru/8.1/xdto` с BOM | [1c-xdto-spec.md § 3](1c-xdto-spec.md#3-extpackagebin--модель-пакета) |
+
+Наличие этих файлов проверено на выгрузках 2.11: `Schedule.xml` — у регламентных заданий всех пяти выгрузок (97), `Recalculations/` — УПП (3 регистра), BAS Бухгалтерия (1); `Aggregates.xml` — УПП (5); `Flowchart.xml` — HelpDesk (1), УПП (1), УТ (3).
 
 ---
 

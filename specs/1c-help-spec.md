@@ -1,6 +1,6 @@
 # Встроенная справка внешней обработки 1С
 
-Спецификация добавления встроенной справки (Help) к внешней обработке (EPF) в формате XML-выгрузки версии 2.17.
+Спецификация добавления встроенной справки (Help) к внешней обработке (EPF) в формате XML-выгрузки версии 2.17. Тот же формат справки используется в выгрузке конфигурации — у объектов, форм, общих форм, подсистем и у конфигурации в целом (раздел 7); ссылки внутри страниц — раздел 8.
 
 ## 1. Структура файлов
 
@@ -151,3 +151,38 @@
 3. Убедиться что в `Forms/<ИмяФормы>.xml` есть `<IncludeHelpInContents>false</IncludeHelpInContents>`
 4. Добавить кнопку `Form.StandardCommand.Help` в CommandBar или AutoCommandBar формы
 5. Собрать EPF — проверить что справка открывается по кнопке
+
+## 7. Справка в выгрузке конфигурации
+
+Проверено на выгрузках 2.11 (And, HelpDesk, УПП, УТ, BUH): 3 841 файл `Help.xml`. Формат `Help.xml` везде один — корень `<Help xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" … version="2.11">` и `<Page>` по языкам (`ru` 2 825, `ru`+`uk` 1 015, только `uk` 1). Рядом — `Help/<язык>.html` и при необходимости `Help/_files/` (картинки страниц). В `ChildObjects` справка нигде не регистрируется.
+
+| Где лежит | Путь | Кол-во |
+|---|---|---:|
+| Объект метаданных | `<Тип>/<Имя>/Ext/Help.xml` | Reports 587, Documents 576, Catalogs 522, InformationRegisters 309, DataProcessors 302, DocumentJournals 32, ChartsOfCharacteristicTypes 22, ChartsOfCalculationTypes 9, ExchangePlans 8, AccountingRegisters 6, AccumulationRegisters 6, ChartsOfAccounts 6, BusinessProcesses 5, Tasks 4, CalculationRegisters 2 |
+| Форма объекта | `<Тип>/<Имя>/Forms/<Форма>/Ext/Help.xml` | Reports 440, DataProcessors 352, Catalogs 241, InformationRegisters 52, Documents 42, SettingsStorages 12, Tasks 8, ChartsOfCharacteristicTypes 5, AccountingRegisters 4, FilterCriteria 2 |
+| Общая форма | `CommonForms/<Имя>/Ext/Help.xml` | 203 |
+| Подсистема (любой вложенности) | `Subsystems/<Имя>[/Subsystems/<Имя>…]/Ext/Help.xml` | 81 (1-й уровень 5, 2-й 73, 3-й 3) |
+| Конфигурация в целом | `Ext/Help.xml` + `Ext/Help/ru.html` в корне выгрузки | 3 (And, УПП, УТ) |
+
+Свойство `IncludeHelpInContents` (раздел 4) есть у объектов и форм конфигурации так же, как у EPF.
+
+## 8. Ссылки и картинки в HTML-страницах справки
+
+Проверено на выгрузках 2.11 (все `Ext/Help/*.html` и `Ext/Template/*.html` HTML-макетов). Атрибуты `href`/`src` бывают следующих видов:
+
+| Вид | Пример | Кол-во в справке |
+|---|---|---:|
+| Стиль справки | `<link … href="v8help://service_book/service_style">` | 4 941 |
+| Справка другого объекта / формы конфигурации | `href="Catalog.Организации/Help"`, `href="DataProcessor.ЗагрузкаКурсовВалют.Form.ПодборВалютИзКлассификатора/Help"`, `href="CommonForm.ПанельОтчетов/Help"`, `href="Subsystem.X/Help"` | 9 551 |
+| Якорь на странице | `href="#Раздел"` | 720 |
+| Общая картинка конфигурации | `<img src="CommonPicture.СостояниеПользователя08">` | 377 |
+| Стандартная картинка платформы | `<img src="StdPicture.X">` | 612 |
+| Справка платформы | `v8help://frame/form_common` 497, `v8help://mngbase/<страница>.lf` 41, `v8help://1cv8/<страница>` 44, `v8help://mngui/<страница>` 35, `v8help://moxelui/form_finddialog` 5, `v8help://frntend/…` 1 | — |
+| Ссылка на объект метаданных по uuid | `href="v8config://<uuid конфигурации>/mdobject/id<uuid>"` | 42 |
+| Относительные служебные | `href="../idn0#Отбор"` (110), `../id<uuid>…`, `about:../id<uuid>…` | — |
+| Ресурсы рядом со страницей | `href`/`src` на `_files/…` | 105 |
+| Внешние | `http`, `https`, `mailto` | 110 |
+
+Формат ссылки на справку объекта: `<Тип>.<Имя>[.Form.<Форма>]/Help`, где `<Тип>` — английское имя вида метаданных в единственном числе (`Catalog`, `Document`, `DataProcessor`, `Report`, `InformationRegister`, `AccumulationRegister`, `ChartOfCharacteristicTypes`, `ChartOfAccounts`, `ChartOfCalculationTypes`, `CommonForm`, `Subsystem`, `SettingsStorage`, `Task`, `BusinessProcess`, `DocumentJournal`, `AccountingRegister`). Картинки — `CommonPicture.<Имя>` и `StdPicture.<Имя>` без расширения.
+
+`href="__STYLE__"` (подстановка стиля вместо `v8help://service_book/service_style`) — признак HTML-макета (`HTMLDocument`): 82 вхождения в `Ext/Template/*.html`. В справке встречен один раз (HelpDesk `DataProcessors/БазаЗнаний/Forms/ФормаПоиска/Ext/Help/ru.html`), так что парсер справки должен его допускать. HTML-макеты также ссылаются на другие макеты: `DataProcessor.БыстроеОсвоение.Template.Контрагенты/Template` (УТ).

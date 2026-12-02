@@ -1,5 +1,7 @@
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
+import asyncio
 import logging
 import json
 import os
@@ -446,6 +448,9 @@ except Exception as e:
 _embedding_cache: "OrderedDict[Tuple[str, str], List[float]]" = OrderedDict()
 MAX_CACHE_ITEMS = 20000
 
+# Один encode за раз: модель і так займає всі ядра (OMP_NUM_THREADS)
+_encode_lock = asyncio.Lock()
+
 
 @app.post("/embed")
 async def generate_embeddings(request: EmbeddingRequest):
@@ -499,11 +504,17 @@ async def generate_embeddings(request: EmbeddingRequest):
 
         encoded_map = {}
         if to_encode:
-            enc = backend.encode(
-                [prefix + t for t in to_encode] if prefix else to_encode,
-                task=task if supports_task else None,
-                prompt_name=prompt_name
-            )
+            # encode блокує CPU на хвилини (батч 300 текстів на CPU ~10 хв). Виконуємо його
+            # в потоці, щоб event loop і далі відповідав на /health та короткі запити MCP,
+            # а лок вишиковує паралельні батчі (два завантажувачі одночасно) у чергу,
+            # замість того щоб вони ділили ядра й обидва гальмували.
+            async with _encode_lock:
+                enc = await run_in_threadpool(
+                    backend.encode,
+                    [prefix + t for t in to_encode] if prefix else to_encode,
+                    task=task if supports_task else None,
+                    prompt_name=prompt_name
+                )
             for t, vec in zip(to_encode, enc):
                 if len(_embedding_cache) >= MAX_CACHE_ITEMS:
                     _embedding_cache.popitem(last=False)
@@ -547,18 +558,15 @@ async def generate_embeddings(request: EmbeddingRequest):
 async def health_check():
     """Health check endpoint for service monitoring"""
     try:
-        # Для удалённого API не тратим запрос на каждую проверку - модель проверена при старте
-        if backend_name == BACKEND_SENTENCE_TRANSFORMERS:
-            dimensions = len(backend.encode(["test"])[0])
-        else:
-            dimensions = model_dimensions
-
+        # Без encode: модель перевірена при старті (model_dimensions), а тестовий encode
+        # під час довгого батчу чекав би в черзі й /health віддавав би таймаут -
+        # завантажувач вважав би сервіс недоступним і обривав завантаження.
         return {
             "status": "healthy",
             "service": "embedding_service",
             "backend": backend_name,
             "model": model_name,
-            "dimensions": dimensions,
+            "dimensions": model_dimensions,
             "device": backend.device,
             "gpu": backend.extra_health()
         }

@@ -1,6 +1,7 @@
 # Environment variables (mssql-mcp/.env содержит пароль SQL)
 .env
 .env.*
+!.env.example
 
 # Python
 __pycache__/

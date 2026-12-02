@@ -10,10 +10,10 @@ RUN apt-get update && \
     apt-get purge -y gnupg2 && apt-get autoremove -y && \
     rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir "mssql-mcp-server==1.0.0" "mcp[cli]==2.3.0"
+RUN pip install --no-cache-dir "pyodbc==5.5.0" "mcp[cli]==2.3.0"
 
 WORKDIR /app
-COPY http_main.py healthcheck.py ./
+COPY http_main.py sql_format.py healthcheck.py ./
 
 RUN useradd --create-home --uid 10001 mcp
 USER mcp
@@ -23,7 +23,6 @@ ENV PYTHONUNBUFFERED=1 \
     MCP_HOST=0.0.0.0 \
     MCP_PORT=8000 \
     MCP_PATH=/mcp \
-    MCP_READ_ONLY=true \
     MCP_HEALTHCHECK_DB=true
 
 EXPOSE 8000

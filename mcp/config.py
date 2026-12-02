@@ -229,6 +229,12 @@ SQL_TABLE_NAME_PATTERN = os.getenv("SQL_TABLE_NAME_PATTERN", "{type}_{name}")
 COLLECTION_SQL = os.getenv("COLLECTION_SQL", "1c_sql_objects")
 SQL_INDEX = os.getenv("SQL_INDEX", "auto").lower()
 
+# Структура хранения базы 1С (ПолучитьСтруктуруХраненияБазыДанных) - алиас коллекции без векторов от
+# INIT/sql_loader (load_storage.py): объект 1С <-> таблица, реквизит <-> колонка. Не зависит от снимка SQL.
+# STORAGE_INDEX: auto - включено, если коллекция есть и не пуста (при старте MCP); on; off.
+COLLECTION_STORAGE = os.getenv("COLLECTION_STORAGE", "1c_db_storage")
+STORAGE_INDEX = os.getenv("STORAGE_INDEX", "auto").lower()
+
 # Встроенная справка конфигурации (этап 5Б): коллекция от loader (help.json парсера).
 # HELP_INDEX: auto - включено, если коллекция есть и не пуста (при старте MCP); on; off.
 COLLECTION_HELP = os.getenv("COLLECTION_HELP", "1c_help")

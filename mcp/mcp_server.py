@@ -25,7 +25,8 @@ from config import (
     EMBEDDING_REQUEST_TIMEOUT, HEALTH_CHECK_TIMEOUT,
     COLLECTION_PROCEDURES, MAX_FULL_CODE_SIZE, MAX_RESPONSE_CHARS, NAME_INDEX_TTL, CODE_CACHE_TTL, COLLECTION_META,
     COLLECTION_SYNTAX, COLLECTION_OBJECTS, COLLECTION_MODULES, COLLECTION_CHUNKS, FILES_TOKEN,
-    SQL_PROC_WRAPPERS, COLLECTION_SQL, HELP_MAX_CHARS, QDRANT_WAIT_TIMEOUT, SQL_TABLE_NAME_PATTERN
+    SQL_PROC_WRAPPERS, COLLECTION_SQL, HELP_MAX_CHARS, QDRANT_WAIT_TIMEOUT, SQL_TABLE_NAME_PATTERN,
+    COLLECTION_STORAGE
 )
 
 # Настройка логирования
@@ -374,6 +375,17 @@ from tools import template_tools
 # SQL-объекты базы (коллекция COLLECTION_SQL от INIT/sql_loader): SQL_INDEX=auto - если коллекция есть и не пуста.
 # Состояние определяется при запуске: после первой загрузки коллекции MCP нужно перезапустить.
 SQL_ENABLED = sql_tools.enabled(qdrant_client)
+
+# Структура хранения базы 1С (COLLECTION_STORAGE от INIT/sql_loader load_storage.py): объект 1С <-> таблица,
+# реквизит <-> колонка. Не зависит от снимка SQL (база без собственного SQL - только она). Определяется при
+# запуске: после первой загрузки структуры MCP нужно перезапустить; обновления подхватываются сами.
+from tools import storage_tools
+STORAGE_ENABLED = storage_tools.enabled(qdrant_client)
+# Виды объектов, у которых есть таблицы в базе
+STORAGE_TABLE_TYPES = ("Справочник", "Документ", "Перечисление", "РегистрСведений", "РегистрНакопления",
+                       "РегистрБухгалтерии", "РегистрРасчета", "ПланВидовХарактеристик", "ПланСчетов",
+                       "ПланВидовРасчета", "ПланОбмена", "БизнесПроцесс", "Задача", "Константа",
+                       "Последовательность")
 
 # Встроенная справка конфигурации (этап 5Б, коллекция COLLECTION_HELP): HELP_INDEX=auto - если коллекция есть
 # и не пуста. Определяется при запуске: после первой загрузки справки MCP нужно перезапустить.
@@ -1191,6 +1203,21 @@ def get_object_metadata(
         
         if not obj:
             return f"❌ Объект {object_type}.{object_name} не найден в базе данных"
+
+        # Структура хранения: таблицы объекта и колонки реквизитов (`_Fld338`) - если загружена
+        storage_tabs, storage_cols, storage_parts = [], {}, {}
+        if STORAGE_ENABLED:
+            try:
+                storage_tabs = storage_tools.object_tables(qdrant_client, object_type, object_name)
+                storage_cols = storage_tools.columns_by_metadata(storage_tabs)
+                storage_parts = {t["part"]: t["db_table"] for t in storage_tabs if t.get("part")}
+            except Exception:
+                logger.exception("storage tables")
+
+        def _storage_col(kind: str, name: str, ts: str | None = None) -> str:
+            path = f"{object_type}.{object_name}" + (f".ТабличнаяЧасть.{ts}" if ts else "") + f".{kind}.{name}"
+            label = storage_tools.column_label(storage_cols.get(path, []))
+            return f" · {label}" if label else ""
         
         output = []
         
@@ -1326,6 +1353,32 @@ def get_object_metadata(
             output.append("")
         
         # ====================================================================
+        # ХРАНЕНИЕ В SQL (структура хранения базы)
+        # ====================================================================
+        if storage_tabs:
+            output.append("## 🗄️ Хранение в SQL")
+            output.append("")
+            for t in storage_tabs:
+                what = "основная" if t.get("purpose") == "Основная" else (t.get("part") or t.get("purpose"))
+                code = f", код типа {t['ref_type_code']}" if t.get("ref_type_code") else ""
+                output.append(f"- `{t['db_table']}` — {what}{code}")
+            common = {}
+            for t in storage_tabs:
+                for f in t.get("fields") or []:
+                    if f.get("attr_kind") == "ОбщийРеквизит":
+                        common.setdefault(f.get("name"), []).append(f)
+            if common:
+                output.append("- Общие реквизиты: " + ", ".join(
+                    f"{n} {storage_tools.column_label(cols)}" for n, cols in common.items()))
+            output.append(f"Колонки реквизитов - после типа (` · _Fld…`); все колонки, стандартные поля и индексы: "
+                          f"get_db_table(\"{object_type}.{object_name}\")")
+            output.append("")
+        elif STORAGE_ENABLED and object_type in STORAGE_TABLE_TYPES:
+            output.append("ℹ️ В структуре хранения таблиц объекта нет - объект добавлен после её выгрузки? "
+                          "Обновите storage.json (INIT/sql_loader).")
+            output.append("")
+
+        # ====================================================================
         # СТАНДАРТНЫЕ РЕКВИЗИТЫ
         # ====================================================================
         standard_attributes = obj.get('standard_attributes', [])
@@ -1354,7 +1407,8 @@ def get_object_metadata(
                 dim_type = dim.get('Тип', dim.get('type', ''))
                 dim_comment = dim.get('Комментарий', dim.get('comment', ''))
                 
-                output.append(f"{idx}. **{dim_name}** ({dim_synonym}) — {dim_type}{_field_flags(dim)}")
+                output.append(f"{idx}. **{dim_name}** ({dim_synonym}) — {dim_type}{_field_flags(dim)}"
+                              f"{_storage_col('Измерение', dim_name)}")
                 
                 if dim_comment:
                     output.append(f"   {dim_comment}")
@@ -1376,7 +1430,8 @@ def get_object_metadata(
                 res_type = res.get('Тип', res.get('type', ''))
                 res_comment = res.get('Комментарий', res.get('comment', ''))
                 
-                output.append(f"{idx}. **{res_name}** ({res_synonym}) — {res_type}{_field_flags(res)}")
+                output.append(f"{idx}. **{res_name}** ({res_synonym}) — {res_type}{_field_flags(res)}"
+                              f"{_storage_col('Ресурс', res_name)}")
                 
                 if res_comment:
                     output.append(f"   {res_comment}")
@@ -1422,7 +1477,8 @@ def get_object_metadata(
                 attr_type = attr.get('Тип', attr.get('type', ''))
                 attr_comment = attr.get('Комментарий', attr.get('comment', ''))
                 
-                output.append(f"{idx}. **{attr_name}** ({attr_synonym}) — {attr_type}{_field_flags(attr)}")
+                output.append(f"{idx}. **{attr_name}** ({attr_synonym}) — {attr_type}{_field_flags(attr)}"
+                              f"{_storage_col('Реквизит', attr_name)}")
                 
                 if attr_comment:
                     output.append(f"   {attr_comment}")
@@ -1445,7 +1501,8 @@ def get_object_metadata(
                 ts_attributes = ts.get('Реквизиты', ts.get('attributes', []))
                 
                 # Заголовок табличной части
-                output.append(f"### {ts_idx}. {ts_name}")
+                ts_table = storage_parts.get(f"ТабличнаяЧасть.{ts_name}")
+                output.append(f"### {ts_idx}. {ts_name}" + (f" · `{ts_table}`" if ts_table else ""))
                 
                 if ts_synonym and ts_synonym != ts_name:
                     output.append(f"**Синоним:** {ts_synonym}")
@@ -1466,7 +1523,8 @@ def get_object_metadata(
                         ts_attr_type = ts_attr.get('Тип', ts_attr.get('type', ''))
                         ts_attr_comment = ts_attr.get('Комментарий', ts_attr.get('comment', ''))
                         
-                        output.append(f"{attr_idx}. **{ts_attr_name}** ({ts_attr_synonym}) — {ts_attr_type}{_field_flags(ts_attr)}")
+                        output.append(f"{attr_idx}. **{ts_attr_name}** ({ts_attr_synonym}) — {ts_attr_type}"
+                                      f"{_field_flags(ts_attr)}{_storage_col('Реквизит', ts_attr_name, ts_name)}")
                         
                         if ts_attr_comment:
                             output.append(f"   {ts_attr_comment}")
@@ -2399,6 +2457,11 @@ def diagnose_database(object_name_pattern: str | None = None) -> str:
             except Exception as e:
                 output.append(f"  {coll_name}: не удалось определить дату ({e})")
         output += _index_meta_lines()
+        if STORAGE_ENABLED:
+            output += storage_tools.status_lines(qdrant_client)
+        else:
+            output.append(f"  Структуры хранения ({COLLECTION_STORAGE}) нет - объекты 1С сопоставляются с таблицами "
+                          "базы только по представлениям снимка SQL (INIT/sql_loader, load_storage.py).")
 
         output.append("\n=== СПИСОК ОБЪЕКТОВ ===\n")
 
@@ -4069,8 +4132,9 @@ def find_sql_usage(name: str | None = None, object_name: str | None = None, limi
     Args:
         name: имя объекта SQL без схемы (ИмяПроцедуры, udf_ИмяФункции, ИмяТаблицы) - ищется как есть;
               "Префикс_*" - вызовы с именем, собранным из этого префикса. Можно имя объекта 1С (Номенклатура,
-              Справочник.Номенклатура) или таблицы базы (_Reference12): если в снимке SQL есть представление
-              этого объекта, ищутся оно, таблицы его табличных частей и архивные таблицы; если нет - имя как есть
+              Справочник.Номенклатура) или таблицы базы (_Reference12): ищутся таблицы объекта в базе
+              (_Reference12 и таблицы ТЧ - по структуре хранения) и его представления, таблицы ТЧ и архивы
+              из снимка SQL. Для представления над таблицей 1С ищется и сама таблица.
         object_name: только в этом объекте 1С
         limit: сколько строк (или объектов SQL в сводке) показать
 
@@ -4238,37 +4302,46 @@ def _find_sql_usage(name: str | None, extra: List[str], object_name: str | None,
 
 
 def _resolve_sql_name(raw: str) -> tuple:
-    """find_sql_usage: имена в SQL для имени объекта 1С или таблицы базы - по объектам снимка SQL.
+    """find_sql_usage: имена в SQL для имени объекта 1С, таблицы базы или представления.
 
-    Имя по шаблону SQL_TABLE_NAME_PATTERN - только кандидат: подставляется, если такое представление есть
-    в снимке. ([имена], "") - имя уже SQL-имя или сопоставить нечего; ([представление, таблицы ТЧ и архивы],
-    пояснение) - сопоставлено однозначно; ([raw], пояснение) - объект 1С есть, представления в снимке нет;
-    (None, список вариантов) - несколько объектов 1С с представлениями."""
+    Источники: структура хранения (таблицы объекта: _InfoRg326, таблицы ТЧ) и снимок SQL (представления
+    объекта по шаблону SQL_TABLE_NAME_PATTERN, архивы, производные представления). ([имена], "") - искать имя
+    как есть; ([основное, ...остальные], пояснение) - сопоставлено; (None, список вариантов) - несколько объектов."""
     raw = (raw or "").strip()
-    if not SQL_TABLE_NAME_PATTERN or not SQL_ENABLED:
+    if not (SQL_ENABLED or STORAGE_ENABLED):
         return [raw], ""
     candidates, prefix = [], "объект 1С "
     head, _, tail = raw.partition(".")
     if tail and head in sql_tools.SQL_KIND_PREFIXES:  # РегистрСведений.ТоварРезерв
-        if not _object_exists(head, tail):
+        in_storage = STORAGE_ENABLED and bool(storage_tools.index(qdrant_client)["by_object"].get(raw))
+        if not (_object_exists(head, tail) or in_storage):
             return [tail], f"ℹ️ Объекта 1С {head}.{tail} в конфигурации нет - ниже поиск по имени «{tail}» как есть."
         candidates = [(head, tail)]
     else:
         name = sql_tools.object_name(raw) or raw
-        if sql_tools.find(qdrant_client, name):
-            return [raw], ""
-        if re.match(r"^_[A-Za-z]+\d+", name):  # _InfoRg345 -> объект 1С по представлению над таблицей
-            views = [o["name"] for o in sql_tools.objects(qdrant_client)["items"]
-                     if ((o.get("table_1c") or {}).get("db_table") or "").lower() == name.lower()
-                     and not o.get("copy_of")]
-            mapped = {m[:2] for m in (sql_tools.object_for_view(v, _object_exists) for v in views)
-                      if m and not m[2] and _object_exists(m[0], m[1])}
-            if len(mapped) != 1:
-                if len(views) == 1:
-                    return views, f"ℹ️ «{name}» - таблица 1С в базе; представление над ней в снимке SQL: «{views[0]}»."
-                return [raw], ""
-            candidates = list(mapped)
-            prefix = "таблица в базе объекта 1С "
+        snap = sql_tools.find(qdrant_client, name) if SQL_ENABLED else None
+        if snap:  # объект снимка: представление над таблицей 1С - ещё и сама таблица
+            return _resolve_snapshot_view(raw, snap)
+        if re.match(r"^_[A-Za-z]+\d+", name):  # _InfoRg326 -> объект 1С
+            info = storage_tools.table_info(qdrant_client, name) if STORAGE_ENABLED else None
+            if info and info.get("object_type") and info.get("object_name"):
+                candidates = [(info["object_type"], info["object_name"])]
+                prefix = "таблица в базе объекта 1С "
+            elif SQL_ENABLED and SQL_TABLE_NAME_PATTERN:  # без структуры - по представлению над таблицей
+                views = [o["name"] for o in sql_tools.objects(qdrant_client)["items"]
+                         if ((o.get("table_1c") or {}).get("db_table") or "").lower() == name.lower()
+                         and not o.get("copy_of")]
+                mapped = {m[:2] for m in (sql_tools.object_for_view(v, _object_exists) for v in views)
+                          if m and not m[2] and _object_exists(m[0], m[1])}
+                if len(mapped) != 1:
+                    if len(views) == 1:
+                        return views, f"ℹ️ «{name}» - таблица 1С в базе; представление над ней в снимке SQL: «{views[0]}»."
+                    return [raw], ""
+                candidates = list(mapped)
+                prefix = "таблица в базе объекта 1С "
+            else:
+                return [raw], ("" if not STORAGE_ENABLED else
+                               f"ℹ️ Таблицы «{name}» в структуре хранения нет - ищется имя как есть.")
         else:
             candidates = [(o.get("object_type"), o.get("object_name"))
                           for o in _name_index(COLLECTION_OBJECTS, ["object_type", "object_name"])
@@ -4276,26 +4349,69 @@ def _resolve_sql_name(raw: str) -> tuple:
                           and o.get("object_type") in sql_tools.SQL_KIND_PREFIXES]
     if not candidates:
         return [raw], ""
-    found = [(t, n, sql_tools.object_tables(qdrant_client, t, n, _object_exists)) for t, n in candidates]
-    with_sql = [(t, n, tables) for t, n, tables in found if sql_tools.object_table_names(tables)]
-    if not with_sql:
-        objs = ", ".join(f"{t}.{n}" for t, n, _ in found)
-        return [raw], (f"ℹ️ «{raw}» - {prefix}{objs}; представлений и таблиц этого объекта в снимке SQL "
-                       f"нет - ниже поиск по имени «{raw}» как есть.")
-    if len(with_sql) > 1:
-        return None, (f"«{raw}» - несколько объектов 1С с представлениями в снимке SQL; укажите имя:\n"
-                      + "\n".join(f"   {t}.{n} → find_sql_usage(\"{tables['main'] or sql_tools.object_table_names(tables)[0]}\")"
-                                  for t, n, tables in with_sql))
-    t, n, tables = with_sql[0]
-    names = sql_tools.object_table_names(tables)
-    note = (f"ℹ️ «{raw}» - {prefix}{t}.{n}; в снимке SQL: "
-            + ("" if tables["main"] else "представления объекта нет; ")
-            + "; ".join(sql_tools.describe_object_tables(tables)) + ". Ищутся все эти имена.")
+    found = []
+    for t, n in candidates:
+        tables = (sql_tools.object_tables(qdrant_client, t, n, _object_exists) if SQL_ENABLED
+                  else {"main": None, "parts": [], "archive": [], "other": [], "db_table": None, "db_tables": [],
+                        "derived": []})
+        db = ([x["db_table"] for x in storage_tools.object_tables(qdrant_client, t, n, with_fields=False)]
+              if STORAGE_ENABLED else [])
+        names = sql_tools.object_table_names(tables)
+        names += [x for x in db if x.lower() not in {y.lower() for y in names}]
+        found.append((t, n, tables, db, names))
+    with_names = [f for f in found if f[4]]
+    if not with_names:
+        objs = ", ".join(f"{t}.{n}" for t, n, *_ in found)
+        return [raw], (f"ℹ️ «{raw}» - {prefix}{objs}; ни таблиц в структуре хранения, ни представлений в снимке "
+                       f"SQL у него нет - ниже поиск по имени «{raw}» как есть.")
+    if len(with_names) > 1:
+        return None, (f"«{raw}» - несколько объектов 1С; укажите имя:\n"
+                      + "\n".join(f"   {t}.{n} → find_sql_usage(\"{t}.{n}\")" for t, n, *_ in with_names))
+    t, n, tables, db, names = with_names[0]
+    where = []
+    if SQL_ENABLED and sql_tools.object_table_names(tables):
+        where.append("в снимке SQL: " + ("" if tables["main"] else "представления объекта нет; ")
+                     + "; ".join(sql_tools.describe_object_tables(tables)))
+    if db:
+        where.append("таблицы в базе: " + ", ".join(db))
+    note = f"ℹ️ «{raw}» - {prefix}{t}.{n}; " + "; ".join(where) + ". Ищутся все эти имена."
     if tables["derived"]:
         note += (f"\n   Производные представления над теми же данными (ищите отдельно): "
                  f"{', '.join(tables['derived'])}.")
-    note += "\n   Все обращения к объекту из 1С и SQL: find_object_references."
+    if not SQL_ENABLED:
+        note += "\n   Снимка SQL нет: обращения из процедур и представлений базы не проверены."
+    note += f"\n   Все обращения к объекту из 1С и SQL: find_object_references; колонки: get_db_table(\"{t}.{n}\")." \
+        if STORAGE_ENABLED else "\n   Все обращения к объекту из 1С и SQL: find_object_references."
     return names, note
+
+
+def _resolve_snapshot_view(raw: str, snap: Dict[str, Any]) -> tuple:
+    """Имя - объект снимка SQL. Для представления над таблицей 1С ищется и сама таблица (её читают и другие
+    представления мимо этого); объект 1С и остальные его имена - в пояснении, без расширения поиска."""
+    db_table = (snap.get("table_1c") or {}).get("db_table")
+    if not db_table or snap.get("kind") != "view":
+        return [raw], ""
+    obj = None
+    if STORAGE_ENABLED:
+        info = storage_tools.table_info(qdrant_client, db_table)
+        if info and info.get("object_type"):
+            obj = (info["object_type"], info["object_name"], info.get("part") or "")
+    if not obj:
+        mapped = sql_tools.object_for_view(snap["name"], _object_exists)
+        if mapped and _object_exists(mapped[0], mapped[1]):
+            obj = (mapped[0], mapped[1], f"ТабличнаяЧасть.{mapped[2]}" if mapped[2] else "")
+    what = f"{obj[0]}.{obj[1]}" + (f" ({obj[2]})" if obj and obj[2] else "") if obj else "объект 1С не определён"
+    note = f"ℹ️ «{snap['name']}» - представление над таблицей {db_table} ({what}); ищутся оба имени."
+    if obj:
+        others = []
+        if SQL_TABLE_NAME_PATTERN:
+            tables = sql_tools.object_tables(qdrant_client, obj[0], obj[1], _object_exists)
+            others = [x for x in sql_tools.object_table_names(tables) + tables["derived"]
+                      if x.lower() not in (snap["name"].lower(), db_table.lower())]
+        if others:
+            note += f"\n   Другие представления и таблицы объекта в снимке SQL: {', '.join(others)}."
+        note += f"\n   Все обращения к объекту: find_sql_usage(\"{obj[0]}.{obj[1]}\")."
+    return [raw, db_table], note
 
 
 def _sql_usage_section(name: str, extra: List[str] | None = None) -> List[str]:
@@ -4309,6 +4425,8 @@ def _sql_usage_section(name: str, extra: List[str] | None = None) -> List[str]:
         out.append(f"   {sql_tools.kind_label(obj)} {obj['name']}"
                    + (f" [копия {obj['copy_of']}]" if obj.get("copy_of") else "")
                    + f" - текст: get_sql_object_code(\"{obj['name']}\")")
+    elif re.match(r"^_[A-Za-z]+\d+", name):
+        out.append(f"   {name} - таблица 1С (в снимок не входит, ищутся обращения к ней).")
     else:
         out.append(f"   ⚠️ Объекта «{name}» в снимке нет (другая база, удалён или переименован).")
     if users:
@@ -4430,6 +4548,119 @@ if SQL_ENABLED:
     tool(search_sql_objects)
 
 
+def _storage_header() -> List[str]:
+    src = storage_tools.source(qdrant_client)
+    label = " ".join(x for x in (src.get("config_name"), src.get("config_version")) if x) or "?"
+    out = [f"🗄️ Структура хранения базы ({label}, выгружена {src.get('generated_at') or '?'} UTC)"]
+    out += [f"⚠️ {w}" for w in storage_tools.warnings(src)]
+    return out + [""]
+
+
+def get_db_table(name: str, include_service: bool = False) -> str:
+    """Таблицы и колонки базы 1С (структура хранения): как объект 1С хранится в SQL и что значит колонка.
+    Используйте перед запросом к данным базы, чтобы взять точные имена таблиц и колонок (не угадывать
+    `_InfoRgNNN` / `_FldNNN`), и чтобы расшифровать результат или текст SQL с такими именами.
+
+    Ответ: таблица (основная, табличные части), колонки с именами 1С (реквизит, измерение, ресурс, общий
+    реквизит, стандартное поле), части составного типа (`_TYPE`, `_RTRef`, `_RRRef`), индексы, код типа для
+    `_RTRef`, подсказки для запросов (связь ТЧ с шапкой, перечисления, даты).
+
+    Args:
+        name: объект 1С ("РегистрСведений.Товары", "Справочник.ТипыТоваров", просто "Товары"),
+              табличная часть ("Справочник.ТипыТоваров.ФирмыЗакупки"), таблица базы ("_InfoRg326",
+              "_Reference21_VT203"), колонка ("_Fld338", "_Fld344" - все её части) или код типа из `_RTRef`
+              ("0x00000025")
+        include_service: показать и служебные таблицы объекта (настройки, предопределённые данные...)
+
+    Examples:
+        get_db_table("РегистрСведений.Товары")
+        get_db_table("_InfoRg326")
+        get_db_table("_Fld338")
+    """
+    try:
+        raw = (name or "").strip()
+        if not raw:
+            return "Укажите объект 1С, таблицу (_InfoRg326), колонку (_Fld338) или код типа (0x00000025)."
+        if re.match(r"^\[?dbo\]?\s*\.", raw, re.IGNORECASE):
+            raw = sql_tools.object_name(raw) or raw
+        raw = raw.strip("[]")
+        out = _storage_header()
+
+        if re.fullmatch(r"0x[0-9A-Fa-f]{1,8}", raw):  # код типа из _RTRef
+            t = storage_tools.table_by_ref_code(qdrant_client, int(raw, 16))
+            if not t:
+                return "\n".join(out + [f"Таблицы с кодом типа {raw} ({int(raw, 16)}) в структуре хранения нет."])
+            out += storage_tools.format_table(t) + [""] + storage_tools.query_hints([t])
+            return "\n".join(out)
+
+        if storage_tools.FIELD_RE.match(raw):  # колонка (_Fld338 похоже и на имя таблицы - проверяется первой)
+            tables = storage_tools.tables_with_field(qdrant_client, raw)
+            if not tables:
+                return "\n".join(out + [f"Колонки {raw} в структуре хранения нет (другая база или реквизит удалён)."])
+            base = raw.lower()
+            hl = {f["db"].lower() for t in tables for f in t.get("fields") or []
+                  if f["db"].lower() == base or re.fullmatch(re.escape(base) + r"(rref|_\w+)?", f["db"].lower())}
+            if len(tables) <= 3:
+                for t in tables:
+                    out += storage_tools.format_table(t, hl) + [""]
+                return "\n".join(out + storage_tools.query_hints(tables))
+            first = next(f for f in tables[0]["fields"] if f["db"].lower() in hl)
+            out.append(f"Колонка {raw}: {first.get('name') or '—'} ({first.get('attr_kind') or 'служебное'}; "
+                       f"{first.get('metadata') or ''}) - в {len(tables)} таблицах:")
+            out += [f"- `{t['db_table']}` — {t.get('table_name') or t.get('metadata')}" for t in tables]
+            out.append("Колонки таблицы: get_db_table(\"_ИмяТаблицы\")")
+            return "\n".join(out)
+
+        if storage_tools.TABLE_RE.match(raw):  # таблица базы
+            t = storage_tools.table(qdrant_client, raw)
+            if not t:
+                hint = (f" В снимке SQL: get_sql_object_code(\"{raw}\")." if SQL_ENABLED and
+                        sql_tools.find(qdrant_client, raw) else "")
+                return "\n".join(out + [f"Таблицы {raw} в структуре хранения нет (другая база, объект удалён "
+                                         f"или это не таблица 1С).{hint}"])
+            out += storage_tools.format_table(t) + [""] + storage_tools.query_hints([t])
+            if t.get("object_key"):
+                out.append(f"Все таблицы объекта: get_db_table(\"{t['object_key']}\")")
+            return "\n".join(out)
+
+        # объект 1С: Вид.Имя[.ТабличнаяЧасть] или просто Имя
+        parts = raw.split(".")
+        if len(parts) >= 2 and parts[0] in STORAGE_TABLE_TYPES:
+            keys, ts = [f"{parts[0]}.{parts[1]}"], ".".join(parts[2:])
+        else:
+            keys, ts = storage_tools.object_keys_by_name(qdrant_client, parts[0]), ".".join(parts[1:])
+        if not keys:
+            return "\n".join(out + [f"Объекта «{raw}» в структуре хранения нет. Имя объекта - "
+                                     f"search_1c_objects; таблицы базы называются _InfoRgNNN, _ReferenceNNN..."])
+        if len(keys) > 1:
+            return "\n".join(out + [f"«{raw}» - несколько объектов, уточните:"]
+                             + [f"- get_db_table(\"{k}\")" for k in keys])
+        object_type, object_name = keys[0].split(".", 1)
+        tables = storage_tools.object_tables(qdrant_client, object_type, object_name, include_service)
+        if ts:
+            ts_part = ts if ts.startswith("ТабличнаяЧасть.") else f"ТабличнаяЧасть.{ts}"
+            tables = [t for t in tables if t.get("part") == ts_part]
+        if not tables:
+            return "\n".join(out + [f"Таблиц «{raw}» в структуре хранения нет."])
+        for t in tables:
+            out += storage_tools.format_table(t) + [""]
+        if not include_service:
+            service = [t for t in storage_tools.object_tables(qdrant_client, object_type, object_name, True, False)
+                       if t.get("service")]
+            if service:
+                out.append("Служебные таблицы (include_service=True): "
+                           + ", ".join(f"`{t['db_table']}` ({t.get('purpose')})" for t in service))
+        out += storage_tools.query_hints(tables)
+        return "\n".join(out)
+    except Exception as e:
+        logger.exception("get_db_table")
+        return f"❌ Ошибка чтения структуры хранения: {e}"
+
+
+if STORAGE_ENABLED:
+    tool(get_db_table)
+
+
 # ========================================
 # Встроенная справка конфигурации (этап 5Б)
 # ========================================
@@ -4493,16 +4724,27 @@ def _sql_object_section(object_type: str, object_name: str) -> List[str]:
         return []
     tables = sql_tools.object_tables(qdrant_client, object_type, object_name, _object_exists)
     own = sql_tools.object_table_names(tables)
-    if not own:
+    # Таблицы объекта в базе (структура хранения) - процедуры без представлений обращаются к ним напрямую
+    db = ([t["db_table"] for t in storage_tools.object_tables(qdrant_client, object_type, object_name,
+                                                              with_fields=False)] if STORAGE_ENABLED else [])
+    if not own and not db:
         return []
-    out = [f"## SQL-объекты базы ({sql_tools.snapshot_line(qdrant_client)})", "",
-           "Объект в снимке SQL: " + "; ".join(sql_tools.describe_object_tables(tables)), ""]
+    out = [f"## SQL-объекты базы ({sql_tools.snapshot_line(qdrant_client)})", ""]
+    if own:
+        out.append("Объект в снимке SQL: " + "; ".join(sql_tools.describe_object_tables(tables)))
+    if db:
+        out.append("Таблицы объекта в базе: " + ", ".join(db))
+    out.append("")
     if tables["derived"]:
         out += ["Производные представления над теми же данными: " + ", ".join(tables["derived"]), ""]
     any_users = False
     own_lower = {t.lower() for t in own}
-    # Службовые таблицы (_InfoRg345) - на случай редкого обращения к ним мимо представления
-    for t in own + tables["derived"] + tables["db_tables"]:
+    targets = []
+    # Таблицы 1С (_InfoRg345) - процедуры и представления, обращающиеся к ним мимо представления объекта
+    for t in own + tables["derived"] + tables["db_tables"] + db:
+        if t.lower() not in {x.lower() for x in targets}:
+            targets.append(t)
+    for t in targets:
         users = [(o, rel) for o, rel in sql_tools.users_of(qdrant_client, t)
                  if o["name"].lower() not in own_lower and o["name"] not in tables["derived"]]
         if users:

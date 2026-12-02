@@ -97,6 +97,9 @@ services:
       - COLLECTION_SQL=1c_sql_objects
       # SQL-об'єкти бази (INIT/sql_loader): auto - якщо колекція є і не порожня; on; off
       - SQL_INDEX=${SQL_INDEX:-auto}
+      # Структура хранения бази 1С (INIT/sql_loader load_storage.py, аліас): auto - якщо є і не порожня; on; off
+      - COLLECTION_STORAGE=1c_db_storage
+      - STORAGE_INDEX=${STORAGE_INDEX:-auto}
       # Встроенная справка конфигурации (loader из help.json парсера): auto - если коллекция есть и не пуста; on; off
       - COLLECTION_HELP=1c_help
       - HELP_INDEX=${HELP_INDEX:-auto}

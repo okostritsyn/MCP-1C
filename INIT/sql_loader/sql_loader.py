@@ -191,11 +191,12 @@ def main():
         "2) `python parse_sql.py in_sql/WMS --name WMS` → `out_sql/WMS/sql_structure.json`.\n\n"
         "**storage.json** - обработка `ПолучениеСтруктуриБДВФайл.epf` (вкладка «Структура хранения») → `in_sql/WMS/storage.json`.")
 
-    tab_sql, tab_storage = st.tabs(["SQL-объекты", "Структура хранения"])
-    with tab_sql:
-        sql_objects_tab()
+    # Структура хранения есть у любой базы 1С, собственные SQL-объекты - не всегда
+    tab_storage, tab_sql = st.tabs(["Структура хранения", "SQL-объекты"])
     with tab_storage:
         storage_tab()
+    with tab_sql:
+        sql_objects_tab()
 
 
 main()

@@ -814,13 +814,25 @@ class EmbeddingBatcher:
         if verbose:
             st.info(f"📦 Обработка {len(self.texts)} текстов в {total_batches} батчах (размер батча: {self.batch_size})")
 
+        # Живая строка прогресса в UI (обновляется на месте, не засоряет страницу).
+        # Вызовы st.* здесь также дают Streamlit остановить этот запуск при rerun -
+        # иначе после переподключения браузера старый запуск шёл параллельно с новым.
+        live_status = st.empty()
+        process_start_time = time.time()
+        last_batch_info = ""
+        recent_batch_times: List[float] = []
+
         for batch_idx in range(total_batches):
             start_idx = batch_idx * self.batch_size
             end_idx = min(start_idx + self.batch_size, len(self.texts))
-            
+
             batch_texts = self.texts[start_idx:end_idx]
             batch_start_time = time.time()
-            
+
+            live_status.info(
+                f"🧠 Эмбеддинги: батч {batch_idx + 1}/{total_batches} "
+                f"({start_idx}/{len(self.texts)} текстов){last_batch_info}"
+            )
             if verbose:
                 st.write(f"⏳ Обработка батча {batch_idx + 1}/{total_batches} ({len(batch_texts)} текстов)...")
 
@@ -835,10 +847,22 @@ class EmbeddingBatcher:
             if verbose:
                 st.success(f"✅ Батч {batch_idx + 1}/{total_batches} обработан за {batch_time:.1f}с")
 
+            # ETA по последним батчам: батчи из кэша сервиса (после продолжения) идут за секунды
+            recent_batch_times = (recent_batch_times + [batch_time])[-5:]
+            avg = sum(recent_batch_times) / len(recent_batch_times)
+            eta_min = avg * (total_batches - batch_idx - 1) / 60
+            last_batch_info = (
+                f" · предыдущий батч {batch_time:.0f} с · осталось ~{eta_min:.0f} мин"
+            )
+
             # Прогресс
             if progress_callback:
                 progress_callback(end_idx, len(self.texts))
-        
+
+        live_status.success(
+            f"✅ Эмбеддинги: {len(self.texts)} текстов в {total_batches} батчах "
+            f"за {(time.time() - process_start_time) / 60:.1f} мин"
+        )
         return all_embeddings
     
     def get_embeddings_by_meta(self, embeddings: List[List[float]], 

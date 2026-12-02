@@ -111,6 +111,12 @@ services:
       - EMBEDDING_SERVICE_URL=http://embedding-service:5000
       - COLLECTION_SQL=1c_sql_objects
       - EMBEDDING_BATCH_SIZE=50
+      # Структура хранения базы 1С (storage.json); индекс конфигурации - только для проверок
+      - COLLECTION_STORAGE=1c_db_storage
+      - STORAGE_MATCH_MIN=0.9
+      - STORAGE_KEEP_PREVIOUS=1
+      - COLLECTION_OBJECTS=1c_objects_meta
+      - COLLECTION_META=1c_meta
     volumes:
       - ./sql_loader:/app
     networks:

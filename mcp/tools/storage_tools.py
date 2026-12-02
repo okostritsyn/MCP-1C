@@ -21,7 +21,14 @@ from config import COLLECTION_STORAGE, STORAGE_INDEX
 SOURCE_CHECK_SECONDS = 60  # как часто сверять source.loaded_at (новая загрузка -> индекс перечитывается)
 DATA_PURPOSES = ("Основная", "ТабличнаяЧасть")
 PART_LABELS = {"type": "тип значения", "ref_type": "вид ссылки (код типа)", "ref": "ссылка", "number": "число",
-               "string": "строка", "date": "дата", "bool": "булево", "binary": "двоичные данные"}
+               "string": "строка", "date": "дата", "bool": "булево", "binary": "двоичные данные",
+               "storage": "хранилище значения", "uuid": "уникальный идентификатор"}
+# Части составного поля -> код `_TYPE` (`0x01` Неопределено - всегда)
+TYPE_CODES = (("_L", "`0x02` Булево (`_L`)"), ("_N", "`0x03` Число (`_N`)"), ("_T", "`0x04` Дата (`_T`)"),
+              ("_S", "`0x05` Строка (`_S`)"), ("_RTRef", "`0x08` Ссылка (`_RTRef` + `_RRRef`)"))
+# Стандартные поля, вид которых известен без метаданных
+STANDARD_KINDS = {"_marked": "bool", "_posted": "bool", "_folder": "bool", "_active": "bool",
+                  "_period": "date", "_date_time": "date"}
 TABLE_RE = re.compile(r"^_[A-Za-z]+\d+(?:_VT\d+)?$")
 FIELD_RE = re.compile(r"^_Fld\d+", re.IGNORECASE)
 # Суффиксы колонок поля (простое, ссылка, части составного типа) - для поиска по «_Fld344»
@@ -175,8 +182,10 @@ def table_title(t: Dict[str, Any]) -> str:
     return f"`{t['db_table']}` — {what} ({purpose}{code})"
 
 
-def format_table(t: Dict[str, Any], highlight: Optional[set] = None) -> List[str]:
-    """Колонки таблицы с именами 1С; части составного поля - одной строкой."""
+def format_table(t: Dict[str, Any], highlight: Optional[set] = None,
+                 types: Optional[Dict[str, str]] = None) -> List[str]:
+    """Колонки таблицы с именами 1С; части составного поля - одной строкой; у простых - вид значения
+    (по metadata_types)."""
     out = [f"### {table_title(t)}"]
     if t.get("metadata") and t.get("metadata") != t.get("table_name"):
         out.append(f"Метаданные: {t['metadata']}")
@@ -198,7 +207,8 @@ def format_table(t: Dict[str, Any], highlight: Optional[set] = None) -> List[str
             parts = ", ".join(f"`{x['db']}` {PART_LABELS.get(x.get('part'), x.get('part') or '')}" for x in g)
             out.append(f"- {name} ({kind}, составной тип): {parts}{mark}")
         else:
-            part = f" — {PART_LABELS[f['part']]}" if f.get("part") in ("ref",) and f["db"] != "_IDRRef" else ""
+            value = field_kind(f, types) if f["db"] != "_IDRRef" else ""
+            part = f" — {PART_LABELS[value]}" if value in PART_LABELS else ""
             out.append(f"- `{f['db']}` → {name} ({kind}){part}{mark}")
     if t.get("indexes"):
         out.append("Индексы: " + "; ".join(f"{i['name']} ({', '.join(i.get('fields') or [])})"
@@ -206,24 +216,132 @@ def format_table(t: Dict[str, Any], highlight: Optional[set] = None) -> List[str
     return out
 
 
-def query_hints(tables: List[Dict[str, Any]]) -> List[str]:
-    """Подсказки для запросов к таблицам 1С (только относящиеся к показанным таблицам)."""
+def value_kind(type_1c: Any) -> str:
+    """Вид значения по типу реквизита из метаданных ("Логический", "Дата/Время", "Справочник.X", "Строка, Число")."""
+    t = str(type_1c or "").strip()
+    if not t:
+        return ""
+    if "," in t:
+        return "composite"
+    if t in ("Логический", "Булево"):
+        return "bool"
+    if t.startswith(("Дата", "Время")):
+        return "date"
+    if t == "Число":
+        return "number"
+    if t == "Строка":
+        return "string"
+    if t == "ХранилищеЗначения":
+        return "storage"
+    if t == "УникальныйИдентификатор":
+        return "uuid"
+    return "ref" if "." in t or t.endswith("Ref") else ""
+
+
+def metadata_types(get_object, tables: List[Dict[str, Any]]) -> Dict[str, str]:
+    """Путь метаданных колонки (`Документ.Волна.Реквизит.КвоКонт`) -> тип реквизита из описания объекта.
+
+    get_object(object_type, object_name) -> payload коллекции объектов (attributes, tabular_sections,
+    register_info, properties). Нужен для простых колонок `_FldNNN`: по имени колонки вид не виден.
+    """
+    result: Dict[str, str] = {}
+    objects = {tuple(f["metadata"].split(".")[:2]) for t in tables for f in t.get("fields") or []
+               if f.get("metadata") and not f.get("part") and f["metadata"].count(".") >= 1}
+    for key in objects:
+        obj = get_object(*key) or {}
+        base = ".".join(key)
+
+        def add(path: str, items: Any) -> None:
+            for a in items or []:
+                if isinstance(a, dict) and a.get("Имя"):
+                    result[f"{path}.{a['Имя']}"] = a.get("Тип", "")
+
+        add(f"{base}.Реквизит", obj.get("attributes"))
+        reg = obj.get("register_info") if isinstance(obj.get("register_info"), dict) else {}
+        add(f"{base}.Измерение", reg.get("dimensions"))
+        add(f"{base}.Ресурс", reg.get("resources"))
+        for ts in obj.get("tabular_sections") or []:
+            if isinstance(ts, dict) and ts.get("Имя"):
+                add(f"{base}.ТабличнаяЧасть.{ts['Имя']}.Реквизит", ts.get("Реквизиты") or ts.get("attributes"))
+        props = obj.get("properties") if isinstance(obj.get("properties"), dict) else {}
+        if props.get("Тип"):  # общий реквизит, константа: тип - свойство самого объекта
+            result[base] = props["Тип"]
+    return result
+
+
+def field_kind(f: Dict[str, Any], types: Optional[Dict[str, str]] = None) -> str:
+    """Вид значения колонки: часть составного / ссылка (по суффиксу), стандартное поле, тип из метаданных."""
+    if f.get("part"):
+        return f["part"]
+    kind = STANDARD_KINDS.get(f["db"].lower())
+    if kind:
+        return kind
+    kind = value_kind((types or {}).get(f.get("metadata") or ""))
+    return "" if kind in ("composite", "ref") else kind
+
+
+def _cols(names: List[str], limit: int = 6) -> str:
+    shown = ", ".join(f"`{n}`" for n in names[:limit])
+    return shown + (f" и ещё {len(names) - limit}" if len(names) > limit else "")
+
+
+def query_hints(tables: List[Dict[str, Any]], types: Optional[Dict[str, str]] = None) -> List[str]:
+    """Подсказки для запросов к таблицам 1С - угоды платформы, только относящиеся к показанным таблицам.
+
+    types - результат metadata_types (вид простых колонок `_FldNNN`); без него булево и даты в простых
+    реквизитах не распознаются.
+    """
     hints = []
-    names = {f["db"] for t in tables for f in t.get("fields") or []}
+    fields = [f for t in tables for f in t.get("fields") or []]
+    names = {f["db"] for f in fields}
+    by_kind: Dict[str, List[str]] = {}
+    for f in fields:
+        kind = field_kind(f, types)
+        if kind and f["db"] not in by_kind.setdefault(kind, []):
+            by_kind[kind].append(f["db"])
+
     if any(t.get("purpose") == "ТабличнаяЧасть" for t in tables):
         hints.append("строки ТЧ связаны с шапкой: `<таблица ТЧ>.<Основная>_IDRRef = <Основная>._IDRRef`, "
                      "порядок - `_LineNoNNN`")
-    if any(n.endswith("_RTRef") for n in names):
-        hints.append("составное поле: `_TYPE` = 0x08 - ссылка; `_RTRef` - код типа → таблица "
-                     "(get_db_table(\"0x0000NNNN\")), `_RRRef` - ссылка (= `_IDRRef` той таблицы)")
+    if any(n == "_IDRRef" or n.endswith("RRef") for n in names):
+        hints.append("ссылка - `binary(16)`. Навигационная ссылка `e1cib/data/...?ref=<32 hex>` - это `_IDRRef` "
+                     "как есть: `WHERE _IDRRef = 0x<hex>`, вывод - `CONVERT(char(32), _IDRRef, 2)`. "
+                     "GUID (`Ссылка.УникальныйИдентификатор()`, логи, обмен) - байты переставлены: при "
+                     "`h = CONVERT(char(32), _IDRRef, 2)` GUID = `LOWER(SUBSTRING(h,25,8)+'-'+SUBSTRING(h,21,4)+'-'"
+                     "+SUBSTRING(h,17,4)+'-'+SUBSTRING(h,1,4)+'-'+SUBSTRING(h,5,12))`; обратно (GUID `g` → ссылка) - "
+                     "`CONVERT(binary(16), SUBSTRING(g,20,4)+SUBSTRING(g,25,12)+SUBSTRING(g,15,4)+SUBSTRING(g,10,4)"
+                     "+SUBSTRING(g,1,8), 2)`. Пустая ссылка - `0x00000000000000000000000000000000`")
+    prefixes = {n[:-len("_TYPE")] for n in names if n.endswith("_TYPE")}
+    if prefixes:
+        present = {n[len(p):] for p in prefixes for n in names if n.startswith(p + "_")}
+        codes = ["`0x01` Неопределено"] + [label for suffix, label in TYPE_CODES if suffix in present]
+        hint = "составное поле: `_TYPE` - вид значения: " + ", ".join(codes) + "; значение - в колонке своей части"
+        if "_RTRef" in present:
+            hint += ("; `_RTRef` - код типа → таблица (get_db_table(\"0x0000NNNN\")), `_RRRef` - ссылка "
+                     "(= `_IDRRef` той таблицы); `_TYPE = 0x00` при заполненном `_RTRef` - смотрите `_RTRef`")
+        hints.append(hint)
     if "_EnumOrder" in names:
         hints.append("значение перечисления: поле-ссылка = `_IDRRef` таблицы перечисления; номер - `_EnumOrder` "
                      "(порядок значений - get_object_metadata(\"Перечисление\", ...))")
-    if names & {"_Marked", "_Posted"}:
-        hints.append("`_Marked` - пометка удаления, `_Posted` - проведён (0x01 = Истина)")
-    if names & {"_Period", "_Date_Time"} or any(f.get("part") == "date" for t in tables for f in t.get("fields") or []):
-        hints.append("даты в базе 1С на MS SQL обычно хранятся со смещением +2000 лет (2026 → 4026), "
-                     "пустая дата - 2001-01-01; проверьте по данным")
+    if by_kind.get("bool"):
+        hint = f"булево - `binary(1)`: `0x01` Истина, `0x00` Ложь ({_cols(by_kind['bool'])})"
+        if "_Marked" in names:
+            hint += "; `_Marked` - пометка удаления"
+        if "_Posted" in names:
+            hint += "; `_Posted` - проведён"
+        if "_Folder" in names:
+            hint += "; `_Folder` наоборот: `0x00` - группа, `0x01` - элемент"
+        hints.append(hint)
+    if by_kind.get("date"):
+        hints.append(f"даты ({_cols(by_kind['date'])}): в базе со смещением дат год = реальный + 2000 "
+                     "(2026 → 4026), пустая дата - `2001-01-01`; есть ли смещение - по данным "
+                     "(`SELECT TOP 1` даты: год > 3000 - есть). Фильтр - `>= DATEADD(year, 2000, '2026-10-01')`, "
+                     "вывод - `DATEADD(year, -2000, <дата>)`; без смещения пустая дата - минимальное значение колонки")
+    if by_kind.get("string"):
+        hints.append(f"строки ({_cols(by_kind['string'])}) - `nvarchar` или `nchar` (дополнен пробелами: `RTRIM`, "
+                     "`LIKE`); литералы с кириллицей - `N'...'`")
+    if by_kind.get("storage"):
+        hints.append(f"хранилище значения ({_cols(by_kind['storage'])}) - сжатые данные платформы, в SQL не читаются")
     return [f"💡 {h}" for h in hints]
 
 

@@ -1370,7 +1370,8 @@ def get_object_metadata(
             if common:
                 output.append("- Общие реквизиты: " + ", ".join(
                     f"{n} {storage_tools.column_label(cols)}" for n, cols in common.items()))
-            output.append(f"Колонки реквизитов - после типа (` · _Fld…`); все колонки, стандартные поля и индексы: "
+            output.append(f"Колонки реквизитов - после типа (` · _Fld…`); все колонки, стандартные поля, индексы и "
+                          f"угоды 1С для запроса (ссылка и GUID, `_TYPE`, булево, даты +2000): "
                           f"get_db_table(\"{object_type}.{object_name}\")")
             output.append("")
         elif STORAGE_ENABLED and object_type in STORAGE_TABLE_TYPES:
@@ -4556,6 +4557,15 @@ def _storage_header() -> List[str]:
     return out + [""]
 
 
+def _storage_types(tables: List[Dict[str, Any]]) -> Dict[str, str]:
+    """Типы реквизитов для простых колонок `_FldNNN` (вид значения в колонках и подсказках get_db_table)."""
+    try:
+        return storage_tools.metadata_types(get_object_by_name, tables)
+    except Exception:
+        logger.exception("storage types")
+        return {}
+
+
 def get_db_table(name: str, include_service: bool = False) -> str:
     """Таблицы и колонки базы 1С (структура хранения): как объект 1С хранится в SQL и что значит колонка.
     Используйте перед запросом к данным базы, чтобы взять точные имена таблиц и колонок (не угадывать
@@ -4563,7 +4573,8 @@ def get_db_table(name: str, include_service: bool = False) -> str:
 
     Ответ: таблица (основная, табличные части), колонки с именами 1С (реквизит, измерение, ресурс, общий
     реквизит, стандартное поле), части составного типа (`_TYPE`, `_RTRef`, `_RRRef`), индексы, код типа для
-    `_RTRef`, подсказки для запросов (связь ТЧ с шапкой, перечисления, даты).
+    `_RTRef`, вид значения простых колонок, подсказки для запросов по угодам платформы (ссылка и GUID,
+    коды `_TYPE`, булево `binary(1)`, даты +2000, строки, связь ТЧ с шапкой, перечисления).
 
     Args:
         name: объект 1С ("РегистрСведений.Товары", "Справочник.ТипыТоваров", просто "Товары"),
@@ -4590,7 +4601,8 @@ def get_db_table(name: str, include_service: bool = False) -> str:
             t = storage_tools.table_by_ref_code(qdrant_client, int(raw, 16))
             if not t:
                 return "\n".join(out + [f"Таблицы с кодом типа {raw} ({int(raw, 16)}) в структуре хранения нет."])
-            out += storage_tools.format_table(t) + [""] + storage_tools.query_hints([t])
+            types = _storage_types([t])
+            out += storage_tools.format_table(t, types=types) + [""] + storage_tools.query_hints([t], types)
             return "\n".join(out)
 
         if storage_tools.FIELD_RE.match(raw):  # колонка (_Fld338 похоже и на имя таблицы - проверяется первой)
@@ -4601,9 +4613,10 @@ def get_db_table(name: str, include_service: bool = False) -> str:
             hl = {f["db"].lower() for t in tables for f in t.get("fields") or []
                   if f["db"].lower() == base or re.fullmatch(re.escape(base) + r"(rref|_\w+)?", f["db"].lower())}
             if len(tables) <= 3:
+                types = _storage_types(tables)
                 for t in tables:
-                    out += storage_tools.format_table(t, hl) + [""]
-                return "\n".join(out + storage_tools.query_hints(tables))
+                    out += storage_tools.format_table(t, hl, types) + [""]
+                return "\n".join(out + storage_tools.query_hints(tables, types))
             first = next(f for f in tables[0]["fields"] if f["db"].lower() in hl)
             out.append(f"Колонка {raw}: {first.get('name') or '—'} ({first.get('attr_kind') or 'служебное'}; "
                        f"{first.get('metadata') or ''}) - в {len(tables)} таблицах:")
@@ -4618,7 +4631,8 @@ def get_db_table(name: str, include_service: bool = False) -> str:
                         sql_tools.find(qdrant_client, raw) else "")
                 return "\n".join(out + [f"Таблицы {raw} в структуре хранения нет (другая база, объект удалён "
                                          f"или это не таблица 1С).{hint}"])
-            out += storage_tools.format_table(t) + [""] + storage_tools.query_hints([t])
+            types = _storage_types([t])
+            out += storage_tools.format_table(t, types=types) + [""] + storage_tools.query_hints([t], types)
             if t.get("object_key"):
                 out.append(f"Все таблицы объекта: get_db_table(\"{t['object_key']}\")")
             return "\n".join(out)
@@ -4642,15 +4656,16 @@ def get_db_table(name: str, include_service: bool = False) -> str:
             tables = [t for t in tables if t.get("part") == ts_part]
         if not tables:
             return "\n".join(out + [f"Таблиц «{raw}» в структуре хранения нет."])
+        types = _storage_types(tables)
         for t in tables:
-            out += storage_tools.format_table(t) + [""]
+            out += storage_tools.format_table(t, types=types) + [""]
         if not include_service:
             service = [t for t in storage_tools.object_tables(qdrant_client, object_type, object_name, True, False)
                        if t.get("service")]
             if service:
                 out.append("Служебные таблицы (include_service=True): "
                            + ", ".join(f"`{t['db_table']}` ({t.get('purpose')})" for t in service))
-        out += storage_tools.query_hints(tables)
+        out += storage_tools.query_hints(tables, types)
         return "\n".join(out)
     except Exception as e:
         logger.exception("get_db_table")

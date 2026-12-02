@@ -1169,6 +1169,7 @@ def get_object_metadata(
     - Реквизиты (с типами и комментариями)
     - Табличные части (со всеми реквизитами)
     - Для регистров: ресурсы, измерения, периодичность
+    - Для перечислений: значения с номером _EnumOrder (для расшифровки результата SQL)
     - Информация о модулях и коде
     
     Args:
@@ -1182,6 +1183,7 @@ def get_object_metadata(
         get_object_metadata("Справочник", "Контрагенты")
         get_object_metadata("Документ", "Заказ")
         get_object_metadata("РегистрСведений", "ЦеныНоменклатуры")
+        get_object_metadata("Перечисление", "СтатусыЗаказов")
     """
     try:
         # Получаем объект из Qdrant
@@ -1382,10 +1384,34 @@ def get_object_metadata(
                 output.append("")
         
         # ====================================================================
+        # ЗНАЧЕНИЯ ПЕРЕЧИСЛЕНИЯ (порядок = _EnumOrder в базе)
+        # ====================================================================
+        enum_values = obj.get('enum_values')
+        if enum_values:
+            output.append(f"## 🔢 Значения ({len(enum_values)})")
+            output.append("")
+            output.append("| _EnumOrder | Имя | Синоним | Комментарий |")
+            output.append("|---|---|---|---|")
+            for order, val in enumerate(enum_values):
+                val_name = val.get('Имя', val.get('name', ''))
+                val_synonym = val.get('Синоним', val.get('synonym', '')) or val_name
+                val_comment = val.get('Комментарий', val.get('comment', ''))
+                cells = [str(c).replace("|", "\\|").replace("\n", " ") for c in (val_name, val_synonym, val_comment)]
+                output.append(f"| {order} | " + " | ".join(cells) + " |")
+            output.append("")
+            output.append("ℹ️ В SQL поле-ссылка хранит `_IDRRef` значения; номер значения - `_EnumOrder` в таблице "
+                          "перечисления `_EnumNNN` (порядок как в конфигурации, с 0).")
+            output.append("")
+        elif object_type == "Перечисление" and enum_values is None:
+            output.append("ℹ️ Значений перечисления нет в индексе (загружен до их добавления) - "
+                          "нужен backfill_index.py или перезагрузка объектов.")
+            output.append("")
+
+        # ====================================================================
         # РЕКВИЗИТЫ
         # ====================================================================
         attributes = obj.get('attributes', [])
-        
+
         if attributes:
             output.append(f"## 📝 Реквизиты ({len(attributes)})")
             output.append("")

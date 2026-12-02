@@ -2040,6 +2040,8 @@ def process_objects_chunk_streaming(
                         "standard_attributes": standard_attributes,
                         "attributes": attributes,
                         "tabular_sections": tabular_sections,
+                        # Значения перечисления в порядке выгрузки: индекс в списке = _EnumOrder в базе
+                        "enum_values": metadata.get('Значения', metadata.get('enum_values', [])),
                         # Этап D: реквизиты форм, СКД, регл. задания и подписки
                         "form_attributes": metadata.get('РеквизитыФорм', []),
                         # Этап 5: структура форм (события, элементы, команды, реквизиты), формы по умолчанию
@@ -2550,6 +2552,8 @@ def process_objects_chunk_with_embeddings(
                         "standard_attributes": standard_attributes,
                         "attributes": attributes,
                         "tabular_sections": tabular_sections,
+                        # Значения перечисления в порядке выгрузки: индекс в списке = _EnumOrder в базе
+                        "enum_values": metadata.get('Значения', metadata.get('enum_values', [])),
                         # Этап D: реквизиты форм, СКД, регл. задания и подписки
                         "form_attributes": metadata.get('РеквизитыФорм', []),
                         # Этап 5: структура форм (события, элементы, команды, реквизиты), формы по умолчанию

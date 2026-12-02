@@ -2,6 +2,8 @@
 
   * полный текст модуля в payload 1c_modules_full ("code") - только если код и разбор в архиве
     совпадают с проиндексированными (проверка по content_hash модуля);
+  * значения перечислений в payload 1c_objects_meta ("enum_values", порядок = _EnumOrder) - только
+    если метаданные в архиве совпадают с проиндексированными (проверка по content_hash объекта);
   * keyword payload-индексы (object_type, object_name, module_name, procedure_name, calls_to);
   * служебная точка 1c_meta: имя/версия конфигурации, md5 архива, отпечаток кода, даты.
 
@@ -22,9 +24,9 @@ import zipfile
 from pathlib import Path
 
 from qdrant_client import QdrantClient
-from qdrant_client.models import SetPayloadOperation, SetPayload
+from qdrant_client.models import SetPayloadOperation, SetPayload, Filter, FieldCondition, MatchValue
 
-from config import QDRANT_HOST, QDRANT_PORT, COLLECTION_MODULES
+from config import QDRANT_HOST, QDRANT_PORT, COLLECTION_MODULES, COLLECTION_OBJECTS
 from rag_extras import (ensure_payload_indexes, read_configuration_xml, modules_code_md5, write_index_meta,
                         now_utc)
 
@@ -35,6 +37,56 @@ def module_hash(code: str, payload: dict) -> str:
               it.get('is_export'), it.get('calls_to')]
              for key in ('procedures', 'functions') for it in (payload.get(key) or [])]
     return hashlib.sha256((code + json.dumps(items, ensure_ascii=False, sort_keys=True)).encode('utf-8')).hexdigest()
+
+
+def object_hash(metadata: dict) -> str:
+    """Тот же хеш, что calculate_object_hash в loader.py."""
+    text = json.dumps(metadata, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def backfill_enum_values(client: QdrantClient, z: zipfile.ZipFile, prefix: str) -> list:
+    """Операции записи enum_values (значения перечисления в порядке _EnumOrder) в payload объектов.
+
+    Хеш объекта уже учитывает «Значения», поэтому инкрементальная загрузка loader-а поле не допишет.
+    Пишется только если метаданные в архиве совпадают с проиндексированными (content_hash объекта)."""
+    points, offset = [], None
+    flt = Filter(must=[FieldCondition(key="object_type", match=MatchValue(value="Перечисление"))])
+    while True:
+        batch, offset = client.scroll(COLLECTION_OBJECTS, scroll_filter=flt, limit=200, offset=offset,
+                                      with_vectors=False,
+                                      with_payload=["object_name", "content_hash", "enum_values"])
+        points += batch
+        if offset is None:
+            break
+
+    ops, stats, problems = [], {"ok": 0, "already": 0, "missing": 0, "changed": 0}, []
+    names = set(z.namelist())
+    for pt in points:
+        p = pt.payload or {}
+        rel = f"{prefix}metadata/Перечисление/{p.get('object_name')}.json"
+        if rel not in names:
+            stats["missing"] += 1
+            problems.append(f"нет в архиве: {rel}")
+            continue
+        # как load_object_metadata в loader.py: json.load(encoding='utf-8')
+        metadata = json.loads(z.read(rel).decode("utf-8"))
+        if p.get("content_hash") and object_hash(metadata) != p["content_hash"]:
+            stats["changed"] += 1
+            problems.append(f"метаданные отличаются от индекса: {rel}")
+            continue
+        values = metadata.get("Значения", metadata.get("enum_values", []))
+        if p.get("enum_values") == values:
+            stats["already"] += 1
+            continue
+        stats["ok"] += 1
+        ops.append(SetPayloadOperation(set_payload=SetPayload(payload={"enum_values": values}, points=[pt.id])))
+
+    print(f"Перечислений в индексе: {len(points)}; записать значения: {stats['ok']}, уже есть: "
+          f"{stats['already']}, нет в архиве: {stats['missing']}, отличается: {stats['changed']}")
+    for line in problems[:20]:
+        print("  ⚠", line)
+    return ops
 
 
 def main():
@@ -100,6 +152,8 @@ def main():
         print("  Архив не тот, из которого загружен индекс (или индекс обновлялся позже): для этих модулей "
               "текст не записан. Нужна загрузка loader-ом.")
 
+    enum_ops = backfill_enum_values(client, z, prefix)
+
     build_info = {}
     if prefix + "build_info.json" in names:
         build_info = json.loads(read_text(prefix + "build_info.json"))
@@ -113,6 +167,10 @@ def main():
     for i in range(0, len(ops), 50):
         client.batch_update_points(COLLECTION_MODULES, update_operations=ops[i:i + 50], wait=True)
     print(f"Текст модулей записан: {len(ops)}")
+
+    for i in range(0, len(enum_ops), 50):
+        client.batch_update_points(COLLECTION_OBJECTS, update_operations=enum_ops[i:i + 50], wait=True)
+    print(f"Значения перечислений записаны: {len(enum_ops)}")
 
     ensure_payload_indexes(client)
 

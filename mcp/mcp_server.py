@@ -107,23 +107,51 @@ def _scroll_all(collection: str, fields: List[str] | bool, scroll_filter: Filter
             return points
 
 
+_loaded_at_cache: Dict[str, Any] = {}
+
+
+def _index_loaded_at() -> str | None:
+    """1c_meta.loaded_at - время окончания последней загрузки (пишет загрузчик в конце); проверка раз в 5 с."""
+    if time.time() - _loaded_at_cache.get("time", 0) > 5:
+        try:
+            points = qdrant_client.retrieve(COLLECTION_META, ids=[1], with_payload=["loaded_at"])
+            value = (points[0].payload or {}).get("loaded_at") if points else None
+        except Exception:
+            value = None
+        _loaded_at_cache.update({"time": time.time(), "value": value})
+    return _loaded_at_cache.get("value")
+
+
+def _cache_fresh(cached: Dict[str, Any] | None, loaded_at: str | None, count: Any, ttl: int) -> bool:
+    """Г4: кеш по коллекциям индекса годен, пока не сменилась 1c_meta.loaded_at (новая загрузка закончилась,
+    в том числе инкрементальная с тем же числом точек) и не истёк ttl. Число точек при этом не важно: во время
+    загрузки оно растёт с каждым батчем - отдаётся кеш прошлой загрузки, а не перечитывается коллекция на
+    каждый запрос. Без loaded_at (старый загрузчик) - как раньше: число точек + ttl."""
+    if not cached or time.time() - cached["time"] >= ttl:
+        return False
+    if loaded_at is None:
+        return cached["count"] == count
+    return cached.get("loaded_at") == loaded_at
+
+
 def _name_index(collection: str, fields: List[str]) -> List[Dict[str, Any]]:
-    """Payload-поля всех точек коллекции; кешируется на NAME_INDEX_TTL секунд
-    или до изменения количества точек (переиндексация)."""
+    """Payload-поля всех точек коллекции; кешируется до новой загрузки (1c_meta.loaded_at) или на
+    NAME_INDEX_TTL секунд."""
     try:
         count = qdrant_client.get_collection(collection).points_count
     except Exception:
         count = None
+    loaded_at = _index_loaded_at()
     key = f"{collection}|{','.join(sorted(fields))}"
     cached = _name_index_cache.get(key)
-    if cached and cached["count"] == count and time.time() - cached["time"] < NAME_INDEX_TTL:
+    if _cache_fresh(cached, loaded_at, count, NAME_INDEX_TTL):
         return cached["items"]
     items = []
     for point in _scroll_all(collection, fields):
         payload = dict(point.payload or {})
         payload["_id"] = point.id
         items.append(payload)
-    _name_index_cache[key] = {"count": count, "time": time.time(), "items": items}
+    _name_index_cache[key] = {"count": count, "loaded_at": loaded_at, "time": time.time(), "items": items}
     return items
 
 
@@ -218,11 +246,11 @@ def lexical_procedure_search(query: str, object_type: str | None = None, object_
     for p, name_words, comment_words, object_words in index["entries"]:
         if object_type and p.get("object_type") != object_type:
             continue
-        if object_name and (p.get("object_name") or "").lower() != object_name.lower():
+        if object_name and p.get("object_name") != object_name:  # как фильтр векторного поиска - точно
             continue
         if is_export_only and not p.get("is_export"):
             continue
-        in_name = [st for st in stems if any(w.startswith(st) for w in name_words)]
+        in_name =[st for st in stems if any(w.startswith(st) for w in name_words)]
         in_comment = [st for st in stems if st not in in_name and any(w.startswith(st) for w in comment_words)]
         in_object = [st for st in stems if st not in in_name and st not in in_comment
                      and any(w.startswith(st) for w in object_words)]
@@ -657,37 +685,80 @@ def get_query_embedding(query: str) -> List[float]:
         raise Exception(f"Ошибка получения эмбеддинга: {str(e)}")
 
 
+def _chunks_filter(object_type: str | None, object_name: str | None, module_type: str | None,
+                   chunk_types: List[str] | None) -> Filter | None:
+    conditions = []
+    if object_type:
+        conditions.append(FieldCondition(key="object_type", match=MatchValue(value=object_type)))
+    if object_name:
+        conditions.append(FieldCondition(key="object_name", match=MatchValue(value=object_name)))
+    if module_type:
+        conditions.append(FieldCondition(key="module_type", match=MatchValue(value=module_type)))
+    if chunk_types:
+        conditions.append(FieldCondition(key="chunk_type", match=MatchAny(any=chunk_types)))
+    return Filter(must=conditions) if conditions else None
+
+
 def search_in_chunks(query: str, object_type: str = None, object_name: str = None, module_type: str = None, limit: int = 20,
                      chunk_types: List[str] | None = None):
     """Поиск в чанках кода; chunk_types - только чанки этих типов (procedure_part, full ...)"""
     try:
-        query_embedding = get_query_embedding(query)
-        
-        filter_conditions = []
-        if object_type:
-            filter_conditions.append(FieldCondition(key="object_type", match=MatchValue(value=object_type)))
-        if object_name:
-            filter_conditions.append(FieldCondition(key="object_name", match=MatchValue(value=object_name)))
-        if module_type:
-            filter_conditions.append(FieldCondition(key="module_type", match=MatchValue(value=module_type)))
-        if chunk_types:
-            filter_conditions.append(FieldCondition(key="chunk_type", match=MatchAny(any=chunk_types)))
-        
-        query_filter = Filter(must=filter_conditions) if filter_conditions else None
-        
         results = qdrant_client.query_points(
             collection_name=COLLECTION_CHUNKS,
-            query=query_embedding,
+            query=get_query_embedding(query),
             using="code",
-            query_filter=query_filter,
+            query_filter=_chunks_filter(object_type, object_name, module_type, chunk_types),
             limit=limit,
             with_payload=True
         )
-        
         return results.points
     except Exception as e:
         logger.error(f"Ошибка поиска в чанках: {e}")
         raise
+
+
+_payload_index_cache: Dict[str, Any] = {}
+
+
+def _has_payload_index(collection: str, field: str) -> bool:
+    """Есть ли payload-индекс поля (кеш NAME_INDEX_TTL; индексы создаёт загрузчик в конце загрузки)."""
+    cached = _payload_index_cache.get(collection)
+    if not cached or time.time() - cached["time"] > NAME_INDEX_TTL:
+        try:
+            schema = set((qdrant_client.get_collection(collection).payload_schema or {}).keys())
+        except Exception:
+            schema = set()
+        cached = _payload_index_cache[collection] = {"time": time.time(), "fields": schema}
+    return field in cached["fields"]
+
+
+def _chunk_group_key(pl: Dict[str, Any]) -> tuple:
+    """Ключ группы без поля procedure_key (старый индекс): процедура окна, у чанка модуля - модуль."""
+    return (pl.get("object_type"), pl.get("object_name"), pl.get("module_name"), pl.get("procedure_name") or None)
+
+
+def search_chunk_groups(query: str, object_type: str | None = None, object_name: str | None = None,
+                        module_type: str | None = None, limit: int = 20, chunk_types: List[str] | None = None,
+                        group_size: int = 1) -> List[list]:
+    """Г1: чанки, сгруппированные по процедуре (окна одной процедуры, у чанков модуля - модуль): limit групп по
+    лучшей оценке, в каждой до group_size чанков по убыванию оценки. Длинная процедура с десятками окон не
+    занимает всю выдачу. С полем procedure_key (индекс после A5) - query_points_groups; без него - надвыборка
+    limit * 5 и свёртка."""
+    if _has_payload_index(COLLECTION_CHUNKS, "procedure_key"):
+        try:
+            res = qdrant_client.query_points_groups(
+                collection_name=COLLECTION_CHUNKS, query=get_query_embedding(query), using="code",
+                query_filter=_chunks_filter(object_type, object_name, module_type, chunk_types),
+                group_by="procedure_key", limit=limit, group_size=group_size, with_payload=True)
+            return [list(g.hits) for g in res.groups if g.hits]
+        except Exception as e:
+            logger.warning(f"query_points_groups: {e} - свёртка надвыборки")
+    groups: Dict[tuple, list] = {}
+    for r in search_in_chunks(query, object_type, object_name, module_type, limit * 5, chunk_types):
+        group = groups.setdefault(_chunk_group_key(r.payload or {}), [])
+        if len(group) < group_size:
+            group.append(r)
+    return list(groups.values())[:limit]
 
 
 def search_in_modules(query: str, object_type: str = None, object_name: str = None, 
@@ -802,8 +873,9 @@ def semantic_procedure_hits(query: str, object_type: str | None = None, object_n
         key = _proc_key(r.payload)
         if key not in hits:
             hits[key] = {"key": key, "score": r.score, "payload": r.payload, "window": None}
-    try:
-        windows = search_in_chunks(query, object_type, object_name, None, limit, chunk_types=WINDOW_CHUNK_TYPES)
+    try:  # лучшее окно каждой процедуры (Г1: без группировки одна длинная процедура забирала все места)
+        windows = [g[0] for g in search_chunk_groups(query, object_type, object_name, None, limit,
+                                                     chunk_types=WINDOW_CHUNK_TYPES)]
     except Exception:
         windows = []
     for r in windows:
@@ -2647,20 +2719,22 @@ def search_1c_code(query: str, object_type: str | None = None, object_name: str 
         for r in search_in_procedures(query, object_type, object_name, False, limit * 3):
             if module_type and r.payload.get('module_name') != module_type:
                 continue
-            hits.append(("procedure", r))
-        for r in search_in_chunks(query, object_type, object_name, module_type, limit * 3,
-                                  chunk_types=["procedure_window", "procedure_part", "full"]):
-            hits.append(("chunk", r))
+            hits.append(("procedure", r, []))
+        # Г1: части одной процедуры (окна) и одного модуля (чанки full, они перекрываются) - одной группой:
+        # показывается лучшая часть, остальные - строками
+        for group in search_chunk_groups(query, object_type, object_name, module_type, limit * 3,
+                                         chunk_types=["procedure_window", "procedure_part", "full"], group_size=4):
+            hits.append(("chunk", group[0], group[1:]))
         hits.sort(key=lambda h: -h[1].score)
         shown, seen = [], set()
-        for kind, r in hits:
+        for kind, r, more in hits:
             pl = r.payload
             proc = pl.get('procedure_name')
             key = (pl.get('object_type'), pl.get('object_name'), pl.get('module_name'), proc)
-            if proc and key in seen:
-                continue  # та же процедура уже показана (целиком или другой частью)
+            if key in seen:
+                continue  # та же процедура (модуль) уже показана - целиком или другой частью
             seen.add(key)
-            shown.append((kind, r))
+            shown.append((kind, r, more))
             if len(shown) >= limit:
                 break
 
@@ -2669,7 +2743,7 @@ def search_1c_code(query: str, object_type: str | None = None, object_name: str 
 
         output = [f"Найдено фрагментов кода: {len(shown)}\n"]
 
-        for i, (kind, result) in enumerate(shown, 1):
+        for i, (kind, result, more) in enumerate(shown, 1):
             payload = result.payload
 
             output.append(f"\n{'=' * 60}")
@@ -2695,6 +2769,10 @@ def search_1c_code(query: str, object_type: str | None = None, object_name: str 
                 # Лоадер пишет текст фрагмента в 'code'; 'code_chunk' - старый формат
                 code = payload.get('code') or payload.get('code_chunk') or ''
             output.append(f"Строки: {payload.get('start_line', 0)}-{payload.get('end_line', 0)}")
+            if more:
+                ranges = sorted({(m.payload.get('start_line') or 0, m.payload.get('end_line') or 0) for m in more})
+                output.append("Ещё совпадения в " + ("этой процедуре" if payload.get('procedure_name') else "этом модуле")
+                              + ": строки " + ", ".join(f"{a}-{b}" for a, b in ranges))
 
             if procedures:
                 output.append(f"\nПроцедуры ({len(procedures)}):")
@@ -3793,8 +3871,9 @@ def _code_corpus() -> Dict[str, Any]:
                   qdrant_client.get_collection(COLLECTION_PROCEDURES).points_count)
     except Exception:
         counts = None
+    loaded_at = _index_loaded_at()
     c = _code_corpus_cache
-    if c and c["counts"] == counts and time.time() - c["time"] < CODE_CACHE_TTL:
+    if _cache_fresh({**c, "count": c["counts"]} if c else None, loaded_at, counts, CODE_CACHE_TTL):
         return c
     entries, with_code = [], set()
     for m in _scroll_all(COLLECTION_MODULES, ["object_type", "object_name", "module_name", "code",
@@ -3824,7 +3903,7 @@ def _code_corpus() -> Dict[str, Any]:
     else:
         source = f"полный текст {len(with_code)} модулей"
     c.clear()
-    c.update({"counts": counts, "time": time.time(), "entries": entries, "source": source})
+    c.update({"counts": counts, "loaded_at": loaded_at, "time": time.time(), "entries": entries, "source": source})
     return c
 
 

@@ -685,6 +685,15 @@ def get_query_embedding(query: str) -> List[float]:
         raise Exception(f"Ошибка получения эмбеддинга: {str(e)}")
 
 
+def _semantic_unavailable(tool_name: str, e: Exception,
+                          hint: str = "search_code_text / find_procedure_code") -> str:
+    """Строка ответа, когда семантическая часть поиска упала (сервис эмбеддингов занят загрузкой или недоступен):
+    совпадения по имени остаются в выдаче, а пустая выдача не выглядит как «не найдено»."""
+    logger.warning(f"{tool_name}: поиск по смыслу недоступен: {e}")
+    return (f"⚠️ Поиск по смыслу недоступен ({e}) - показаны только совпадения по имени. "
+            f"Пустая выдача сейчас не значит «нет»: повторите позже или ищите через {hint}.")
+
+
 def _chunks_filter(object_type: str | None, object_name: str | None, module_type: str | None,
                    chunk_types: List[str] | None) -> Filter | None:
     conditions = []
@@ -2170,39 +2179,11 @@ def search_by_relationship(
         
         scroll_filter = Filter(must=scroll_filter_conditions) if scroll_filter_conditions else None
         
-        # Получаем все объекты
-        all_objects = []
-        offset = None
-        limit_reached = False  # Флаг достижения лимита
-        
-        while True:
-            results = qdrant_client.scroll(
-                collection_name=COLLECTION_OBJECTS,
-                scroll_filter=scroll_filter,
-                limit=100,
-                offset=offset,
-                with_payload=True,
-                with_vectors=False
-            )
-            
-            points, next_offset = results
-            
-            if not points:
-                break
-            
-            all_objects.extend(points)
-            
-            if next_offset is None:
-                break
-            
-            offset = next_offset
-            
-            # Ограничение для безопасности
-            if len(all_objects) >= 1000:
-                logger.warning(f"search_by_relationship: Достигнут лимит безопасности в 1000 объектов. Поиск может быть неполным.")
-                limit_reached = True
-                break
-        
+        # Все объекты (без лимита: связи не индексированы, неполный обход давал ложное «не найдено»);
+        # только лёгкие поля - полный payload берётся лишь для показанных объектов
+        all_objects = _scroll_all(COLLECTION_OBJECTS, ["object_type", "object_name", "relationships"],
+                                  scroll_filter)
+
         # ================================================================
         # НОРМАЛИЗАЦИЯ ЦЕЛЕВОГО ОБЪЕКТА
         # ================================================================
@@ -2284,9 +2265,13 @@ def search_by_relationship(
                     }
                 })
         
-        # Ограничиваем количество результатов
+        # Ограничиваем количество результатов (полный счёт - в заголовке и маркере обрезки)
+        total_matched = len(matched_objects)
         matched_objects = matched_objects[:limit]
-        
+        for item in matched_objects:
+            item["object"] = get_object_by_name(item["object"].get("object_type"),
+                                                item["object"].get("object_name")) or item["object"]
+
         # ====================================================================
         # ФОРМИРОВАНИЕ ВЫВОДА
         # ====================================================================
@@ -2313,7 +2298,9 @@ def search_by_relationship(
         }
         
         header_text = type_description_map.get(relationship_type, f'связями с "{target_object}"')
-        output.append(f"Найдено {len(matched_objects)} объект(ов) с {header_text}:")
+        output.append(f"Найдено {total_matched} объект(ов) с {header_text}"
+                      + (f", показано {len(matched_objects)}" if total_matched > len(matched_objects) else "")
+                      + ":")
         output.append("")
         
         # Эмодзи для типов
@@ -2400,10 +2387,9 @@ def search_by_relationship(
         output.append("---")
         output.append("")
         
-        # Предупреждение если достигнут лимит
-        if limit_reached:
-            output.append("⚠️ **ВНИМАНИЕ:** Достигнут лимит безопасности в 1000 объектов.")
-            output.append("   Результаты могут быть неполными. Попробуйте уточнить критерии поиска.")
+        if total_matched > len(matched_objects):
+            output.append(f"⚠️ обрезано: показано {len(matched_objects)} из {total_matched} - увеличьте limit "
+                          f"или сузьте object_type / target_object")
             output.append("")
         
         output.append("💡 **Подсказки:**")
@@ -2601,11 +2587,16 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
                 name_hits.append((payload, rank_names[rank] + (f" ({info})" if info else "")))
 
         # 2. Семантический поиск (RRF по векторам) - добираем до limit, без дублей
-        results = []
+        results, sem_error = [], None
         if len(name_hits) < limit:
             seen = {(p['object_type'], p['object_name']) for p, _ in name_hits}
-            for r in search_in_objects(query, object_type, limit * 2 if exclude_copies else limit,
-                                       SEARCH_EXCLUDED_TYPES):
+            try:
+                semantic = search_in_objects(query, object_type, limit * 2 if exclude_copies else limit,
+                                             SEARCH_EXCLUDED_TYPES)
+            except Exception as e:  # совпадения по имени не теряем
+                semantic, sem_error = [], _semantic_unavailable("search_1c_objects", e,
+                                                                "diagnose_database / search_code_text")
+            for r in semantic:
                 key = (r.payload.get('object_type'), r.payload.get('object_name'))
                 if key not in seen and not is_copy(*key):
                     results.append((r.payload, f"семантика, ранг RRF: {r.score:.3f}"))
@@ -2613,12 +2604,16 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
         combined = _copies_after_originals((name_hits + results)[:limit],
                                            key=lambda it: (it[0]['object_type'], it[0]['object_name']))
 
+        if not combined and sem_error:
+            return f"По имени/синониму '{query}' совпадений нет.\n{sem_error}"
         if not combined:
             return (f"По запросу '{query}' ничего не найдено.\n\n💡 Попробуйте:\n  1. Использовать diagnose_database('{query}') для проверки наличия объекта\n  2. Изменить запрос (использовать английское или русское название)\n  3. Уменьшить длину запроса"
                     + (f"\n  4. Бизнес-описание в справке конфигурации: search_help(\"{query}\")" if HELP_ENABLED else ""))
 
         output = [f"Найдено объектов: {len(combined)}"
                   + (f" (по имени/синониму: {len(name_hits)})" if name_hits else "") + "\n"]
+        if sem_error:
+            output.append(sem_error)
 
         for i, (payload, match_info) in enumerate(combined, 1):
             output.append(f"\n{'=' * 60}")
@@ -2821,7 +2816,12 @@ def search_1c_procedures(query: str, object_type: str | None = None, object_name
 
         # 5В-A: поиск по векторам процедур (а не по среднему вектору модуля), группировка по модулю в порядке
         # ранга; в модуле сначала найденные процедуры, потом остальные - всего до 15
-        modules = _procedure_modules(query, object_type, object_name, module_type, limit)
+        try:
+            modules = _procedure_modules(query, object_type, object_name, module_type, limit)
+        except Exception as e:  # блоки совпадений по имени не теряем
+            sem_error = _semantic_unavailable("search_1c_procedures", e)
+            return "\n".join(exact_block + [sem_error] if exact_block
+                             else [f"Совпадений по имени процедуры для '{query}' нет.", sem_error])
 
         if not modules:
             if exact_block:
@@ -3460,11 +3460,15 @@ def search_procedures_direct(
                     name_hits.append((proc_point, "точное совпадение имени" if exact else "имя содержит запрос"))
 
         # 2. Семантический поиск + слова запроса в названии процедуры (7Е-2), слияние по рангам (RRF)
-        results = []
+        results, sem_error = [], None
         if len(name_hits) < limit:
             seen = {_proc_key(p) for p, _ in name_hits}
-            semantic = [h for h in semantic_procedure_hits(query, object_type, object_name, is_export_only, limit * 2)
-                        if h["key"] not in seen]
+            try:
+                semantic = [h for h in semantic_procedure_hits(query, object_type, object_name, is_export_only,
+                                                               limit * 2)
+                            if h["key"] not in seen]
+            except Exception as e:  # точные и лексические совпадения не теряем
+                semantic, sem_error = [], _semantic_unavailable("search_procedures_direct", e)
             lexical = [] if name_hits else [
                 x for x in lexical_procedure_search(query, object_type, object_name, is_export_only, limit * 2)
                 if _proc_key(x[0]) not in seen]
@@ -3493,12 +3497,16 @@ def search_procedures_direct(
                 results.append((payload, "; ".join(info)))
         combined = (name_hits + results)[:limit]
 
+        if not combined and sem_error:
+            return f"Совпадений по имени процедуры для '{query}' нет.\n{sem_error}"
         if not combined:
             return f"Процедуры по запросу '{query}' не найдены"
 
         output = []
         output.append(f"🔍 Найдено процедур: {len(combined)}"
                       + (f" (по имени: {len(name_hits)})" if name_hits else "") + "\n")
+        if sem_error:
+            output.append(sem_error + "\n")
 
         for i, (payload, match_info) in enumerate(combined, 1):
             output.append(f"{'=' * 70}")
@@ -3895,8 +3903,14 @@ def _code_search(pattern: "re.Pattern", object_type: str | None = None, object_n
         seen_lines = set()
         idx, last = 0, 0
         for m in matches:
-            idx += text.count("\n", last, m.start())
-            last = m.start()
+            # Строка совпадения - по первому непробельному символу: '^\s*Функция' захватывает и
+            # пустые строки перед функцией (\s включает перевод строки)
+            start, found = m.start(), m.group(0)
+            lead = len(found) - len(found.lstrip())
+            if "\n" in found[:lead]:
+                start += found.rfind("\n", 0, lead) + 1
+            idx += text.count("\n", last, start)
+            last = start
             if idx in seen_lines:
                 continue
             seen_lines.add(idx)
@@ -3922,7 +3936,7 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
     mode:
       "substring" - точная подстрока: 'exec [dbo].[ИмяПроцедуры', 'ЦенаНоменклатуры';
       "words"     - строка содержит все слова (в любом порядке): 'принятым товарам';
-      "regex"     - регулярное выражение Python: 'Перем\\s+ОбъектВК'.
+      "regex"     - регулярное выражение Python: 'Перем\\s+ОбъектВК'; ^ и $ - начало и конец строки кода.
 
     Используйте вместо search_1c_code, когда известна точная строка: имя реквизита, текст сообщения,
     имя хранимой процедуры SQL, вызов через переменную (.ИмяМетода().
@@ -3952,7 +3966,8 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
         extra = None
         if mode == "regex":
             try:
-                pattern = re.compile(text, re.IGNORECASE)
+                # Поиск идёт по тексту модуля целиком: ^ / $ - границы строк, как в grep
+                pattern = re.compile(text, re.IGNORECASE | re.MULTILINE)
             except re.error as e:
                 return f"❌ Ошибка в регулярном выражении: {e}"
         elif mode == "words":
@@ -4571,14 +4586,24 @@ def search_sql_objects(query: str, kind: Literal["procedure", "view", "function"
         by_name.sort(key=lambda o: (bool(o.get("copy_of")), len(o["name"])))
         found = by_name[:limit]
         seen = {o["name"] for o in found}
+        sem_error = None
         if len(found) < limit:
-            for o in sql_tools.semantic_search(qdrant_client, get_query_embedding(query), kind, limit * 2):
+            try:
+                semantic = sql_tools.semantic_search(qdrant_client, get_query_embedding(query), kind, limit * 2)
+            except Exception as e:  # совпадения по имени не теряем
+                semantic, sem_error = [], _semantic_unavailable("search_sql_objects", e,
+                                                                'search_code_text(..., scope="sql")')
+            for o in semantic:
                 if o["name"] not in seen and len(found) < limit:
                     found.append(o)
                     seen.add(o["name"])
+        if not found and sem_error:
+            return f"SQL-объектов с «{query}» в имени нет.\n{sem_error}"
         if not found:
             return f"По запросу «{query}» SQL-объектов не найдено ({sql_tools.snapshot_line(qdrant_client)})."
         out = [f"🗄️ SQL-объекты по запросу «{query}»: {len(found)} ({sql_tools.snapshot_line(qdrant_client)})", ""]
+        if sem_error:
+            out += [sem_error, ""]
         for o in found:
             line = f"- {sql_tools.kind_label(o)} **{o['name']}**"
             if o.get("copy_of"):

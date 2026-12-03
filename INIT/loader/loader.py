@@ -656,7 +656,36 @@ def wait_for_embedding_service(max_wait: int = EMBEDDING_SERVICE_WAIT_SECONDS) -
     return False
 
 
-def get_embeddings(texts: List[str], task: str = "retrieval.passage", 
+EMBEDDING_QUEUE_WAIT_SECONDS = int(os.getenv("EMBEDDING_QUEUE_WAIT_SECONDS", "3600"))
+
+
+def wait_for_embedding_queue(max_wait: int = EMBEDDING_QUEUE_WAIT_SECONDS) -> bool:
+    """Е1: после таймаута запроса - ждать, пока сервис досчитает очередь (/health -> queue). Расчёт брошенного
+    запроса не прерывается и попадает в кеш сервиса: повтор после этого берёт результат из кеша, а не ставит
+    тот же батч в очередь второй раз. True - очередь пуста; False - сервис без поля queue (старая версия) или
+    не дождались."""
+    message = st.empty()
+    deadline = time.time() + max_wait
+    try:
+        while time.time() < deadline:
+            try:
+                queue = requests.get(f"{EMBEDDING_SERVICE_URL}/health", timeout=10).json().get("queue")
+            except Exception:
+                queue = {}
+            if queue is None:
+                return False
+            if queue and not queue.get("waiting_requests") and not queue.get("encoding_texts"):
+                return True
+            if queue:
+                message.info(f"⏳ Сервис эмбеддингов досчитывает очередь (в работе {queue.get('encoding_texts')} "
+                             f"текстов {queue.get('busy_seconds')}с, ждут {queue.get('waiting_texts')}), повтор - после")
+            time.sleep(15)
+        return False
+    finally:
+        message.empty()
+
+
+def get_embeddings(texts: List[str], task: str = "retrieval.passage",
                    max_retries: int = 3, base_timeout: int = 180) -> List[List[float]]:
     """
     Получение эмбеддингов с увеличенным таймаутом и retry логикой
@@ -701,9 +730,11 @@ def get_embeddings(texts: List[str], task: str = "retrieval.passage",
                 raise
             except requests.exceptions.ReadTimeout as e:
                 if attempt < max_retries - 1:
-                    wait_time = (attempt + 1) * 30
-                    st.warning(f"⏱️ Таймаут эмбеддингов ({attempt + 1}/{max_retries}). Повтор через {wait_time}с...")
-                    time.sleep(wait_time)
+                    # Е1: сервис продолжает считать брошенный запрос - повтор только когда очередь пуста
+                    # (результат уже в кеше сервиса); старая версия сервиса без очереди - пауза, как раньше
+                    st.warning(f"⏱️ Таймаут эмбеддингов ({attempt + 1}/{max_retries}). Повтор после очереди сервиса...")
+                    if not wait_for_embedding_queue():
+                        time.sleep((attempt + 1) * 30)
                 else:
                     raise
             except requests.HTTPError as e:

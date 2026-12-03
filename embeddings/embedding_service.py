@@ -471,6 +471,15 @@ MAX_CACHE_ITEMS = 20000
 
 # Один encode за раз: модель і так займає всі ядра (OMP_NUM_THREADS)
 _encode_lock = asyncio.Lock()
+# Черга до лока (для /health): скільки запитів і текстів чекають, скільки текстів рахується зараз і з якого часу.
+# Завантажувач після таймауту чекає, поки черга спорожніє, і повторює запит - він бере результат з кешу.
+_queue = {"waiting_requests": 0, "waiting_texts": 0, "encoding_texts": 0, "encoding_since": None}
+
+
+def _cache_get(key):
+    vec = _embedding_cache.pop(key)
+    _embedding_cache[key] = vec
+    return vec
 
 
 @app.post("/embed")
@@ -512,9 +521,7 @@ async def generate_embeddings(request: EmbeddingRequest):
         for t in unique_texts:
             key = (cache_scope, t)
             if key in _embedding_cache:
-                vec = _embedding_cache.pop(key)
-                _embedding_cache[key] = vec
-                cached_vectors[t] = vec
+                cached_vectors[t] = _cache_get(key)
             else:
                 to_encode.append(t)
 
@@ -529,13 +536,42 @@ async def generate_embeddings(request: EmbeddingRequest):
             # в потоці, щоб event loop і далі відповідав на /health та короткі запити MCP,
             # а лок вишиковує паралельні батчі (два завантажувачі одночасно) у чергу,
             # замість того щоб вони ділили ядра й обидва гальмували.
-            async with _encode_lock:
-                enc = await run_in_threadpool(
-                    backend.encode,
-                    [prefix + t for t in to_encode] if prefix else to_encode,
-                    task=task if supports_task else None,
-                    prompt_name=prompt_name
-                )
+            enc: List[List[float]] = []
+            _queue["waiting_requests"] += 1
+            _queue["waiting_texts"] += len(to_encode)
+            waiting = True
+            try:
+                async with _encode_lock:
+                    _queue["waiting_requests"] -= 1
+                    _queue["waiting_texts"] -= len(to_encode)
+                    waiting = False
+                    # Е1: кеш ще раз - уже під локом. Повтор запиту після таймауту клієнта стоїть у черзі за
+                    # першим розрахунком тих самих текстів і бере його результат, а не рахує батч удруге.
+                    still = []
+                    for t in to_encode:
+                        key = (cache_scope, t)
+                        if key in _embedding_cache:
+                            cached_vectors[t] = _cache_get(key)
+                        else:
+                            still.append(t)
+                    if len(still) < len(to_encode):
+                        logger.info(f"cache_hits after lock: {len(to_encode) - len(still)}, to_encode={len(still)}")
+                    to_encode = still
+                    if to_encode:
+                        _queue["encoding_texts"], _queue["encoding_since"] = len(to_encode), time.time()
+                        try:
+                            enc = await run_in_threadpool(
+                                backend.encode,
+                                [prefix + t for t in to_encode] if prefix else to_encode,
+                                task=task if supports_task else None,
+                                prompt_name=prompt_name
+                            )
+                        finally:
+                            _queue["encoding_texts"], _queue["encoding_since"] = 0, None
+            finally:
+                if waiting:  # запит скасовано, поки чекав лока
+                    _queue["waiting_requests"] -= 1
+                    _queue["waiting_texts"] -= len(to_encode)
             for t, vec in zip(to_encode, enc):
                 if len(_embedding_cache) >= MAX_CACHE_ITEMS:
                     _embedding_cache.popitem(last=False)
@@ -636,7 +672,15 @@ async def health_check():
             "model": model_name,
             "dimensions": model_dimensions,
             "device": backend.device,
-            "gpu": backend.extra_health()
+            "gpu": backend.extra_health(),
+            # Е1: черга encode; busy_seconds - скільки триває поточний батч (None - вільний)
+            "queue": {
+                "waiting_requests": _queue["waiting_requests"],
+                "waiting_texts": _queue["waiting_texts"],
+                "encoding_texts": _queue["encoding_texts"],
+                "busy_seconds": (round(time.time() - _queue["encoding_since"], 1)
+                                 if _queue["encoding_since"] else None),
+            },
         }
     except Exception as e:
         logger.error(f"Health check failed: {e}")

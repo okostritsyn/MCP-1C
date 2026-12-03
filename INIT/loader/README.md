@@ -91,9 +91,9 @@ docker-compose up -d loader
 - Векторы: `object_name`, `friendly_name`, `description`
 - Payload: метаданные, реквизиты, табличные части, связи
 
-**1c_modules_full** - метаданные модулей
-- Векторы: `module_name`, `code` (сокращенный)
-- Payload: информация о процедурах/функциях (signature, params, start_line, end_line)
+**1c_modules_full** - метаданные модулей, без векторов (хранилище для MCP: состав модуля и полный текст;
+поиск по смыслу - по `1c_procedures` и `1c_code_chunks`)
+- Payload: информация о процедурах/функциях (signature, params, start_line, end_line), полный текст `code`
 
 **1c_code_chunks** - фрагменты кода, которых нет в векторах процедур (5В-B)
 - `procedure_window` - окна хвоста процедуры, которая не поместилась в вектор процедуры: каждое окно вместе с
@@ -104,7 +104,7 @@ docker-compose up -d loader
   Без `/tokenize` (старый сервис, OpenAI-backend) - по символам: `PROC_EMBED_MAX_CHARS` / `CHUNK_WINDOW_CHARS`
   (1000; около 1% текстов всё равно длиннее 512 токенов). Оценка - `tools/estimate_embeddings.py`
 - `full` - окна модуля без процедур
-- Вектор модуля в `1c_modules_full` - среднее векторов его процедур и окон
+- `1c_modules_full` - без вектора (раньше - среднее векторов процедур и окон; MCP его не читал)
 - Коллекции создаются с `default_segment_number=2` (раньше - по числу ядер; меньше места на диске)
 - Инкрементальное обновление - по модулю: изменился модуль - пересчитываются все его процедуры и окна
 

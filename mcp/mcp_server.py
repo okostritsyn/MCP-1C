@@ -761,37 +761,6 @@ def search_chunk_groups(query: str, object_type: str | None = None, object_name:
     return list(groups.values())[:limit]
 
 
-def search_in_modules(query: str, object_type: str = None, object_name: str = None, 
-                     module_type: str = None, limit: int = 10):
-    """Поиск в полных модулях"""
-    try:
-        query_embedding = get_query_embedding(query)
-        
-        filter_conditions = []
-        if object_type:
-            filter_conditions.append(FieldCondition(key="object_type", match=MatchValue(value=object_type)))
-        if object_name:
-            filter_conditions.append(FieldCondition(key="object_name", match=MatchValue(value=object_name)))
-        if module_type:
-            filter_conditions.append(FieldCondition(key="module_type", match=MatchValue(value=module_type)))
-        
-        query_filter = Filter(must=filter_conditions) if filter_conditions else None
-        
-        results = qdrant_client.query_points(
-            collection_name=COLLECTION_MODULES,
-            query=query_embedding,
-            using="code",
-            query_filter=query_filter,
-            limit=limit,
-            with_payload=True
-        )
-        
-        return results.points
-    except Exception as e:
-        logger.error(f"Ошибка поиска в модулях: {e}")
-        raise
-
-
 def search_in_objects(query: str, object_type: str = None, limit: int = 10, exclude_types=()):
     """Поиск в объектах с использованием мультивекторного поиска"""
     try:

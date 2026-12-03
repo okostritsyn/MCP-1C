@@ -18,7 +18,6 @@ import json
 import csv
 import requests
 import re
-import numpy as np
 import pandas as pd
 from pathlib import Path
 from qdrant_client import QdrantClient
@@ -1391,9 +1390,7 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
             client.delete_collection(COLLECTION_MODULES)
             client.create_collection(
                 collection_name=COLLECTION_MODULES,
-                vectors_config={
-                    "code": VectorParams(size=vector_size, distance=Distance.COSINE)
-                },
+                vectors_config={},  # без вектора: код и состав модуля для MCP, поиск - по процедурам и чанкам
                 optimizers_config=OptimizersConfigDiff(
                     indexing_threshold=0,  # Отключить индексацию во время загрузки
                     default_segment_number=2
@@ -1405,9 +1402,7 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
     else:
         client.create_collection(
             collection_name=COLLECTION_MODULES,
-            vectors_config={
-                "code": VectorParams(size=vector_size, distance=Distance.COSINE)
-            },
+            vectors_config={},  # без вектора: код и состав модуля для MCP, поиск - по процедурам и чанкам
             optimizers_config=OptimizersConfigDiff(
                 indexing_threshold=0,  # Отключить индексацию во время загрузки
                     default_segment_number=2
@@ -1902,15 +1897,8 @@ def process_objects_chunk_streaming(
                 continue
             module_content_hash = calculate_module_hash(mod)
 
-            # Получаем эмбеддинги чанков
+            # Индексы эмбеддингов чанков модуля
             chunk_indices = chunk_embedding_indices.get(module_key, [])
-            chunk_embeddings = [all_embeddings[i] for i in chunk_indices if i is not None]
-            
-            # Эмбеддинг модуля (среднее по чанкам)
-            if chunk_embeddings:
-                module_embedding = np.mean(chunk_embeddings, axis=0).tolist()
-            else:
-                module_embedding = [0.0] * vector_size
             
             # Создаем точки для чанков (пропускаем preamble/gap/epilogue)
             skipped_chunk_types = {'preamble', 'gap', 'epilogue'}
@@ -2017,7 +2005,7 @@ def process_objects_chunk_streaming(
             # Создаем точку модуля
             modules_points.append(PointStruct(
                 id=module_id,
-                vector={"code": module_embedding},
+                vector={},  # 1c_modules_full - хранилище кода, без вектора
                 payload={
                     "object_type": obj_type,
                     "object_name": obj_name,
@@ -2414,17 +2402,8 @@ def process_objects_chunk_with_embeddings(
                 continue
             module_content_hash = calculate_module_hash(mod)
 
-            # Получаем эмбеддинги чанков
+            # Индексы эмбеддингов чанков модуля
             chunk_indices = chunk_embedding_indices.get(module_key, [])
-            chunk_embeddings = [all_embeddings[i] for i in chunk_indices if i is not None]
-            
-            # Эмбеддинг модуля (среднее по чанкам)
-            # 5В-B: среднее по процедурам и окнам - у модуля из коротких процедур окон нет
-            chunk_embeddings = chunk_embeddings + [all_embeddings[i] for i in procedure_embedding_indices.get(module_key, [])]
-            if chunk_embeddings:
-                module_embedding = np.mean(chunk_embeddings, axis=0).tolist()
-            else:
-                module_embedding = [0.0] * vector_size
             
             # Создаем точки для чанков (пропускаем preamble/gap/epilogue)
             skipped_chunk_types = {'preamble', 'gap', 'epilogue'}
@@ -2539,7 +2518,7 @@ def process_objects_chunk_with_embeddings(
             # Создаем точку модуля
             modules_points.append(PointStruct(
                 id=module_id,
-                vector={"code": module_embedding},
+                vector={},  # 1c_modules_full - хранилище кода, без вектора
                 payload={
                     "object_type": obj_type,
                     "object_name": obj_name,

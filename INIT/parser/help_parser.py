@@ -220,7 +220,8 @@ class _HelpHTML(HTMLParser):
             prev = (kind, group)
         text = "".join(parts)
         text = text.replace("****", "").replace("** **", " ")
-        text = re.sub(r"\*\*\s*\*\*", "", text)
+        # соседние жирные куски в одной строке; перевод строки между ними сохраняется (абзацы не склеиваются)
+        text = re.sub(r"\*\*([ \t]*)\*\*", r"\1", text)
         return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 

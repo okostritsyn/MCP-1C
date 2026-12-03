@@ -19,6 +19,8 @@ from form_codes import (COMMAND_KINDS, HANDLER_GUID, ORDINARY_ELEMENT_EVENTS, OR
 
 _GUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', re.IGNORECASE)
 PANEL_GUID = "09ccdc77-ea1a-4a6d-ab1c-3435eada2433"
+# Псевдоэлемент для событий и страниц корневой панели окна (у неё нет имени в потоке)
+ROOT_PANEL_NAME = "(панель формы)"
 COMMAND_PANEL_TYPE = "КоманднаяПанель"
 STANDARD_ACTION_KIND = "fbe38877-b914-4fd5-8540-07dde06ba2e1"
 SUBMENU_KIND = "c93a51ed-b2d1-47f1-948d-38373f8710af"
@@ -139,6 +141,16 @@ def _element_name(lst: list) -> str:
         if isinstance(x, list) and len(x) >= 2 and x[0] == "14" and isinstance(x[1], QStr):
             return str(x[1])
     return ""
+
+
+def _element_props(lst: list) -> list:
+    """Свойства элемента - член за два до {14,"Имя"}: [2] у 6-членных элементов, [3] у 7-членных
+    (Диаграмма, ПолеГрафическойСхемы: на [2] - блок данных элемента)."""
+    i_name = next((i for i, x in enumerate(lst[1:7], 1)
+                   if isinstance(x, list) and len(x) >= 2 and x[0] == "14" and isinstance(x[1], QStr)), None)
+    i_props = i_name - 2 if i_name is not None and i_name >= 4 else 2
+    props = lst[i_props] if len(lst) > i_props else []
+    return props if isinstance(props, list) else []
 
 
 def _handler(lst) -> Optional[tuple]:
@@ -309,9 +321,10 @@ def parse_ordinary_form(text: str, type_ids: Optional[Dict[str, str]] = None) ->
                     unknown.append(f"тип элемента {lst[0]}")
                     etype = f"? {lst[0]}"
                 name = _element_name(lst)
-                props = lst[2] if len(lst) > 2 else []
+                props = _element_props(lst)
                 el: Dict[str, Any] = {"name": name, "type": etype}
-                t = _title(props)
+                # у 7-членных элементов первая строка свойств - не подпись (у Диаграммы - имя серии)
+                t = _title(props) if len(lst) > 2 and props is lst[2] else ""
                 if t:
                     el["title"] = t
                 if parent:
@@ -346,6 +359,24 @@ def parse_ordinary_form(text: str, type_ids: Optional[Dict[str, str]] = None) ->
     # Корневая панель окна: элементы верхнего уровня (spec §4)
     root_panel = next((x for x in window if isinstance(x, list) and x and x[0] == PANEL_GUID), None)
     if root_panel is not None:
+        # Собственные обработчики и страницы корневой панели - в [1] (дочерние элементы - дальше)
+        own = root_panel[1] if len(root_panel) > 1 and isinstance(root_panel[1], list) else []
+        panel_events = []
+        for code, proc in _handlers_in(own):
+            ev_name = _event_name("Панель", code)
+            if ev_name.startswith("код "):
+                unknown.append(f"событие Панель код {code}")
+            panel_events.append({"event": ev_name, "handler": proc})
+        pages = _pages(own)
+        if len(pages) < 2:  # одна страница «Страница1» - у каждой формы, это не информация
+            pages = []
+        if panel_events or pages:
+            panel: Dict[str, Any] = {"name": ROOT_PANEL_NAME, "type": "Панель"}
+            if panel_events:
+                panel["events"] = panel_events
+            if pages:
+                panel["pages"] = pages
+            elements.append(panel)
         for child in root_panel[1:]:
             if isinstance(child, list):
                 visit(child, "")

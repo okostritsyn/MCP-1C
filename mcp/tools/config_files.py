@@ -159,10 +159,21 @@ def _module_candidates(object_type: str, object_name: str, module_name: str) -> 
     if not folder:
         return []
     base = f"{folder}/{object_name}"
-    # Модуль таблицы/куба внешнего источника данных: парсер добавляет префикс "<Таблица>." (Tables/<T>/Ext/...)
+    # Модуль вложенного объекта внешнего источника данных: парсер добавляет префикс "<Т>." / "<К>.<И>."
+    # (parse_1c_conf.nested_prefix). Из имени не видно, таблица это или куб, - кандидаты для обоих:
+    # Tables/<Т>, Cubes/<К>; два уровня - таблица измерений куба Cubes/<К>/DimensionTables/<И>.
     if object_type == "ВнешнийИсточникДанных" and "." in module_name:
-        table, _, module_name = module_name.partition(".")
-        base = f"{base}/Tables/{table}"
+        *nested, module_name = module_name.split(".")
+        if len(nested) == 1:
+            bases = [f"{base}/Tables/{nested[0]}", f"{base}/Cubes/{nested[0]}"]
+        else:
+            bases = [f"{base}/Cubes/{nested[0]}/DimensionTables/{'.'.join(nested[1:])}"]
+        return [c for b in bases for c in _object_module_candidates(object_type, b, module_name)]
+    return _object_module_candidates(object_type, base, module_name)
+
+
+def _object_module_candidates(object_type: str, base: str, module_name: str) -> List[Tuple[str, str]]:
+    """Кандидаты модуля объекта (или вложенного объекта) с папкой base."""
     if module_name in _MODULE_FILES:
         return [(f"{base}/{_MODULE_FILES[module_name]}", "")]
     bin_note = "обычная форма: код внутри Form.bin, текст модуля - get_module_full_code"

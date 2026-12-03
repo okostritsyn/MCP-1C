@@ -25,6 +25,23 @@ from form_xml_parser import parse_managed_form
 from form_codes import DEFAULT_FORM_PROPERTIES
 from help_parser import collect_help, page_file_name
 
+# Вложенные объекты внешнего источника данных: <Источник>/Tables/<T>, Cubes/<К>, Cubes/<К>/DimensionTables/<И>
+NESTED_FOLDERS = ("Tables", "Cubes", "DimensionTables")
+
+
+def nested_prefix(parts) -> str:
+    """Имена вложенных объектов в пути: .../Tables/T/Ext/... -> "T", .../Cubes/К/DimensionTables/И/... -> "К.И"."""
+    parts = list(parts)
+    return ".".join(parts[i + 1] for i, p in enumerate(parts[:-1]) if p in NESTED_FOLDERS)
+
+
+def form_module_name(form: str) -> str:
+    """Имя модуля формы в индексе по имени формы из структуры: "ФормаЭлемента" -> "МодульФормы_ФормаЭлемента";
+    форма таблицы внешнего источника "T.ФормаСписка" -> "T.МодульФормы_ФормаСписка" (как у модулей таблицы:
+    префикс вложенного объекта). Та же функция - в mcp_server.py (form_module_name / form_of_module)."""
+    nested, _, name = form.rpartition(".")
+    return f"{nested}.МодульФормы_{name}" if nested else f"МодульФормы_{name}"
+
 
 @dataclass
 class ProcedureInfo:
@@ -524,14 +541,17 @@ class Config1CParser:
         # Реквизиты форм (D2) и структура форм (этап 5): управляемые Form.xml, обычные - поток "form" из Form.bin
         form_dirs = [obj_dir] if eng_type == 'CommonForms' else sorted(
             d for d in (obj_dir / "Forms").glob("*") if d.is_dir())
-        # Формы таблиц внешнего источника данных: <Источник>/Tables/<Таблица>/Forms/<Форма> -> "<Таблица>.<Форма>"
+        # Формы вложенных объектов внешнего источника данных: <Источник>/Tables/<Т>/Forms/<Форма> -> "<Т>.<Форма>",
+        # Cubes/<К>/Forms/<Форма> -> "<К>.<Форма>", Cubes/<К>/DimensionTables/<И>/Forms/<Форма> -> "<К>.<И>.<Форма>"
         if eng_type == 'ExternalDataSources':
-            form_dirs += sorted(d for d in obj_dir.glob("Tables/*/Forms/*") if d.is_dir())
+            for pattern in ("Tables/*/Forms/*", "Cubes/*/Forms/*", "Cubes/*/DimensionTables/*/Forms/*"):
+                form_dirs += sorted(d for d in obj_dir.glob(pattern) if d.is_dir())
         form_attrs, structures = [], []
         for form_dir in form_dirs:
             form_name = form_dir.name
-            if form_dir.parent.parent.parent.name == "Tables":
-                form_name = f"{form_dir.parent.parent.name}.{form_dir.name}"
+            nested = nested_prefix(form_dir.relative_to(obj_dir).parts) if form_dir != obj_dir else ""
+            if nested:
+                form_name = f"{nested}.{form_dir.name}"
             ext = form_dir / "Ext"
             items, structure = [], None
             try:
@@ -553,7 +573,7 @@ class Config1CParser:
                 structure = {"form": form_name, **structure}
                 if defaults_by_form.get(form_name):
                     structure["default_for"] = defaults_by_form[form_name]
-                missing = self._missing_handlers(obj_info, form_name, eng_type, structure)
+                missing = self._missing_handlers(obj_info, form_dir, structure)
                 if missing:
                     structure["missing_handlers"] = missing
                 structures.append(structure)
@@ -599,10 +619,16 @@ class Config1CParser:
         names += [c["handler"] for c in structure.get("commands", []) if c.get("handler")]
         return names
 
-    def _missing_handlers(self, obj_info: ObjectInfo, form_name: str, eng_type: str, structure: Dict) -> List[str]:
-        """Процедуры, привязанные в форме, но отсутствующие в её модуле (обработчик удалён или переименован)."""
-        marker = f"{eng_type}/{obj_info.object_name}/Ext/Form" if eng_type == 'CommonForms' \
-            else f"/Forms/{form_name}/Ext/Form"
+    def _missing_handlers(self, obj_info: ObjectInfo, form_dir: Path, structure: Dict) -> List[str]:
+        """Процедуры, привязанные в форме, но отсутствующие в её модуле (обработчик удалён или переименован).
+        Модуль - по папке формы: <Объект>/Forms/<Ф>/Ext/Form, общая форма - <Объект>/Ext/Form, форма таблицы
+        внешнего источника - <Источник>/Tables/<Т>/Forms/<Ф>/Ext/Form."""
+        marker = form_dir / "Ext" / "Form"
+        try:  # file_path модуля - относительно корня выгрузки
+            marker = marker.relative_to(self.config_dir)
+        except ValueError:
+            pass
+        marker = marker.as_posix() + "/"
         module = next((m for m in obj_info.modules
                        if marker in str(m.file_path).replace("\\", "/") and m.module_type.startswith("FormModule")),
                       None)
@@ -2679,13 +2705,11 @@ class Config1CParser:
                 else:
                     target_name = f"{module.module_type}.bsl"
 
-                # Модули вложенных объектов (таблицы и кубы внешнего источника данных):
-                # префикс с именем вложенного объекта, иначе модули разных таблиц совпадут по имени
-                parts = Path(old_path).parts
-                for i, part in enumerate(parts[:-1]):
-                    if part in ("Tables", "Cubes", "DimensionTables") and i + 1 < len(parts) - 1:
-                        target_name = f"{parts[i + 1]}.{target_name}"
-                        break
+                # Модули вложенных объектов (таблицы, кубы и таблицы измерений внешнего источника данных):
+                # префикс с именами вложенных объектов ("T.", "К.И."), иначе модули разных таблиц совпадут по имени
+                nested = nested_prefix(Path(old_path).parts)
+                if nested:
+                    target_name = f"{nested}.{target_name}"
 
                 target = obj_dir / target_name
 

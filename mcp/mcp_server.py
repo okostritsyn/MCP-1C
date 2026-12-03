@@ -4845,12 +4845,22 @@ def _sql_called_from(target: Dict[str, Any]) -> List[str]:
 # ========================================
 # Формы: структура (этап 5), привязки обработчиков, откуда открывается
 # ========================================
+def form_module_name(form: str) -> str:
+    """Имя модуля формы в индексе по имени формы из структуры (как form_module_name в INIT/parser/parse_1c_conf.py):
+    "ФормаЭлемента" -> "МодульФормы_ФормаЭлемента"; форма таблицы внешнего источника "T.ФормаСписка" ->
+    "T.МодульФормы_ФормаСписка" (префикс вложенного объекта, как у модулей таблицы)."""
+    nested, _, name = form.rpartition(".")
+    return f"{nested}.МодульФормы_{name}" if nested else f"МодульФормы_{name}"
+
+
 def _form_name_for_module(object_type: str, object_name: str, module_name: str) -> str | None:
-    if not (module_name or "").startswith("МодульФормы"):
-        return None
+    """Обратное к form_module_name: "T.МодульФормы_ФормаСписка" -> "T.ФормаСписка"; общая форма - её имя."""
     if object_type == "ОбщаяФорма":
-        return object_name
-    return module_name[len("МодульФормы_"):] if module_name.startswith("МодульФормы_") else None
+        return object_name if module_name == "МодульФормы" else None
+    m = re.fullmatch(r"(?:(.+)\.)?МодульФормы_(.+)", module_name or "")
+    if not m:
+        return None
+    return f"{m.group(1)}.{m.group(2)}" if m.group(1) else m.group(2)
 
 
 def _form_structure(object_type: str, object_name: str, form_name: str):
@@ -4972,7 +4982,7 @@ def get_form_structure(object_type: str, object_name: str, form_name: str | None
         if st.get("form_kind"):
             out.append(f"Вид: {st['form_kind']}")
         out.append("Основная форма объекта: " + (", ".join(st["default_for"]) if st.get("default_for") else "нет"))
-        module = f"МодульФормы_{st['form']}" if object_type != "ОбщаяФорма" else "МодульФормы"
+        module = form_module_name(st["form"]) if object_type != "ОбщаяФорма" else "МодульФормы"
         out.append(f"Модуль: {module}")
         if st.get("missing_handlers"):
             out.append(f"⚠️ Обработчики без процедуры в модуле ({len(st['missing_handlers'])}): "

@@ -144,7 +144,7 @@ services:
     build:
       context: ./mssql-mcp
       dockerfile: Dockerfile
-    image: mssql-mcp:2.0.0
+    image: mssql-mcp:2.0.1
     container_name: mssql-mcp
     env_file:
       - path: ./mssql-mcp/.env

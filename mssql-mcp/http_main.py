@@ -7,11 +7,13 @@ Tools:
 
 The server only executes queries and returns results; it knows nothing about the applications whose data
 the database holds. Writes are prevented by the database login (db_datareader, DENY EXECUTE); in addition
-every call runs in a transaction that is always rolled back.
+every call runs in a transaction that is rolled back at the end (a COMMIT inside the query still commits, so
+the login's permissions are the real protection). Reads use the server's isolation level (no forced
+READ UNCOMMITTED); a query can add WITH (NOLOCK) itself.
 """
 import logging
 import os
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
 import pyodbc
 from mcp.server.mcpserver import MCPServer
@@ -19,7 +21,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
-from sql_format import cap_text, error_lines, format_result_set, like_pattern, split_batches
+from sql_format import (SQL_SS_TIMESTAMPOFFSET, cap_text, datetimeoffset_value, error_lines, format_result_set,
+                        like_pattern, message_line, split_batches)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("mssql_mcp")
@@ -65,11 +68,11 @@ def connection_string() -> str:
 def connect() -> pyodbc.Connection:
     conn = pyodbc.connect(connection_string(), autocommit=False, timeout=LOGIN_TIMEOUT)
     conn.timeout = QUERY_TIMEOUT
+    conn.add_output_converter(SQL_SS_TIMESTAMPOFFSET, datetimeoffset_value)
     cur = conn.cursor()
-    # Session settings: no row-count results between statements, no shared locks held on busy
-    # tables, give up on a lock instead of waiting forever.
-    cur.execute(f"SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; "
-                f"SET LOCK_TIMEOUT {int(LOCK_TIMEOUT_MS)};")
+    # Session settings: no row-count results between statements, give up on a lock instead of waiting
+    # forever. The isolation level is left as the server has it.
+    cur.execute(f"SET NOCOUNT ON; SET LOCK_TIMEOUT {int(LOCK_TIMEOUT_MS)};")
     cur.close()
     return conn
 
@@ -90,29 +93,26 @@ def close(conn: Optional[pyodbc.Connection]) -> None:
 
 def _messages(cursor: pyodbc.Cursor) -> List[str]:
     """PRINT / RAISERROR (low severity) messages of the current result."""
-    out = []
-    for item in getattr(cursor, "messages", None) or []:
-        text = item[1] if isinstance(item, (tuple, list)) and len(item) > 1 else item
-        lines = error_lines(("", str(text)))
-        out += [line.split(": ", 1)[1] if line.startswith("Msg 0:") else line for line in lines]
-    return out
+    return [message_line(item) for item in getattr(cursor, "messages", None) or []]
 
 
-def _run_batch(cursor: pyodbc.Cursor, batch: str, max_rows: int, first_index: int) -> Tuple[List[str], List[str]]:
-    """Execute one batch; collect every result set (each cut at max_rows) and messages."""
-    sets, messages = [], []
+def _run_batch(cursor: pyodbc.Cursor, batch: str, max_rows: int, sets: List[str], messages: List[str]) -> None:
+    """Execute one batch; append every result set (each cut at max_rows) and message to the caller's lists,
+    so what came before an error in the middle of the batch is not lost.
+
+    Rows past max_rows are still sent by the server and dropped by the driver (nextset reads them through),
+    so a cut set of millions of rows holds the call until it is transferred. Not cancelled: cancel() would
+    also silently drop the following statements of the batch."""
     cursor.execute(batch)
-    index = first_index
     while True:
         messages += _messages(cursor)
         if cursor.description:
             columns = [d[0] or f"column{i + 1}" for i, d in enumerate(cursor.description)]
             rows = cursor.fetchmany(max_rows + 1)
-            sets.append(format_result_set(index, columns, rows[:max_rows], len(rows) > max_rows, max_rows))
-            index += 1
+            sets.append(format_result_set(len(sets) + 1, columns, rows[:max_rows], len(rows) > max_rows,
+                                          max_rows))
         if not cursor.nextset():
             break
-    return sets, messages
 
 
 def _response(sets: List[str], messages: List[str], batches: int) -> str:
@@ -134,20 +134,29 @@ def query_sql(query: str, max_rows: int = DEFAULT_MAX_ROWS) -> str:
     """Run a read-only T-SQL batch and return all result sets as CSV.
 
     Allowed: SELECT, WITH, DECLARE / SET of variables, temporary tables (#t, only for this call), several
-    statements and result sets, batches separated by GO lines. Data changes and EXEC are refused by the
-    database permissions; the whole call is rolled back.
+    statements and result sets, batches separated by GO lines ("GO N" is not supported). Data changes and
+    EXEC are refused by the database permissions. The call's transaction is rolled back at the end, but a
+    COMMIT written in the query would still commit.
 
-    Output: "-- result set N: K rows" + CSV per result set (NULL as NULL, binary as 0x..., long binary cut),
-    then PRINT messages. On an error: SQL Server message number and text, with the result sets returned
-    before it. Statements time out after MSSQL_QUERY_TIMEOUT seconds; a lock wait fails after
-    MSSQL_LOCK_TIMEOUT_MS.
+    Output: "-- result set N: K rows" + CSV per result set, then PRINT messages. CSV: NULL is an empty
+    field; an empty string and text with a comma, quote or line break are in double quotes ("" is an empty
+    string); binary as 0x... (long values cut). On an error: SQL Server message number and text, with the
+    result sets and messages returned before it.
+
+    Reads use the server's isolation level (committed data, may wait for locks); add WITH (NOLOCK) to read
+    a busy table without waiting. Statements time out after MSSQL_QUERY_TIMEOUT seconds; a lock wait fails
+    after MSSQL_LOCK_TIMEOUT_MS. Limit rows with TOP / WHERE: rows past max_rows are not shown but are
+    still read from the server, so SELECT * from a big table is slow even with a small max_rows.
 
     Args:
         query: T-SQL text.
         max_rows: rows shown per result set (default 200); a cut set is marked "truncated".
     """
     max_rows = max(1, min(int(max_rows or DEFAULT_MAX_ROWS), MAX_ROWS_LIMIT))
-    batches = split_batches(query)
+    try:
+        batches = split_batches(query)
+    except ValueError as e:
+        raise ToolError(str(e)) from e
     if not batches:
         raise ToolError("Empty query.")
     logger.info("query_sql: %d batch(es), %d chars", len(batches), len(query))
@@ -159,12 +168,13 @@ def query_sql(query: str, max_rows: int = DEFAULT_MAX_ROWS) -> str:
         conn = connect()
         cursor = conn.cursor()
         for batch in batches:
-            batch_sets, batch_messages = _run_batch(cursor, batch, max_rows, len(sets) + 1)
-            sets += batch_sets
-            messages += batch_messages
+            _run_batch(cursor, batch, max_rows, sets, messages)
             done += 1
         return _response(sets, messages, done)
     except pyodbc.Error as e:
+        if conn is None:
+            logger.info("query_sql connection error: %s", e)
+            raise ToolError("Cannot connect to SQL Server:\n" + "\n".join(error_lines(e.args))) from e
         where = f" (batch {done + 1} of {len(batches)})" if len(batches) > 1 else ""
         logger.info("query_sql error%s: %s", where, e)
         text = "SQL Server error" + where + ":\n" + "\n".join(error_lines(e.args))
@@ -195,7 +205,8 @@ def list_tables(pattern: str | None = None, limit: int = 200) -> str:
 
     Args:
         pattern: part of the name or a mask: "*" or "%" is any text, "_" is a literal underscore
-                 ("_InfoRg*" - names starting with _InfoRg; "Orders" - names containing Orders).
+                 ("Order*" - names starting with Order; "_tmp*" - names starting with _tmp;
+                 "Orders" - names containing Orders).
         limit: rows to show (default 200).
     """
     limit = max(1, min(int(limit or 200), MAX_ROWS_LIMIT))
@@ -214,9 +225,12 @@ def list_tables(pattern: str | None = None, limit: int = 200) -> str:
         rows = cursor.fetchmany(limit + 1)
         if not rows:
             return f"No tables or views match \"{pattern}\"."
-        text = format_result_set(1, ["schema", "name", "type", "rows"], rows[:limit], len(rows) > limit, limit)
+        text = format_result_set(1, ["schema", "name", "type", "rows"], rows[:limit], len(rows) > limit, limit,
+                                 limit_name="limit")
         return cap_text(text, MAX_RESPONSE_CHARS)
     except pyodbc.Error as e:
+        if conn is None:
+            raise ToolError("Cannot connect to SQL Server:\n" + "\n".join(error_lines(e.args))) from e
         raise ToolError("SQL Server error:\n" + "\n".join(error_lines(e.args))) from e
     except ValueError as e:
         raise ToolError(str(e)) from e

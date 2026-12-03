@@ -12,14 +12,17 @@ It only executes queries and returns results.
 
 **`query_sql(query, max_rows=200)`** — runs a T-SQL batch as a whole:
 - `DECLARE` / `SET` of variables, temporary tables (`#t`, live only for this call), several statements and
-  result sets, batches separated by `GO` lines;
-- every result set is returned as CSV under `-- result set N: K rows`; `NULL` is written as `NULL`, binary as
-  `0x…` (values longer than 64 bytes are cut, with their length), dates in ISO format;
+  result sets, batches separated by `GO` lines (`GO -- comment` is fine, `GO N` is refused);
+- every result set is returned as CSV under `-- result set N: K rows`; `NULL` is an empty field, an empty
+  string is `""` (text with a comma, quote or line break is quoted too), binary as `0x…` (values longer than
+  64 bytes are cut, with their length), dates in ISO format (`datetimeoffset` with its offset); `sql_variant`
+  columns must be `CAST` in the query;
 - each set is cut at `max_rows` (up to `MSSQL_MAX_ROWS_LIMIT`) and marked `truncated`; the whole response is
-  limited to `MCP_MAX_RESPONSE_CHARS`;
-- `PRINT` messages follow in a `-- messages` block;
-- an error returns the SQL Server message number and text (`Msg 207: Invalid column name 'x'.`); with `GO`
-  batches, the results of the batches before the failing one are returned too.
+  limited to `MCP_MAX_RESPONSE_CHARS`. Rows past `max_rows` are still transferred by the server and dropped,
+  so limit big queries with `TOP` / `WHERE`;
+- `PRINT` messages follow in a `-- messages` block, as printed;
+- an error returns the SQL Server message number and text (`Msg 207: Invalid column name 'x'.`) together with
+  the result sets and messages returned before it (in the same batch and in earlier `GO` batches).
 
 **`list_tables(pattern, limit=200)`** — tables and views whose name matches the pattern (`*` or `%` — any text,
 `_` — a literal underscore), with row counts. Without a pattern — only the number of tables and views.
@@ -28,8 +31,10 @@ It only executes queries and returns results.
 
 Writes are prevented by the database login, not by checking the query text:
 - the login has `db_datareader` only, and `EXECUTE` is denied (see Setup);
-- every call runs in a transaction that is always rolled back;
-- the session uses `READ UNCOMMITTED` (no shared locks held on busy tables) and `SET LOCK_TIMEOUT`;
+- every call runs in a transaction that is rolled back at the end; a `COMMIT` written in the query would still
+  commit, so the login's permissions are what actually protects the data;
+- the isolation level is the server's (usually `READ COMMITTED`); a query may add `WITH (NOLOCK)` itself;
+  `SET LOCK_TIMEOUT` makes a lock wait fail instead of hanging;
 - statements time out after `MSSQL_QUERY_TIMEOUT` seconds.
 
 ## Setup
@@ -46,6 +51,13 @@ Writes are prevented by the database login, not by checking the query text:
 
    Check that the login cannot write: `query_sql` with
    `SELECT IS_ROLEMEMBER('db_datawriter'), HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'EXECUTE')` returns `0, 0`.
+
+   `DENY EXECUTE` covers only this database. Through `public`, every login can still run some extended
+   procedures in `master` (`xp_dirtree`, `xp_fileexist`, `xp_regread`… — they read the server's file system
+   and registry). List them with
+   `SELECT name FROM master.sys.all_objects WHERE name LIKE 'xp[_]%' AND HAS_PERMS_BY_NAME('master.sys.' + name, 'OBJECT', 'EXECUTE') = 1`
+   and deny them to the login (`USE master; CREATE USER claude_reader FOR LOGIN claude_reader;
+   DENY EXECUTE ON sys.xp_dirtree TO claude_reader;` …) or revoke them from `public` if nothing else needs them.
 
    The server needs SQL Server and Windows Authentication mode, TCP/IP enabled and
    port 1433 open in Windows Firewall.

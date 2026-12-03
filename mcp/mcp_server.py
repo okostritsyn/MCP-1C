@@ -7,7 +7,7 @@ import hmac
 import json
 import requests
 from qdrant_client import QdrantClient
-from qdrant_client.models import Filter, Prefetch, FusionQuery, Fusion, FieldCondition, MatchValue, MatchAny
+from qdrant_client.models import Filter, Prefetch, FusionQuery, Fusion, FieldCondition, MatchValue, MatchAny, HasIdCondition
 from typing import Dict, Any, List, Literal, Tuple
 import xml.etree.ElementTree as ET
 from pydantic import BaseModel, Field
@@ -5327,136 +5327,106 @@ def find_similar_procedures(
     object_type: str,
     object_name: str,
     procedure_name: str,
-    limit: int = 5
+    limit: int = 5,
+    module_name: str | None = None
 ) -> str:
     """
-    Найти процедуры с похожей логикой через эмбеддинги.
-    
-    **ВОЗМОЖНОСТИ:**
-    - 🔍 Семантический поиск похожих процедур
-    - 🎯 Использует векторное сходство для сравнения логики
-    - 📊 Показывает степень похожести
-    
-    **Полезно для:**
-    - Поиска дублирования кода
-    - Обучения (найти примеры реализации)
-    - Рефакторинга (объединить похожие процедуры)
-    - Поиска паттернов в кодовой базе
-    
+    Найти процедуры с похожим кодом по вектору процедуры-образца (без описания словами).
+
+    **Полезно для:** альтернативных реализаций того же (другой модуль, другой объект), образца для доработки,
+    одноимённых процедур других модулей с похожей логикой. Текстовые копии (объекты-копии, `_old`, ND74) надёжнее
+    искать `search_code_text` по характерной строке тела - он находит все места точно.
+
+    Вектор процедуры - её начало (до ~512 токенов, обычно 30-50 строк): у длинных процедур сходство - сходство
+    начала. Имена без учёта регистра; процедура с таким именем в нескольких модулях объекта (ПриОткрытии в разных
+    формах) - укажите module_name, иначе в ответе список модулей.
+
     Args:
         object_type: Тип объекта (Справочник, Документ и т.д.)
         object_name: Имя объекта
         procedure_name: Имя процедуры-образца
         limit: Количество похожих процедур (по умолчанию 5)
-    
+        module_name: Модуль процедуры-образца (МодульОбъекта, МодульФормы_ФормаДокумента …)
+
     Returns:
-        Список процедур с похожей логикой с оценкой сходства
-    
+        Похожие процедуры (кроме самого образца; одноимённые из других модулей - показываются) с оценкой сходства
+
     Examples:
-        find_similar_procedures("Справочник", "ЕУЗ", "ПриЗаписи", limit=3)
-        find_similar_procedures("Документ", "ЗаказПокупателя", "РассчитатьСумму")
+        find_similar_procedures("ОбщийМодуль", "ФункцииККМ", "СлужебныйВносВыносДенег", limit=3)
+        find_similar_procedures("Документ", "ЗаказПокупателя", "ПриОткрытии", module_name="МодульФормы_ФормаДокумента")
     """
     try:
-        # Найти процедуру-образец
-        filter_conditions = [
-            FieldCondition(key="object_type", match=MatchValue(value=object_type)),
-            FieldCondition(key="object_name", match=MatchValue(value=object_name)),
-            FieldCondition(key="procedure_name", match=MatchValue(value=procedure_name))
-        ]
-        
-        # ОПТИМИЗИРОВАНО: with_vectors=True только для получения одного вектора
-        results = qdrant_client.scroll(
-            collection_name=COLLECTION_PROCEDURES,
-            scroll_filter=Filter(must=filter_conditions),
-            limit=1,
-            with_payload=True,
-            with_vectors=True
-        )
-        
-        if not results[0]:
-            return f"❌ Процедура '{procedure_name}' не найдена в {object_type}.{object_name}"
-        
-        target_proc = results[0][0]
-        target_payload = target_proc.payload
-        target_vector = target_proc.vector.get('code') if hasattr(target_proc, 'vector') else None
-        
-        if not target_vector:
+        found = find_procedures_by_name(procedure_name, object_type, object_name, module_name=module_name)
+        if not found:
+            where = f"{object_type}.{object_name}" + (f" ({module_name})" if module_name else "")
+            return (f"❌ Процедура '{procedure_name}' не найдена в {where}. Имена процедур объекта - "
+                    f"get_module_outline / list_object_modules")
+        modules = sorted({p.get("module_name") for p in found})
+        if len(modules) > 1:
+            return (f"⚠️ '{procedure_name}' есть в нескольких модулях {object_type}.{object_name}: "
+                    f"{', '.join(modules)}. Укажите module_name.")
+        sample = found[0]
+        points = qdrant_client.retrieve(COLLECTION_PROCEDURES, ids=[sample["_id"]], with_payload=True,
+                                        with_vectors=["code"])
+        vector = points[0].vector if points else None
+        if isinstance(vector, dict):
+            vector = vector.get("code")
+        if not vector:
             return "❌ Вектор процедуры не найден"
-        
-        # Найти похожие процедуры
-        similar_results = qdrant_client.query_points(
+        target_payload = points[0].payload
+
+        # Сам образец - исключаем по id: одноимённые процедуры других модулей остаются
+        similar = qdrant_client.query_points(
             collection_name=COLLECTION_PROCEDURES,
-            query=target_vector,
+            query=vector,
             using="code",
-            limit=limit + 1,  # +1 чтобы исключить саму процедуру
+            query_filter=Filter(must_not=[HasIdCondition(has_id=[sample["_id"]])]),
+            limit=limit,
             with_payload=True
-        )
-        
-        output = []
-        output.append(f"🔍 Процедуры похожие на '{procedure_name}'")
-        output.append(f"📦 Объект-образец: {object_type}.{object_name}")
-        output.append(f"📝 Сигнатура: {target_payload.get('signature', '')}")
-        output.append("")
-        output.append(f"Найдено похожих процедур: {len(similar_results.points) - 1}")
-        output.append("=" * 70)
-        output.append("")
-        
-        count = 0
-        for result in similar_results.points:
+        ).points
+
+        output = [f"🔍 Процедуры, похожие на '{target_payload.get('procedure_name')}'",
+                  f"📦 Образец: {object_type}.{object_name} → {target_payload.get('module_name')}",
+                  f"📝 Сигнатура: {target_payload.get('signature', '')}",
+                  "",
+                  f"Найдено похожих процедур: {len(similar)}",
+                  "=" * 70,
+                  ""]
+        target_calls = set(target_payload.get('calls_to') or [])
+        for count, result in enumerate(similar, 1):
             payload = result.payload
-            
-            # Пропускаем саму процедуру-образец
-            if (payload.get('object_type') == object_type and 
-                payload.get('object_name') == object_name and 
-                payload.get('procedure_name') == procedure_name):
-                continue
-            
-            count += 1
-            if count > limit:
-                break
-            
-            score = getattr(result, 'score', 0)
-            similarity_percent = score * 100
-            
-            output.append(f"Результат {count} - Сходство: {similarity_percent:.1f}%")
+            copy = _copy_of(payload.get('object_type'), payload.get('object_name'))
+            output.append(f"Результат {count} - Сходство: {result.score * 100:.1f}%")
             output.append("-" * 70)
-            output.append(f"📦 Объект: {payload.get('object_type')}.{payload.get('object_name')}")
+            output.append(f"📦 Объект: {payload.get('object_type')}.{payload.get('object_name')}"
+                          + (f"  (копия {payload.get('object_type')}.{copy})" if copy else ""))
             output.append(f"📄 Модуль: {payload.get('module_name', 'Unknown')}")
             output.append(f"🔧 Процедура: {payload.get('procedure_name')}")
             output.append(f"📝 Сигнатура: {payload.get('signature', '')}")
-            
             if payload.get('is_export'):
                 output.append("🌐 Экспортная: ДА")
-            
-            # Показываем первые 10 строк кода для сравнения
             full_code = payload.get('full_code', '')
             if full_code:
                 code_lines = full_code.split('\n')
                 output.append(f"\n💻 Начало кода ({len(code_lines)} строк):")
                 output.append("```bsl")
                 output.append('\n'.join(code_lines[:10]))
-                if len(code_lines) > 10:
-                    output.append("...")
                 output.append("```")
-            
-            # Анализ похожести
-            target_calls = set(target_payload.get('calls_to', []))
-            similar_calls = set(payload.get('calls_to', []))
-            common_calls = target_calls & similar_calls
-            
+                if len(code_lines) > 10:
+                    output.append(f"⚠️ обрезано: показано 10 из {len(code_lines)} строк — "
+                                  f"find_procedure_code('{payload.get('object_type')}', '{payload.get('object_name')}', "
+                                  f"'{payload.get('procedure_name')}', module_name='{payload.get('module_name')}')")
+            common_calls = target_calls & set(payload.get('calls_to') or [])
             if common_calls:
-                output.append(f"\n🔗 Общие вызовы ({len(common_calls)}): {', '.join(list(common_calls)[:5])}")
-            
+                output.append(f"\n🔗 Общие вызовы ({len(common_calls)}): {', '.join(sorted(common_calls)[:5])}")
             output.append("")
-        
-        if count == 0:
+
+        if not similar:
             output.append("Похожие процедуры не найдены")
-        
         output.append("")
-        output.append("💡 Совет: Высокое сходство (>70%) может указывать на дублирование кода")
-        
+        output.append("💡 Высокое сходство (>70%) может указывать на дублирование кода; сравнивается начало процедур")
         return "\n".join(output)
-        
+
     except Exception as e:
         return f"❌ Ошибка поиска похожих процедур: {str(e)}"
 

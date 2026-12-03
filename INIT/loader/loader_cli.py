@@ -73,6 +73,7 @@ class FakeStreamlit(types.ModuleType):
         self.session_state = _SessionState()
         self._press = set(press_keys)
         self._last_progress = 0.0
+        self.errors = 0  # A6: st.error за запуск - код выхода 1
 
     # сообщения
     def _say(self, prefix, *a, **k):
@@ -84,7 +85,9 @@ class FakeStreamlit(types.ModuleType):
     def info(self, *a, **k): return self._say("", *a)
     def success(self, *a, **k): return self._say("", *a)
     def warning(self, *a, **k): return self._say("WARN ", *a)
-    def error(self, *a, **k): return self._say("ERROR ", *a)
+    def error(self, *a, **k):
+        self.errors += 1
+        return self._say("ERROR ", *a)
     def write(self, *a, **k): return self._say("", *a)
     def markdown(self, *a, **k): return self._say("", *a)
     def text(self, *a, **k): return self._say("  ", *a)
@@ -126,6 +129,16 @@ class FakeStreamlit(types.ModuleType):
     def button(self, label="", key=None, *a, **k):
         return key in self._press
 
+    # поля ввода - значения по умолчанию (фильтры отчёта об изменениях: без них - pandas падает на _Widget)
+    def multiselect(self, label="", options=(), default=None, *a, **k):
+        return list(default or [])
+
+    def text_input(self, label="", value="", *a, **k):
+        return value or ""
+
+    def checkbox(self, label="", value=False, *a, **k):
+        return value
+
     def stop(self):
         raise StopRun()
 
@@ -141,12 +154,27 @@ class FakeStreamlit(types.ModuleType):
         return lambda *a, **k: _Widget(self)
 
 
-def _module_payload_items(items, kind):
+def _module_payload_items(items, kind, lines):
+    from rag_extras import procedure_comment
     return [{"name": p["name"], "type": kind, "signature": f"{p['name']}({', '.join(p.get('params', []))})",
              "is_export": p.get("is_export", False), "params": p.get("params", []),
              "start_line": p["start_line"], "end_line": p["end_line"],
-             "calls_to": p.get("calls_to", []), "sql_calls": p.get("sql_calls", []), "comments": ""}
+             "calls_to": p.get("calls_to", []), "sql_calls": p.get("sql_calls", []),
+             "comments": procedure_comment(lines, p["start_line"])}
             for p in items]
+
+
+def _extract_root(zip_path: Path, dest: Path) -> Path:
+    """A9: распаковать архив парсера в dest и вернуть папку с objects.csv (корень или вложенная папка) -
+    как ищет её process_uploaded_data."""
+    with zipfile.ZipFile(zip_path) as z:
+        z.extractall(dest)
+    if (dest / "objects.csv").exists():
+        return dest
+    inner = [d for d in dest.iterdir() if d.is_dir() and (d / "objects.csv").exists()]
+    if inner:
+        return inner[0]
+    raise SystemExit(f"ERROR в архиве {zip_path} нет objects.csv")
 
 
 def sync_payload(loader, parsed_dir: Path) -> None:
@@ -189,8 +217,9 @@ def sync_payload(loader, parsed_dir: Path) -> None:
         if new_hash != old.get("content_hash"):
             stats["hash_fixed"] += 1
         stats["synced"] += 1
-        procs = _module_payload_items(m.get("procedures", []), "Процедура")
-        funcs = _module_payload_items(m.get("functions", []), "Функция")
+        lines = code.split("\n")
+        procs = _module_payload_items(m.get("procedures", []), "Процедура", lines)
+        funcs = _module_payload_items(m.get("functions", []), "Функция", lines)
         ops_modules.append(SetPayloadOperation(set_payload=SetPayload(points=[mid], payload={
             "procedures": procs, "functions": funcs, "content_hash": new_hash,
             "export_methods": [p["name"] for p in procs + funcs if p["is_export"]]})))
@@ -198,7 +227,7 @@ def sync_payload(loader, parsed_dir: Path) -> None:
             pid = loader.generate_deterministic_id(f"{key}.{p['name']}")
             ops_procs.append(SetPayloadOperation(set_payload=SetPayload(points=[pid], payload={
                 "calls_to": p["calls_to"], "sql_calls": p["sql_calls"], "params": p["params"],
-                "is_export": p["is_export"], "signature": p["signature"]})))
+                "is_export": p["is_export"], "signature": p["signature"], "comments": p["comments"]})))
 
     for coll, ops in ((loader.COLLECTION_MODULES, ops_modules), (loader.COLLECTION_PROCEDURES, ops_procs)):
         for i in range(0, len(ops), 200):
@@ -243,14 +272,11 @@ def main():
         parsed_dir = None
 
     try:
+        if parsed_dir is None and (args.help_only or args.sync_payload):
+            tmp = Path(tempfile.mkdtemp())
+            parsed_dir = _extract_root(zip_path, tmp)
+
         if args.help_only:
-            if parsed_dir is None:
-                parsed_dir = Path(tempfile.mkdtemp())
-                tmp = tmp or parsed_dir
-                zipfile.ZipFile(zip_path).extractall(parsed_dir)
-                inner = [d for d in parsed_dir.iterdir() if d.is_dir() and (d / "objects.csv").exists()]
-                if not (parsed_dir / "objects.csv").exists() and len(inner) == 1:
-                    parsed_dir = inner[0]
             started = time.time()
             client = loader.QdrantClient(host=loader.QDRANT_HOST, port=loader.QDRANT_PORT, timeout=600)
             stats = loader.load_help_step(client, parsed_dir)
@@ -258,9 +284,6 @@ def main():
             return 0 if stats else 1
 
         if args.sync_payload:
-            if parsed_dir is None:
-                parsed_dir = Path(tempfile.mkdtemp())
-                zipfile.ZipFile(zip_path).extractall(parsed_dir)
             sync_payload(loader, parsed_dir)
 
         started = time.time()
@@ -269,14 +292,26 @@ def main():
                 loader.process_uploaded_data(
                     str(zip_path), force_restart=not args.resume, incremental_mode=args.incremental,
                     embedding_batch_size=args.embedding_batch_size, max_workers=args.max_workers)
+                if fake.errors:
+                    print(f"ERROR Готово за {time.time() - started:.0f} с, ошибок: {fake.errors} "
+                          f"(индекс может быть неполным)", flush=True)
+                    return 1
                 print(f"Готово за {time.time() - started:.0f} с", flush=True)
                 return 0
             except RerunRun:
                 continue
             except StopRun:
+                if fake.errors:
+                    print(f"ERROR Загрузка остановлена, ошибок: {fake.errors}", flush=True)
+                    return 1
                 if args.incremental and not args.yes:
                     print("Статистика показана; для загрузки запустите с --yes", flush=True)
                 return 0
+            except Exception:
+                # A7: обрыв (эмбеддинги, Qdrant) не оставляет коллекции без индексации
+                loader.restore_indexing(loader.QdrantClient(host=loader.QDRANT_HOST, port=loader.QDRANT_PORT,
+                                                            timeout=60), log=print)
+                raise
         print("ERROR слишком много перезапусков", flush=True)
         return 1
     finally:

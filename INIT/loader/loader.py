@@ -55,9 +55,10 @@ from config import (
     CHUNK_SIZE, MIN_LINES_FOR_CHUNKING
 )
 from rag_extras import (
-    ensure_payload_indexes, procedure_embedding_text, read_build_info, write_index_meta, now_utc,
+    ensure_payload_indexes, procedure_comment, procedure_embedding_text, read_build_info, write_index_meta, now_utc,
     PROC_EMBED_MAX_CHARS, CHUNK_WINDOW_OVERLAP, code_windows, window_embedding_text
 )
+from token_windows import fetch_tokenization, plan_items
 from help_indexer import load_help, COLLECTION_HELP
 
 
@@ -921,6 +922,32 @@ def extract_module_context(code: str, max_lines: int = 50) -> str:
     return '\n'.join(context_lines) if context_lines else ''
 
 
+def plan_token_cuts(obj_type: str, obj_name: str, module_name: str, code: str, parsed: Dict) -> bool:
+    """Нарезка по токенам модели (A2): у процедур - 'embed_end' (символов кода в векторе процедуры) и
+    'token_windows' (окна хвоста), у модуля без процедур - parsed['module_token_windows'].
+    Один запрос /tokenize на модуль; False - сервис не дал токенов, chunk_by_procedures режет по символам."""
+    items = parsed.get('procedures', []) + parsed.get('functions', [])
+    base = f"{obj_type}.{obj_name}.{module_name}"
+    if items:
+        heads = [f"{base}.{it['name']}" for it in items]
+        codes = [it.get('full_code', '') or '' for it in items]
+    elif code.strip():
+        heads, codes = [base], [code]
+    else:
+        return True
+    tok = fetch_tokenization(EMBEDDING_SERVICE_URL, heads + codes)
+    if tok is None:
+        return False
+    plan = plan_items(tok, heads, codes, CHUNK_WINDOW_OVERLAP, whole=not items)
+    if not items:
+        parsed['module_token_windows'] = plan[0][1]
+        return True
+    for it, (end, windows) in zip(items, plan):
+        it['embed_end'] = end
+        it['token_windows'] = windows
+    return True
+
+
 def chunk_by_procedures(code: str, parsed_items: Dict, max_chunk_lines: int = 500,
                         overlap_lines: int = 50, max_context_lines: int = 50) -> List[Dict]:
     """
@@ -939,9 +966,12 @@ def chunk_by_procedures(code: str, parsed_items: Dict, max_chunk_lines: int = 50
 
     for item in items:
         proc_code = item.get('full_code', '') or ''
-        if len(proc_code) <= PROC_EMBED_MAX_CHARS:
+        if 'token_windows' in item:  # нарезка по токенам (plan_token_cuts)
+            windows = item['token_windows']
+        elif len(proc_code) <= PROC_EMBED_MAX_CHARS:
             continue
-        windows = code_windows(proc_code, PROC_EMBED_MAX_CHARS - CHUNK_WINDOW_OVERLAP)
+        else:
+            windows = code_windows(proc_code, PROC_EMBED_MAX_CHARS - CHUNK_WINDOW_OVERLAP)
         for part_index, (cs, ce) in enumerate(windows):
             first_line = item['start_line'] + proc_code.count(chr(10), 0, cs)
             text = proc_code[cs:ce]
@@ -960,7 +990,7 @@ def chunk_by_procedures(code: str, parsed_items: Dict, max_chunk_lines: int = 50
             })
 
     if not items and code.strip():
-        windows = code_windows(code, 0)
+        windows = parsed_items.get('module_token_windows') or code_windows(code, 0)
         for part_index, (cs, ce) in enumerate(windows):
             first_line = 1 + code.count(chr(10), 0, cs)
             text = code[cs:ce]
@@ -1415,6 +1445,33 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
         st.success(f"✅ Коллекция {COLLECTION_PROCEDURES} создана (индексация отключена)")
 
 
+INDEXING_THRESHOLD = 20000
+
+
+def restore_indexing(client: QdrantClient, log=None) -> List[str]:
+    """A7: коллекциям с отключённой индексацией (indexing_threshold == 0 - так их создаёт create_collections на время
+    загрузки) вернуть порог. Вызывается в начале и в конце любого запуска: лечит оборванные загрузки и коллекции,
+    созданные инкрементальной загрузкой. Ошибки не прерывают загрузку."""
+    restored = []
+    try:
+        names = [c.name for c in client.get_collections().collections]
+    except Exception as e:
+        logger.warning(f"restore_indexing: список коллекций: {e}")
+        return restored
+    for name in names:
+        try:
+            cfg = client.get_collection(name).config.optimizer_config
+            if cfg is not None and cfg.indexing_threshold == 0:
+                client.update_collection(collection_name=name, optimizers_config=OptimizersConfigDiff(
+                    indexing_threshold=INDEXING_THRESHOLD))
+                restored.append(name)
+        except Exception as e:
+            logger.warning(f"restore_indexing: {name}: {e}")
+    if restored:
+        (log or logger.info)(f"🔧 Индексация включена (indexing_threshold={INDEXING_THRESHOLD}): {', '.join(restored)}")
+    return restored
+
+
 def load_modules_metadata(metadata_dir: Path) -> Optional[Dict]:
     """
     Загрузка modules_metadata.json для использования данных о процедурах/функциях.
@@ -1579,7 +1636,7 @@ def process_object_modules(
                     'start_line': start_line,
                     'end_line': end_line,
                     'signature': signature,
-                    'comments': '',  # Комментарии уже включены в start_line
+                    'comments': procedure_comment(lines, start_line),  # Г2: шапка // (входит в start_line)
                     'full_code': proc_code,
                     'calls_to': proc.get('calls_to', []),  # Берем из JSON, если есть
                     'sql_calls': proc.get('sql_calls', [])
@@ -1606,12 +1663,15 @@ def process_object_modules(
                     'start_line': start_line,
                     'end_line': end_line,
                     'signature': signature,
-                    'comments': '',  # Комментарии уже включены в start_line
+                    'comments': procedure_comment(lines, start_line),  # Г2: шапка // (входит в start_line)
                     'full_code': func_code,
                     'calls_to': func.get('calls_to', []),  # Берем из JSON, если есть
                     'sql_calls': func.get('sql_calls', [])
                 })
             
+            # Сколько кода идёт в вектор процедуры и окна хвостов - по токенам модели (A2); без /tokenize - по символам
+            plan_token_cuts(obj_type, obj_name, module_display_name, module_code, parsed)
+
             # Семантическое чанкование с настраиваемыми параметрами
             code_chunks = chunk_by_procedures(module_code, parsed, max_chunk_lines, overlap_lines, max_context_lines)
             
@@ -2138,7 +2198,9 @@ def process_objects_chunk_with_embeddings(
     embedding_batch_size: int,
     max_retries: int,
     base_timeout: int,
-    show_progress: bool = True
+    show_progress: bool = True,
+    before_write=None,
+    written: Optional[Dict] = None,
 ) -> Tuple[int, int, int, int, int]:
     """
     Обработка чанка объектов с генерацией эмбеддингов и загрузкой в Qdrant.
@@ -2165,7 +2227,11 @@ def process_objects_chunk_with_embeddings(
         max_retries: Максимальное количество повторных попыток
         base_timeout: Базовый таймаут для запросов
         show_progress: Показывать ли детальный прогресс
-    
+        before_write: вызывается перед первой записью в Qdrant (A3: полная загрузка пересоздаёт коллекции
+            только после успешных эмбеддингов первого чанка)
+        written: A8 - сюда собираются id записанных модулей ("modules") и id построенных точек окон / процедур
+            по module_id ("children": {module_id: set(id)}), чтобы после записи удалить лишь устаревшие точки
+
     Returns:
         Tuple[objects, modules, chunks, procedures, reused_embeddings]: Количество загруженных точек и переиспользованных эмбеддингов
     """
@@ -2378,6 +2444,10 @@ def process_objects_chunk_with_embeddings(
                         "code": chunk.get('code', ''),
                         "chunk_type": chunk.get('chunk_type', 'unknown'),
                         "procedure_name": chunk.get('procedure_name'),
+                        # Г1: ключ для group_by - окна одной процедуры (у "full" - модуля) в одну группу;
+                        # совпадает с ключом точки процедуры в 1c_procedures
+                        "procedure_key": (f"{module_key}.{chunk['procedure_name']}"
+                                          if chunk.get('procedure_name') else module_key),
                         "part_index": chunk.get('part_index'),
                         "total_parts": chunk.get('total_parts'),
                         "procedures_in_chunk": [
@@ -2599,7 +2669,14 @@ def process_objects_chunk_with_embeddings(
     
     # Таймер загрузки в Qdrant
     qdrant_start_time = time.time()
-    
+
+    if before_write is not None:
+        before_write()
+    if written is not None:
+        # Окна и процедуры - все построенные id: при неудачном батче старые точки с теми же id остаются
+        for pt in chunks_points + procedures_points:
+            written.setdefault("children", {}).setdefault(pt.payload.get("module_id"), set()).add(pt.id)
+
     # Загружаем объекты
     if objects_points:
         for i in range(0, len(objects_points), upload_batch_size):
@@ -2617,6 +2694,8 @@ def process_objects_chunk_with_embeddings(
             batch = modules_points[i:i + upload_batch_size]
             if upsert_with_retry(client, COLLECTION_MODULES, batch):
                 uploaded_counts[1] += len(batch)
+                if written is not None:
+                    written.setdefault("modules", set()).update(pt.id for pt in batch)
     
     # Загружаем чанки
     if chunks_points:
@@ -2796,7 +2875,9 @@ def process_uploaded_data(
     
     if not csv_file.exists():
         st.error("❌ Файл objects.csv не найден")
-        return
+        st.session_state.loading_started = False
+        st.session_state.loading_params = None
+        st.stop()
     
     if not modules_dir.exists():
         st.warning("⚠️ Папка modules не найдена")
@@ -2821,6 +2902,8 @@ def process_uploaded_data(
     # Подключение к Qdrant
     st.info("🔌 Подключение к Qdrant...")
     client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, timeout=600)
+    # A7: индексация, оставшаяся выключенной после прошлого оборванного запуска
+    restore_indexing(client, log=st.info)
     
     # Получаем размер вектора
     test_embedding = get_embeddings(["тест"])[0]
@@ -2841,8 +2924,19 @@ def process_uploaded_data(
             st.session_state.loading_params = None
             st.stop()
     
-    # Создание коллекций (с учётом режима)
-    create_collections(client, vector_size, incremental=incremental_mode)
+    # Создание коллекций (с учётом режима). A3: полная загрузка удаляет и создаёт коллекции не здесь, а перед первой
+    # записью (после эмбеддингов первого чанка) - обрыв на сборе данных или эмбеддингах не оставляет индекс пустым
+    collections_ready = [False]
+
+    def prepare_collections():
+        if not collections_ready[0]:
+            create_collections(client, vector_size, incremental=incremental_mode)
+            collections_ready[0] = True
+
+    if incremental_mode:
+        prepare_collections()
+    else:
+        st.info("🔧 Коллекции будут пересозданы перед первой записью (после эмбеддингов первого чанка)")
     
     changes_info = None
     existing_objects_hashes = {}
@@ -2984,7 +3078,7 @@ def process_uploaded_data(
                     progress_bar.progress(0.3 + (completed / total) * 0.2)  # 30-50% прогресса
                     status_text.text(f"Обработано модулей: {completed}/{total}")
                 except Exception as e:
-                    st.warning(f"⚠️ Ошибка обработки модулей {obj['obj_type']}.{obj['obj_name']}: {e}")
+                    st.error(f"❌ Ошибка обработки модулей {obj['obj_type']}.{obj['obj_name']}: {e}")
         
         # Сохраняем modules_data в кеш
         st.session_state[f'modules_data_{archive_hash}'] = modules_data
@@ -2998,6 +3092,10 @@ def process_uploaded_data(
     # Отладочная информация о найденных данных
     total_modules = sum(len(m.get('modules', [])) for m in modules_data.values())
     st.info(f"📊 Найдено в архиве: объектов={len(all_objects_data)}, модулей={total_modules}")
+    # A6: модули, которые не удалось разобрать, в индекс не попадут - это ошибка запуска (CLI вернёт код 1)
+    module_errors = sum(len(m.get('processing_errors') or {}) for m in modules_data.values())
+    if module_errors:
+        st.error(f"❌ Ошибок обработки модулей: {module_errors} (эти модули не попадут в индекс)")
     
     # Показываем предупреждения о несоответствии с детальной информацией
     if warnings_count > 0:
@@ -3230,11 +3328,12 @@ def process_uploaded_data(
             except Exception as e:
                 st.warning(f"⚠️ Ошибка удаления модулей: {e}")
         
-        # Объединяем ID удалённых и изменённых модулей для удаления их чанков/процедур
-        modules_to_cleanup = (changes_info.get('deleted_module_ids', []) + 
-                             changes_info.get('changed_module_ids', []))
+        # Чанки и процедуры удалённых модулей - сразу. A8: у изменённых - после записи новых точек (id
+        # детерминированные - upsert перезапишет, удаляются лишь лишние), обрыв не оставляет модуль без точек
+        modules_to_cleanup = list(changes_info.get('deleted_module_ids', []))
+        changed_module_ids = list(changes_info.get('changed_module_ids', []))
         
-        # Удаляем связанные чанки и процедуры для удалённых и изменённых модулей
+        # Удаляем связанные чанки и процедуры для удалённых модулей
         if modules_to_cleanup:
             st.info(f"🗑️ Удаление чанков и процедур для {len(modules_to_cleanup)} модулей...")
             try:
@@ -3283,6 +3382,9 @@ def process_uploaded_data(
     # Счётчики для статистики
     total_uploaded = [0, 0, 0, 0]  # objects, modules, chunks, procedures
     total_reused_embeddings = 0  # Переиспользованные эмбеддинги
+    written = {}  # A8: записанные модули и построенные точки окон / процедур
+    if not (incremental_mode and changes_info):
+        changed_module_ids = []
     
     # Получаем процесс для метрик памяти (опционально)
     process = psutil.Process() if PSUTIL_AVAILABLE else None
@@ -3313,7 +3415,9 @@ def process_uploaded_data(
             embedding_batch_size=embedding_batch_size,
             max_retries=max_retries,
             base_timeout=base_timeout,
-            show_progress=False
+            show_progress=False,
+            before_write=prepare_collections,
+            written=written,
         )
         
         # Обновляем счётчики
@@ -3373,37 +3477,38 @@ def process_uploaded_data(
     
     status_text.text("✅ Загрузка завершена!")
     
-    # Включаем индексацию обратно после загрузки всех данных
-    if not incremental_mode:
-        st.info("🔧 Включение индексации и оптимизация коллекций...")
-        try:
-            client.update_collection(
-                collection_name=COLLECTION_OBJECTS,
-                optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=20000  # Включить индексацию обратно
-                )
-            )
-            client.update_collection(
-                collection_name=COLLECTION_MODULES,
-                optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=20000
-                )
-            )
-            client.update_collection(
-                collection_name=COLLECTION_CHUNKS,
-                optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=20000
-                )
-            )
-            client.update_collection(
-                collection_name=COLLECTION_PROCEDURES,
-                optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=20000
-                )
-            )
-            st.success("✅ Индексация включена для всех коллекций")
-        except Exception as e:
-            st.warning(f"⚠️ Ошибка при включении индексации: {e}")
+    prepare_collections()  # полная загрузка без объектов - коллекции всё равно пересоздаются
+
+    # A8: у изменённых модулей - удалить окна и процедуры, которых нет среди записанных в этом запуске
+    stale_modules = [mid for mid in changed_module_ids if mid in written.get("modules", set())]
+    if stale_modules:
+        stale_removed = 0
+        for collection_name in (COLLECTION_CHUNKS, COLLECTION_PROCEDURES):
+            for mid in stale_modules:
+                keep = written.get("children", {}).get(mid, set())
+                try:
+                    old_ids = []
+                    offset = None
+                    while True:
+                        pts, offset = client.scroll(collection_name, scroll_filter=Filter(
+                            must=[FieldCondition(key="module_id", match=MatchValue(value=mid))]),
+                            limit=1000, offset=offset, with_payload=False, with_vectors=False)
+                        old_ids += [pt.id for pt in pts if pt.id not in keep]
+                        if offset is None:
+                            break
+                    if old_ids:
+                        client.delete(collection_name=collection_name, points_selector=old_ids)
+                        stale_removed += len(old_ids)
+                except Exception as e:
+                    st.warning(f"⚠️ Ошибка удаления устаревших точек {collection_name} (module_id={mid}): {e}")
+        st.info(f"🗑️ Изменённые модули: {len(stale_modules)}, удалено устаревших окон и процедур: {stale_removed}")
+    not_written = len(changed_module_ids) - len(stale_modules)
+    if not_written:
+        st.warning(f"⚠️ Изменённых модулей без записанной точки модуля: {not_written} - их старые окна и процедуры "
+                   f"оставлены")
+
+    # A7: включить индексацию (полная загрузка создаёт коллекции с indexing_threshold=0, инкрементальная - новые)
+    restore_indexing(client, log=st.success)
     
     # Статистика
     total_time = time.time() - (phase1_start)
@@ -3807,6 +3912,14 @@ def main():
         """
     )
     
+    if not incremental_mode:
+        # A3: Streamlit останавливает запуск при закрытии / переподключении вкладки
+        st.warning(
+            "⚠️ Полная загрузка большой конфигурации идёт часами: не закрывайте и не перезагружайте вкладку - "
+            "загрузка оборвётся. Надёжнее - из командной строки в фоне:\n\n"
+            "`docker exec -d loader-1c sh -c \"python loader_cli.py /app/<архив>.zip --yes > /app/load_full.log 2>&1\"`"
+            "\n\nпрогресс - `docker exec loader-1c tail -f /app/load_full.log`")
+    
     # === ОПЦИИ ===
     with st.expander("⚙️ Дополнительные опции"):
         force_restart = st.checkbox(
@@ -3864,6 +3977,8 @@ def main():
             st.error(f"❌ Ошибка при загрузке: {e}")
             import traceback
             st.code(traceback.format_exc())
+            # A7: оборванная загрузка не оставляет коллекции без индексации
+            restore_indexing(QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, timeout=60), log=st.info)
             
             st.session_state.loading_started = False
             st.session_state.loading_params = None

@@ -673,7 +673,7 @@ Ext/                               # Расширение конфигураци
 | Predefined | + | - | - | + | + | - | - | - |
 | Code | + | - | - | + | + | + | - | - |
 | Description | + | - | - | + | + | + | - | + |
-| IsFolder | +* | - | - | - | - | - | - | - |
+| IsFolder | +* | - | - | - | +* | - | - | - |
 | Owner | +** | - | - | - | - | - | - | - |
 | Parent | +* | - | - | + | +* | - | - | - |
 | Date | - | + | - | - | - | - | + | + |
@@ -694,6 +694,16 @@ Ext/                               # Расширение конфигураци
 | BusinessProcess | - | - | - | - | - | - | - | + |
 
 `*` — используется, если Hierarchical=true. `**` — используется, если задан Owners. Это условия смысла реквизита, а не его присутствия в XML: в выгруженной секции `<StandardAttributes>` реквизиты `IsFolder`, `Owner`, `Parent` есть всегда (см. начало §5).
+
+`IsFolder` у ПВХ: иерархия ПВХ — только иерархия групп, поэтому при `Hierarchical=true` есть и `Parent`, и `IsFolder` (свойства `HierarchyType` у ПВХ нет). В выгруженной секции `<StandardAttributes>` ПВХ `IsFolder` есть всегда (порядок — выше).
+
+`Code`, `Description`, `Number`, `Order` есть, если соответствующая длина (`CodeLength`, `DescriptionLength`, `NumberLength`, `OrderLength`) не `0`.
+
+**ChartOfCalculationTypes** (в таблице нет; блока `<StandardAttributes>` в выгрузках нет, набор — по платформе): `Ref`, `DeletionMark`, `PredefinedDataName`, `Predefined`, `Code`, `Description`, `ActionPeriodIsBasic` (если `ActionPeriodUse=true`, §12.3).
+
+`DataProcessor`, `Report` — стандартных реквизитов нет.
+
+`Posted` у документа есть всегда, в том числе при `<Posting>Deny</Posting>`: проверено по структуре хранения WMS (`ПолучитьСтруктуруХраненияБазыДанных`) — у `Документ.Счет` и `Документ.СчетВходящий` (`Posting=Deny`) в таблицах `_Document*` есть колонка `_Posted` «Проведен».
 
 **Стандартные реквизиты регистров:**
 

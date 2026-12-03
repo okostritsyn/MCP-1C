@@ -11,7 +11,7 @@ import csv
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, asdict, field
 
 from form_bin_reader import read_form_module, read_form_description
@@ -258,20 +258,29 @@ class Config1CParser:
 
                 yield file_path, module_type, form_xml_path
 
-        # Макеты объекта: текстовые (код через Выполнить()) - D6, схемы компоновки - тексты запросов, D3
+        # Макеты: текстовые (код через Выполнить()) - D6, схемы компоновки - тексты запросов, D3.
+        # Имя модуля (Макет_X / СКД_X) - по папке над Ext: Templates/X/Ext или CommonTemplates/X/Ext
+        for _name, kind, tmpl_dir in self._object_templates(obj_dir, eng_type):
+            if kind == "TextDocument" and (tmpl_dir / "Template.txt").exists():
+                yield tmpl_dir / "Template.txt", "TextTemplate", None
+            elif kind == "DataCompositionSchema" and (tmpl_dir / "Template.xml").exists():
+                dcs = self._get_dcs(tmpl_dir / "Template.xml")
+                if dcs and dcs.get("queries"):
+                    virtual = tmpl_dir / "Template.dcs.bsl"
+                    self.virtual_modules[str(virtual)] = dcs_queries_module(dcs["queries"])
+                    yield virtual, "DCSQuery", None
+
+    @staticmethod
+    def _object_templates(obj_dir: Path, eng_type: str):
+        """(имя, TemplateType, папка Ext с телом) - макеты объекта (Templates/<X>.xml + Templates/<X>/Ext)
+        или сам общий макет (CommonTemplates/<X>.xml + CommonTemplates/<X>/Ext)."""
+        if eng_type == "CommonTemplates":
+            yield obj_dir.name, template_type(obj_dir.parent / f"{obj_dir.name}.xml"), obj_dir / "Ext"
+            return
         templates_dir = obj_dir / "Templates"
         if templates_dir.is_dir():
             for tmpl_xml in sorted(templates_dir.glob("*.xml")):
-                kind = template_type(tmpl_xml)
-                tmpl_dir = templates_dir / tmpl_xml.stem / "Ext"
-                if kind == "TextDocument" and (tmpl_dir / "Template.txt").exists():
-                    yield tmpl_dir / "Template.txt", "TextTemplate", None
-                elif kind == "DataCompositionSchema" and (tmpl_dir / "Template.xml").exists():
-                    dcs = self._get_dcs(tmpl_dir / "Template.xml")
-                    if dcs and dcs.get("queries"):
-                        virtual = tmpl_dir / "Template.dcs.bsl"
-                        self.virtual_modules[str(virtual)] = dcs_queries_module(dcs["queries"])
-                        yield virtual, "DCSQuery", None
+                yield tmpl_xml.stem, template_type(tmpl_xml), templates_dir / tmpl_xml.stem / "Ext"
 
     def _get_dcs(self, template_xml: Path) -> Dict:
         key = str(template_xml)
@@ -550,17 +559,15 @@ class Config1CParser:
                 structures.append(structure)
         obj_info.form_attributes = form_attrs
         obj_info.form_structures = structures
-        # СКД (D3)
+        # СКД (D3): макеты объекта и сам общий макет
         dcs_list = []
-        templates_dir = obj_dir / "Templates"
-        if templates_dir.is_dir():
-            for tmpl_xml in sorted(templates_dir.glob("*.xml")):
-                if template_type(tmpl_xml) != "DataCompositionSchema":
-                    continue
-                dcs = self._get_dcs(templates_dir / tmpl_xml.stem / "Ext" / "Template.xml")
-                if dcs and (dcs.get("fields") or dcs.get("parameters")):
-                    dcs_list.append({"template": tmpl_xml.stem, "fields": dcs.get("fields", []),
-                                     "parameters": dcs.get("parameters", [])})
+        for tmpl_name, kind, tmpl_dir in self._object_templates(obj_dir, eng_type):
+            if kind != "DataCompositionSchema":
+                continue
+            dcs = self._get_dcs(tmpl_dir / "Template.xml")
+            if dcs and (dcs.get("fields") or dcs.get("parameters")):
+                dcs_list.append({"template": tmpl_name, "fields": dcs.get("fields", []),
+                                 "parameters": dcs.get("parameters", [])})
         obj_info.dcs = dcs_list
 
     _DEFAULT_FORM_RE = re.compile(r"<((?:Default|Auxiliary)\w*Form)>([^<]+)</\1>")
@@ -677,17 +684,17 @@ class Config1CParser:
                 return self._parse_enum_xml(first_child, ns)
             elif local_tag == 'CommonModule':
                 return self._parse_common_module_xml(first_child, ns)
-            elif local_tag in ('DataProcessor', 'Report', 'ChartOfCharacteristicTypes'):
-                # D1: реквизиты и табличные части - та же структура, что у документа
-                return self._parse_document_xml(first_child, ns)
+            elif local_tag in ('DataProcessor', 'Report'):
+                # D1: реквизиты и табличные части - та же структура, что у документа; стандартных реквизитов нет
+                return self._parse_document_xml(first_child, ns, local_tag)
             elif local_tag == 'ScheduledJob':
                 return parse_scheduled_job(xml_file)
             elif local_tag == 'EventSubscription':
                 return parse_event_subscription(xml_file, self.normalize_type)
-            elif local_tag in ('ChartOfAccounts', 'ChartOfCalculationTypes', 'ExchangePlan',
-                               'BusinessProcess', 'Task'):
+            elif local_tag in ('ChartOfCharacteristicTypes', 'ChartOfAccounts', 'ChartOfCalculationTypes',
+                               'ExchangePlan', 'BusinessProcess', 'Task'):
                 # Реквизиты и табличные части - как у документа; плюс признаки учёта, реквизиты адресации
-                result = self._parse_document_xml(first_child, ns)
+                result = self._parse_document_xml(first_child, ns, local_tag)
                 result["attributes"] += self._child_fields(first_child, ns, self.EXTRA_FIELD_KINDS)
                 result["properties"] = self._kind_properties(first_child, ns)
                 if local_tag == 'ExchangePlan':
@@ -842,19 +849,7 @@ class Config1CParser:
                     if based_ref:
                         based_on.append(self.normalize_type(based_ref))
                         
-        # StandardAttributes: блок md:StandardAttributes выгружается только после настройки реквизитов
-        # и тогда всегда полным набором (с Parent/Owner даже у неиерархического справочника без владельцев),
-        # поэтому применимые реквизиты считаются по свойствам (spec: 1c-config-objects-spec §5)
-        hierarchical = self._find_text(props, 'md:Hierarchical', ns).lower() == 'true' if props is not None else False
-        folders = hierarchical and self._find_text(props, 'md:HierarchyType', ns) != 'HierarchyOfItems'
-        code_len = self._find_text(props, 'md:CodeLength', ns) if props is not None else ""
-        descr_len = self._find_text(props, 'md:DescriptionLength', ns) if props is not None else ""
-        std_names = ["PredefinedDataName", "Predefined", "Ref", "DeletionMark"]
-        std_names += (["IsFolder"] if folders else []) + (["Owner"] if owners else []) \
-            + (["Parent"] if hierarchical else []) \
-            + (["Description"] if descr_len not in ("0",) else []) + (["Code"] if code_len not in ("0",) else [])
-        std_attr_translate = self.get_standard_attribute_map()
-        standard_attrs = [std_attr_translate.get(n, n) for n in std_names]
+        standard_attrs = self._standard_attributes('Catalog', props, ns, has_owners=bool(owners))
 
 
         # Attributes (ChildObjects/Attribute)
@@ -940,10 +935,63 @@ class Config1CParser:
             "tabular_sections": tabular_sections
         }
 
-    def _parse_document_xml(self, document_elem: ET.Element, ns: Dict[str, str]) -> Dict:
+    # Стандартные реквизиты по видам (spec: 1c-config-objects-spec §5.3). Блок md:StandardAttributes
+    # выгружается не всегда, а если есть - полным набором (Parent/Owner/IsFolder даже у неиерархического
+    # объекта без владельцев), поэтому применимые реквизиты считаются по свойствам.
+    # Условные: "?Hier" - при Hierarchical, "?Folders" - иерархия групп, "?Owner" - задан Owners,
+    # "?Code"/"?Descr"/"?Number"/"?Order" - длина не 0, "?ActionPeriod" - ActionPeriodUse=true.
+    STANDARD_ATTRIBUTES_BY_KIND = {
+        'Catalog': ["PredefinedDataName", "Predefined", "Ref", "DeletionMark", "IsFolder?Folders",
+                    "Owner?Owner", "Parent?Hier", "Description?Descr", "Code?Code"],
+        # Posted есть всегда, и при Posting=Deny (структура хранения WMS: _Posted у Счет, СчетВходящий)
+        'Document': ["Posted", "Ref", "DeletionMark", "Date", "Number?Number"],
+        # Иерархия ПВХ - только групп: IsFolder вместе с Parent
+        'ChartOfCharacteristicTypes': ["PredefinedDataName", "Predefined", "Ref", "DeletionMark",
+                                       "IsFolder?Hier", "Parent?Hier", "Description?Descr", "Code?Code",
+                                       "ValueType"],
+        # Иерархия счетов встроенная (свойства Hierarchical нет) - Parent всегда
+        'ChartOfAccounts': ["PredefinedDataName", "Predefined", "Ref", "DeletionMark", "Parent",
+                            "Description?Descr", "Code?Code", "Order?Order", "Type", "OffBalance"],
+        # Спецификация даёт лишь ActionPeriodIsBasic (§12.3); остальное - набор платформы
+        'ChartOfCalculationTypes': ["PredefinedDataName", "Predefined", "Ref", "DeletionMark",
+                                    "Description?Descr", "Code?Code", "ActionPeriodIsBasic?ActionPeriod"],
+        'ExchangePlan': ["Ref", "DeletionMark", "Description?Descr", "Code?Code", "ThisNode", "SentNo",
+                         "ReceivedNo"],
+        'BusinessProcess': ["Ref", "DeletionMark", "Date", "Number?Number", "Started", "Completed", "HeadTask"],
+        'Task': ["Ref", "DeletionMark", "Date", "Number?Number", "Description?Descr", "Executed", "RoutePoint",
+                 "BusinessProcess"],
+    }
+
+    def _standard_attributes(self, kind: str, props: Optional[ET.Element], ns: Dict[str, str],
+                             has_owners: bool = False) -> List[str]:
+        """Стандартные реквизиты объекта вида kind (рус. имена); DataProcessor/Report и прочие - []."""
+        def prop(tag: str) -> str:
+            return self._find_text(props, f'md:{tag}', ns) if props is not None else ""
+
+        hierarchical = prop('Hierarchical').lower() == 'true'
+        conditions = {
+            "Hier": hierarchical,
+            "Folders": hierarchical and prop('HierarchyType') != 'HierarchyOfItems',
+            "Owner": has_owners,
+            "Code": prop('CodeLength') != '0',
+            "Descr": prop('DescriptionLength') != '0',
+            "Number": prop('NumberLength') != '0',
+            "Order": prop('OrderLength') != '0',
+            "ActionPeriod": prop('ActionPeriodUse').lower() == 'true',
+        }
+        translate = self.get_standard_attribute_map()
+        result = []
+        for spec in self.STANDARD_ATTRIBUTES_BY_KIND.get(kind, []):
+            name, _, condition = spec.partition('?')
+            if not condition or conditions[condition]:
+                result.append(translate.get(name, name))
+        return result
+
+    def _parse_document_xml(self, document_elem: ET.Element, ns: Dict[str, str], kind: str = 'Document') -> Dict:
         """
         Парсер для Document (Документ) из 1C конфигурации.
         Извлекает все реквизиты, табличные части и регистры.
+        Тем же разбором - обработки, отчёты, ПВХ, планы и т.п. (kind - вид объекта для стандартных реквизитов).
         """
         
         # ===== Properties: Name, Synonym, Comment, RegisterRecords =====
@@ -972,14 +1020,8 @@ class Config1CParser:
                     if register_ref:
                         register_records.append(self.normalize_type(register_ref))
 
-        # ===== StandardAttributes (стандартные реквизиты документа) =====
-        # Блок md:StandardAttributes есть не всегда (и тогда полный) - применимые считаются по свойствам
-        std_attr_translate = self.get_standard_attribute_map()
-        posting = self._find_text(props, 'md:Posting', ns) if props is not None else ""
-        number_len = self._find_text(props, 'md:NumberLength', ns) if props is not None else ""
-        std_names = (["Posted"] if posting != "Deny" else []) + ["Ref", "DeletionMark", "Date"] \
-            + (["Number"] if number_len != "0" else [])
-        standard_attrs = [std_attr_translate.get(n, n) for n in std_names]
+        # ===== StandardAttributes - по виду объекта (обработка/отчёт - без стандартных реквизитов) =====
+        standard_attrs = self._standard_attributes(kind, props, ns)
 
         # ===== ChildObjects/Attribute (реквизиты документа) =====
         attributes = []
@@ -1029,7 +1071,7 @@ class Config1CParser:
                 ts_comment = self._find_text(ts_props, 'md:Comment', ns)
                 
                 # === StandardAttributes табличной части: всегда НомерСтроки (блок в XML может отсутствовать) ===
-                ts_standard_attrs = [std_attr_translate.get("LineNumber", "LineNumber")]
+                ts_standard_attrs = [self.get_standard_attribute_map()["LineNumber"]]
                 
                 # === ChildObjects/Attribute (реквизиты табличной части) ===
                 ts_attributes = []
@@ -1816,6 +1858,20 @@ class Config1CParser:
             "Posted": "Проведен",
             "Number": "Номер",
             "Date": "Дата",
+            "ValueType": "ТипЗначения",
+            "Order": "Порядок",
+            "Type": "Вид",
+            "OffBalance": "Забалансовый",
+            "ThisNode": "ЭтотУзел",
+            "SentNo": "НомерОтправленного",
+            "ReceivedNo": "НомерПринятого",
+            "Started": "Стартован",
+            "Completed": "Завершен",
+            "HeadTask": "ВедущаяЗадача",
+            "Executed": "Выполнена",
+            "RoutePoint": "ТочкаМаршрута",
+            "BusinessProcess": "БизнесПроцесс",
+            "ActionPeriodIsBasic": "ПериодДействияБазовый",
             "Recorder": "Регистратор",
             "Active": "Активный",
             "Comment": "Комментарий",

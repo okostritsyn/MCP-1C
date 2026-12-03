@@ -484,28 +484,32 @@ def bslsyntax_search_property(query: str, object_name: str | None = None, limit:
     return bsl_syntax_tools.search_1c_property(query, object_name, limit)
 
 @tool
-def bslsyntax_get_details(item_name: str, item_type: str = "function") -> str:
+def bslsyntax_get_details(item_name: str, item_type: str = "function", object_name: str | None = None) -> str:
     """
     Получить детальную информацию о синтаксисе.
-    
-    Используйте когда знаете точное имя функции/метода/свойства.
-    
+
+    Используйте когда знаете точное имя функции/метода/свойства. Имя и объект сравниваются без учёта регистра.
+    Метод или свойство есть у нескольких объектов («Добавить») - укажите object_name, иначе в ответе список
+    объектов и первые три описания. Точного имени нет - ответ начинается с «⚠️ Точного совпадения … нет» и
+    показывает ближайшие по имени ДРУГИЕ элементы.
+
     Args:
         item_name: Точное имя (СтрДлина, Добавить, Колонки и т.д.)
         item_type: Тип элемента:
             - "function" или "global_function" - глобальная функция
             - "method" или "object_method" - метод объекта
             - "property" - свойство объекта
-    
+        object_name: Объект для метода / свойства (ТаблицаЗначений, Массив, Запрос …)
+
     Returns:
         Полное описание с примерами, параметрами, замечаниями
-    
+
     Examples:
         bslsyntax_get_details("СтрДлина", "function")
-        bslsyntax_get_details("Добавить", "method")
-        bslsyntax_get_details("Колонки", "property")
+        bslsyntax_get_details("Добавить", "method", "ТаблицаЗначений")
+        bslsyntax_get_details("Колонки", "property", "ТаблицаЗначений")
     """
-    return bsl_syntax_tools.get_1c_syntax_details(item_name, item_type)
+    return bsl_syntax_tools.get_1c_syntax_details(item_name, item_type, object_name)
 
 
 # Регистрация инструментов проверки кода (BSL Language Server + стандарты)
@@ -883,7 +887,8 @@ def procedure_payload(key: tuple) -> Dict[str, Any] | None:
 def _procedure_modules(query: str, object_type: str | None, object_name: str | None, module_name: str | None,
                        limit: int) -> List[Dict[str, Any]]:
     """search_1c_procedures (5В-A): модули с найденными по смыслу процедурами в порядке лучшего ранга.
-    [{key: (вид, объект, модуль), score, found: {имя: оценка}, module: payload модуля (перечни процедур)}]."""
+    [{key: (вид, объект, модуль), score, found: {имя: оценка}, windows: {имя: (с, по)} - совпадение в окне хвоста,
+    module: payload модуля (перечни процедур)}]."""
     modules: Dict[tuple, Dict[str, Any]] = {}
     for h in semantic_procedure_hits(query, object_type, object_name, False, max(limit * 6, 30)):
         if module_name and h["key"][2] != module_name:
@@ -891,8 +896,10 @@ def _procedure_modules(query: str, object_type: str | None, object_name: str | N
         key = h["key"][:3]
         if key not in modules and len(modules) >= limit:
             continue  # модулей уже достаточно - дальше только найденные процедуры в них
-        mod = modules.setdefault(key, {"key": key, "score": h["score"], "found": {}})
+        mod = modules.setdefault(key, {"key": key, "score": h["score"], "found": {}, "windows": {}})
         mod["found"].setdefault(h["key"][3], h["score"])
+        if h.get("window") and h["key"][3] not in mod["windows"]:
+            mod["windows"][h["key"][3]] = h["window"]
     if not modules:
         return []
     index = {(m.get('object_type'), m.get('object_name'), m.get('module_name')): m
@@ -2724,15 +2731,19 @@ def search_1c_code(query: str, object_type: str | None = None, object_name: str 
             else:
                 total_chunks = payload.get('total_chunks')
                 chunk_number = payload.get('chunk_index', 0) + 1
-                part = ("часть длинной процедуры" if payload.get('chunk_type') in WINDOW_CHUNK_TYPES
-                        else "модуль")
-                output.append(f"Чанк: {chunk_number}/{total_chunks} ({part})" if total_chunks
-                              else f"Чанк: {chunk_number} ({part})")
+                if payload.get('chunk_type') in WINDOW_CHUNK_TYPES:
+                    output.append(f"Процедура: {payload.get('procedure_name')} — фрагмент: строки "
+                                  f"{payload.get('start_line', 0)}-{payload.get('end_line', 0)} (часть длинной "
+                                  f"процедуры; целиком — find_procedure_code)")
+                else:
+                    output.append(f"Чанк: {chunk_number}/{total_chunks} (модуль)" if total_chunks
+                                  else f"Чанк: {chunk_number} (модуль)")
                 procedures = payload.get('procedures_in_chunk', [])
                 functions = payload.get('functions_in_chunk', [])
                 # Лоадер пишет текст фрагмента в 'code'; 'code_chunk' - старый формат
                 code = payload.get('code') or payload.get('code_chunk') or ''
-            output.append(f"Строки: {payload.get('start_line', 0)}-{payload.get('end_line', 0)}")
+            if payload.get('chunk_type') not in WINDOW_CHUNK_TYPES:
+                output.append(f"Строки: {payload.get('start_line', 0)}-{payload.get('end_line', 0)}")
             if more:
                 ranges = sorted({(m.payload.get('start_line') or 0, m.payload.get('end_line') or 0) for m in more})
                 output.append("Ещё совпадения в " + ("этой процедуре" if payload.get('procedure_name') else "этом модуле")
@@ -2755,10 +2766,14 @@ def search_1c_code(query: str, object_type: str | None = None, object_name: str 
                 output.append(f"\nКод:")
                 output.append("```bsl")
                 output.append('\n'.join(code_lines[:40]))
-                if len(code_lines) > 40:
-                    output.append(f"... еще {len(code_lines) - 40} строк (find_procedure_code или "
-                                  f"get_module_full_code с from_line/to_line)")
                 output.append("```")
+                if len(code_lines) > 40:
+                    first = (payload.get('start_line') or 1) + 40
+                    last = (payload.get('start_line') or 1) + len(code_lines) - 1
+                    output.append(f"⚠️ обрезано: показано 40 из {len(code_lines)} строк; дальше — "
+                                  f"get_module_full_code('{payload.get('object_type')}', "
+                                  f"'{payload.get('object_name')}', '{payload.get('module_name')}', "
+                                  f"from_line={first}, to_line={last})")
 
         return "\n".join(output)
     except Exception as e:
@@ -2799,7 +2814,7 @@ def search_1c_procedures(query: str, object_type: str | None = None, object_name
                     exact_block.append(f"  - {h['object_type']}.{h['object_name']} → {h['module_name']} → "
                                        f"{h['procedure_name']}")
                 if len(hits) > 20:
-                    exact_block.append(f"  ... и ещё {len(hits) - 20}")
+                    exact_block.append(f"  ⚠️ обрезано: ещё {len(hits) - 20} — уточните object_type / object_name")
                 exact_block.append("")
 
         # Слова запроса в названии процедуры (7Е-2) - отдельным блоком перед семантикой
@@ -2846,11 +2861,14 @@ def search_1c_procedures(query: str, object_type: str | None = None, object_name
                 output.append(f"\n{label} ({len(items)}):")
                 for item in ordered[:15]:
                     export_mark = " [ЭКСПОРТ]" if item.get('is_export') else ""
-                    hit = (f"  ← найдено ({mod['found'][item['name']]:.3f})"
+                    window = mod.get("windows", {}).get(item.get('name'))
+                    hit = (f"  ← найдено ({mod['found'][item['name']]:.3f}"
+                           + (f"; фрагмент: строки {window[0]}-{window[1]}" if window else "") + ")"
                            if item.get('name') in mod["found"] else "")
                     output.append(f"  - {item.get('signature') or item.get('name')}{export_mark}{hit}")
                 if len(items) > 15:
-                    output.append(f"  ... и ещё {len(items) - 15}")
+                    output.append(f"  ⚠️ обрезано: ещё {len(items) - 15} — get_module_outline('{mod['key'][0]}', "
+                                  f"'{mod['key'][1]}', '{mod['key'][2]}')")
 
         output.append(f"\n{'=' * 60}")
         output.append("💡 Для получения полного кода процедуры используйте:")
@@ -3168,18 +3186,21 @@ def get_module_full_code(object_type: str, object_name: str, module_name: str,
                          form_name: str | None = None) -> str:
     """Получить код модуля объекта конфигурации - целиком или частично.
 
-    Код собирается из процедур/функций модуля (COLLECTION_PROCEDURES). Код вне процедур
-    (объявления Перем модуля, операторы основной программы) в индексе пока не хранится.
-    Если модуль целиком не помещается в ответ (MAX_FULL_CODE_SIZE), вместо кода возвращается
-    оглавление модуля с подсказкой - запросите нужные процедуры или диапазон строк.
+    Код берётся из полного текста модуля в индексе - как в файле: с `Перем` модуля, кодом вне процедур и
+    комментариями; номера строк совпадают с файлом. (Старый индекс без полного текста: код собирается из
+    процедур, код вне процедур не виден - об этом пишет diagnose_database.)
+    Если ответ не помещается (MAX_FULL_CODE_SIZE), вместо кода возвращается оглавление модуля с подсказкой -
+    запросите нужные процедуры или диапазон строк.
 
     Args:
         object_type: Тип объекта (Справочник, Документ и т.д.)
         object_name: Имя объекта (Номенклатура, ЗаказПокупателя и т.д.)
         module_name: Имя модуля (МодульОбъекта, МодульФормы_ФормаСпискаWEB и т.д.)
-        procedures: Только эти процедуры/функции (имена без учёта регистра)
-        from_line: Начало диапазона строк модуля - берутся процедуры, пересекающие диапазон
-        to_line: Конец диапазона строк модуля
+        procedures: Только эти процедуры/функции (имена без учёта регистра) - вместе с комментарием над ними
+        from_line: Начало диапазона строк модуля - отдаются ровно строки from_line..to_line; если диапазон
+            режет процедуру, внизу `⚠️ обрезано: <процедура> начинается раньше - строки X-Y` или
+            `⚠️ обрезано: <процедура> продолжается до строки N`
+        to_line: Конец диапазона строк модуля (не меньше from_line)
         form_name: [УСТАРЕЛО] Оставлен для обратной совместимости
 
     Returns:
@@ -3191,6 +3212,8 @@ def get_module_full_code(object_type: str, object_name: str, module_name: str,
         get_module_full_code("ОбщийМодуль", "ОбщегоНазначения", "Модуль", from_line=2300, to_line=2381)
     """
     try:
+        if from_line is not None and to_line is not None and from_line > to_line:
+            return f"❌ from_line ({from_line}) больше to_line ({to_line}) - укажите диапазон по возрастанию"
         target_module, error = _resolve_module(object_type, object_name, module_name)
         if error:
             return error
@@ -3407,6 +3430,40 @@ def list_object_modules(object_type: str, object_name: str) -> str:
         return f"Ошибка: {str(e)}"
 
 
+PROC_EXCERPT_LINES = 30     # search_procedures_direct: строк кода длинной процедуры
+WINDOW_EXCERPT_LINES = 60   # ... и найденного фрагмента (окно ~512 токенов - обычно 20-50 строк)
+
+
+def _procedure_code_excerpt(payload: Dict[str, Any], window: tuple | None = None) -> tuple:
+    """Код процедуры для выдачи поиска: (текст, пометка). Короткая процедура - целиком; длинная - первые
+    PROC_EXCERPT_LINES строк, а при совпадении в окне - заголовок процедуры и строки окна. Пропуски помечаются
+    комментарием `// ... строки A-B пропущены`, неполный код - `⚠️ обрезано` с вызовом find_procedure_code."""
+    lines = (payload.get('full_code') or '').split('\n')
+    start = payload.get('start_line') or 1
+    total = len(lines)
+    fetch = (f"find_procedure_code('{payload.get('object_type')}', '{payload.get('object_name')}', "
+             f"'{payload.get('procedure_name')}', module_name='{payload.get('module_name')}')")
+    if window and window[0] and window[1]:
+        a = max(window[0] - start, 0)
+        b = min(window[1] - start + 1, total, a + WINDOW_EXCERPT_LINES)
+        if a < b and (a > 0 or b < total):
+            if a <= 1:  # окно с начала процедуры - подряд
+                parts, shown = lines[:b], f"{start}-{start + b - 1}"
+            else:       # строка объявления + пропуск + окно
+                parts = [lines[0], f"// ... строки {start + 1}-{start + a - 1} пропущены"] + lines[a:b]
+                shown = f"{start}, {start + a}-{start + b - 1}"
+            if b < total:
+                parts.append(f"// ... строки {start + b}-{start + total - 1} пропущены")
+            return "\n".join(parts), (f"⚠️ обрезано: показаны строки {shown} из {start}-{start + total - 1} "
+                                      f"(найденный фрагмент); процедура целиком — {fetch}")
+    if total <= PROC_EXCERPT_LINES:
+        return "\n".join(lines), ""
+    text = "\n".join(lines[:PROC_EXCERPT_LINES] +
+                     [f"// ... строки {start + PROC_EXCERPT_LINES}-{start + total - 1} пропущены"])
+    return text, (f"⚠️ обрезано: показаны строки {start}-{start + PROC_EXCERPT_LINES - 1} из "
+                  f"{start}-{start + total - 1}; процедура целиком — {fetch}")
+
+
 @tool
 def search_procedures_direct(
     query: str,
@@ -3421,8 +3478,8 @@ def search_procedures_direct(
     
     **ПРЕИМУЩЕСТВА:**
     - ⚡ В 5-10 раз быстрее обычного поиска
-    - 🎯 Каждая процедура - отдельная точка с полным кодом
-    - ✅ Прямой доступ к метаданным и коду процедуры
+    - 🎯 Каждая процедура - отдельная точка (метаданные и код)
+    - 📍 Совпадение в хвосте длинной процедуры - `фрагмент: строки X-Y` и код именно этих строк
     - 🔍 Точнее старого search_1c_procedures()
     
     **Используйте этот инструмент когда:**
@@ -3438,7 +3495,8 @@ def search_procedures_direct(
         limit: Количество результатов (по умолчанию 5)
     
     Returns:
-        Список найденных процедур с полным кодом и метаданными
+        Список процедур с метаданными и кодом: короткая - целиком; длинная - первые 30 строк или найденный
+        фрагмент (с заголовком процедуры); неполный код помечен `⚠️ обрезано` и вызовом find_procedure_code
     
     Examples:
         search_procedures_direct("процедура расчета остатков")
@@ -3548,20 +3606,20 @@ def search_procedures_direct(
             
             output.append(f"\n📍 Строки: {payload.get('start_line')}-{payload.get('end_line')}")
             
-            # Полный код процедуры
+            # Код: короткая процедура - целиком; длинная - начало или найденный фрагмент (окно)
             full_code = payload.get('full_code', '')
             if full_code:
+                window = None
+                m = re.search(r"фрагмент: строки (\d+)-(\d+)", match_info)
+                if m:
+                    window = (int(m.group(1)), int(m.group(2)))
+                text, note = _procedure_code_excerpt(payload, window)
                 output.append(f"\n💻 Код процедуры:")
                 output.append("```bsl")
-                # Показываем первые 30 строк или весь код если короткий
-                code_lines = full_code.split('\n')
-                if len(code_lines) > 30:
-                    output.append('\n'.join(code_lines[:30]))
-                    output.append(f"\n... еще {len(code_lines) - 30} строк")
-                    output.append(f"\n💡 Полный код: {len(code_lines)} строк")
-                else:
-                    output.append(full_code)
+                output.append(text)
                 output.append("```")
+                if note:
+                    output.append(note)
             
             output.append("")
         
@@ -4052,6 +4110,8 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
                 otype, oname = key.split(".")[:2]
                 original = _copy_of(otype, oname)
                 out.append(f"  {n:4d}  {key}" + (f"  (копия {otype}.{original})" if original else ""))
+            if len(modules) > 100:
+                out.append(f"⚠️ обрезано: ещё {len(modules) - 100} модулей - сузьте object_type / object_name")
         if len(hits) > limit:
             out.append(f"⚠️ обрезано: строки кода показаны для {limit} из {len(hits)} совпадений, увеличьте limit")
         return "\n".join(out + sql_block)
@@ -5085,7 +5145,7 @@ def get_form_structure(object_type: str, object_name: str, form_name: str | None
                                                        for p in el["pages"])
                 out.append(line)
             if len(shown) > 300:
-                out.append(f"… ещё {len(shown) - 300}")
+                out.append(f"⚠️ обрезано: ещё {len(shown) - 300} элементов")
             out.append("")
         if section in ("all", "commands"):
             cmds = [c for c in st.get("commands", []) if section == "commands" or c.get("handler")]
@@ -5103,6 +5163,8 @@ def get_form_structure(object_type: str, object_name: str, form_name: str | None
                     line += "; кнопки: " + ", ".join((f"«{b['title']}»" if b.get("title") else b["name"])
                                                      for b in c["buttons"])
                 out.append(line)
+            if len(cmds) > 200:
+                out.append(f"⚠️ обрезано: ещё {len(cmds) - 200} команд")
             out.append("")
         if section in ("all", "attributes"):
             out.append(f"## Реквизиты ({len(st.get('attributes', []))})")

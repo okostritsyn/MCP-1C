@@ -480,6 +480,43 @@ def search_1c_property(query: str, object_name: str | None = None, limit: int = 
         return f"❌ Ошибка поиска: {str(e)}"
 
 
+_names_cache: dict = {}
+
+
+def _syntax_names(item_type: str) -> dict:
+    """{имя в нижнем регистре: [(имя, объект)]} элементов вида item_type - для точного поиска без учёта
+    регистра. Кеш по числу точек коллекции (перезагрузка справки меняет его)."""
+    count = qdrant_client.count(COLLECTION_SYNTAX, exact=True).count
+    cached = _names_cache.get(item_type)
+    if cached and cached[0] == count:
+        return cached[1]
+    index: dict = {}
+    offset = None
+    while True:
+        points, offset = qdrant_client.scroll(
+            collection_name=COLLECTION_SYNTAX,
+            scroll_filter=Filter(must=[FieldCondition(key="item_type", match=MatchValue(value=item_type))]),
+            limit=1000, offset=offset, with_payload=["name", "object_name"], with_vectors=False)
+        for p in points:
+            name = p.payload.get("name")
+            if name:
+                index.setdefault(str(name).lower(), []).append((name, p.payload.get("object_name")))
+        if offset is None:
+            break
+    _names_cache[item_type] = (count, index)
+    return index
+
+
+def _syntax_object(item_type: str, object_name: str) -> str | None:
+    """Имя объекта в справке без учёта регистра (ТаблицаЗначений для «таблицазначений»)."""
+    wanted = object_name.strip().lower()
+    for items in _syntax_names(item_type).values():
+        for _, obj in items:
+            if obj and obj.lower() == wanted:
+                return obj
+    return None
+
+
 def get_1c_syntax_details(item_name: str, item_type: str = "function", object_name: str | None = None) -> str:
     """
     Получить детальную информацию о синтаксисе.
@@ -511,41 +548,44 @@ def get_1c_syntax_details(item_name: str, item_type: str = "function", object_na
             "property": "property"
         }
         normalized_type = type_mapping.get(item_type.lower(), "global_function")
-        must_conditions = [
-            FieldCondition(key="name", match=MatchValue(value=item_name)),
-            FieldCondition(key="item_type", match=MatchValue(value=normalized_type))
-        ]
-        if object_name:
-            must_conditions.insert(0, FieldCondition(key="object_name", match=MatchValue(value=object_name)))
-        # Поиск по точному имени
-        results = qdrant_client.scroll(
-            collection_name=COLLECTION_SYNTAX,
-            scroll_filter=Filter(must=must_conditions),
-            limit=10,
-            with_payload=True
-        )
-        points = results[0] if results else []
-        # Fuzzy fallback
-        if not points:
-            query_embedding = get_query_embedding(item_name)
-            filter_conditions = [
-                FieldCondition(key="item_type", match=MatchValue(value=normalized_type))
-            ]
-            if object_name:
-                filter_conditions.insert(0, FieldCondition(key="object_name", match=MatchValue(value=object_name)))
-            results = qdrant_client.query_points(
-                collection_name=COLLECTION_SYNTAX,
-                query=query_embedding,
-                using="name",
-                query_filter=Filter(must=filter_conditions),
-                limit=5,
-                with_payload=True
-            )
-            points = results.points
-        if not points:
-            obj_note = f" в объекте '{object_name}'" if object_name else ""
-            return f"❌ Элемент '{item_name}' типа '{item_type}'{obj_note} не найден.\n\n💡 Попробуйте:\n- Проверить написание\n- Использовать поиск: bslsyntax_search_global_function, bslsyntax_search_method или bslsyntax_search_property"
+        obj_note = f" в объекте '{object_name}'" if object_name else ""
+        # Точное имя без учёта регистра (и имя объекта, если задано) - по индексу имён
+        names = _syntax_names(normalized_type)
+        matches = [(n, o) for n, o in names.get(item_name.strip().lower(), [])
+                   if not object_name or (o or "").lower() == object_name.strip().lower()]
         output = []
+        if matches:
+            objects = sorted({o for _, o in matches if o})
+            exact_name = matches[0][0]
+            must_conditions = [FieldCondition(key="name", match=MatchValue(value=exact_name)),
+                               FieldCondition(key="item_type", match=MatchValue(value=normalized_type))]
+            if object_name and objects:
+                must_conditions.append(FieldCondition(key="object_name", match=MatchValue(value=objects[0])))
+            points = qdrant_client.scroll(collection_name=COLLECTION_SYNTAX, scroll_filter=Filter(must=must_conditions),
+                                          limit=3, with_payload=True)[0]
+            if len(objects) > 1 and not object_name:
+                listed = ", ".join(objects[:20]) + (f" … ещё {len(objects) - 20}" if len(objects) > 20 else "")
+                output.append(f"⚠️ «{exact_name}» есть у {len(objects)} объектов: {listed}. Ниже — первые "
+                              f"{min(3, len(points))}; для нужного объекта укажите object_name.")
+        else:
+            # Точного совпадения нет: ближайшие по имени - явно помечаем, что это другое имя
+            filter_conditions = [FieldCondition(key="item_type", match=MatchValue(value=normalized_type))]
+            points = []
+            if object_name:
+                obj = _syntax_object(normalized_type, object_name)
+                if obj:
+                    filter_conditions.append(FieldCondition(key="object_name", match=MatchValue(value=obj)))
+            if not object_name or len(filter_conditions) > 1:
+                points = qdrant_client.query_points(
+                    collection_name=COLLECTION_SYNTAX, query=get_query_embedding(item_name), using="name",
+                    query_filter=Filter(must=filter_conditions), limit=3, with_payload=True).points
+            if not points:
+                return f"❌ Элемент '{item_name}' типа '{item_type}'{obj_note} не найден.\n\n💡 Попробуйте:\n- Проверить написание\n- Использовать поиск: bslsyntax_search_global_function, bslsyntax_search_method или bslsyntax_search_property"
+            similar = ", ".join((f"{p.payload.get('object_name')}." if p.payload.get('object_name') else "")
+                                + str(p.payload.get('name')) for p in points)
+            output.append(f"⚠️ Точного совпадения «{item_name}» (тип '{item_type}'{obj_note}) нет. Ниже — "
+                          f"ближайшие по имени: {similar}. Это ДРУГИЕ элементы: не подставляйте их вместо "
+                          f"«{item_name}» без проверки.")
         for point in points[:3]:  # Показываем максимум 3 результата
             payload = point.payload
             output.append(f"\n{'=' * 70}")

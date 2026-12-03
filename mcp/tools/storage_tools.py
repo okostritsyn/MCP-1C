@@ -18,7 +18,9 @@ from qdrant_client.models import FieldCondition, Filter, MatchAny, MatchValue
 
 from config import COLLECTION_STORAGE, STORAGE_INDEX
 
-SOURCE_CHECK_SECONDS = 60  # как часто сверять source.loaded_at (новая загрузка -> индекс перечитывается)
+# Как часто сверять точку source (loaded_at, file_md5): новая загрузка -> индекс перечитывается. Короче
+# NAME_INDEX_TTL: проверка - одна точка по id, а устаревший индекс даёт неверные имена колонок.
+SOURCE_CHECK_SECONDS = 60
 DATA_PURPOSES = ("Основная", "ТабличнаяЧасть")
 PART_LABELS = {"type": "тип значения", "ref_type": "вид ссылки (код типа)", "ref": "ссылка", "number": "число",
                "string": "строка", "date": "дата", "bool": "булево", "binary": "двоичные данные",
@@ -29,10 +31,18 @@ TYPE_CODES = (("_L", "`0x02` Булево (`_L`)"), ("_N", "`0x03` Число (`
 # Стандартные поля, вид которых известен без метаданных
 STANDARD_KINDS = {"_marked": "bool", "_posted": "bool", "_folder": "bool", "_active": "bool",
                   "_period": "date", "_date_time": "date"}
-TABLE_RE = re.compile(r"^_[A-Za-z]+\d+(?:_VT\d+)?$")
+# Имя таблицы 1С (то же определение, что в INIT/sql_loader/parsers/names_1c.py): вид объекта, суффикс
+# служебной таблицы (T, SL, ChngR, Opt...), номер, части _VT123: _InfoRg326, _AccumRgT12, _Reference21_VT203
+TABLE_RE = re.compile(r"^_(?:InfoRg|AccumRg|AccRg|CRg|Document|DocumentJournal|Reference|RefSInf|Enum|Chrc|Acc|"
+                      r"CKinds|Node|BPr|BPrPoints|Task|Const|Seq|ExtDim|ScheduledJobs)[A-Za-z]*\d+(?:_[A-Za-z]+\d+)*$",
+                      re.IGNORECASE)
 FIELD_RE = re.compile(r"^_Fld\d+", re.IGNORECASE)
-# Суффиксы колонок поля (простое, ссылка, части составного типа) - для поиска по «_Fld344»
-FIELD_SUFFIXES = ("", "RRef", "_TYPE", "_RTRef", "_RRRef", "_N", "_S", "_T", "_L", "_B")
+# Суффиксы колонок поля (простое, ссылка, части составного типа) - для поиска по «_Fld344»; у регистра
+# бухгалтерии поле может быть с дебетом / кредитом: _Fld344Dt, _Fld344CtRRef
+FIELD_SIDES = ("", "Dt", "Ct")
+FIELD_SUFFIXES = ("", "RRef", "TRef", "_TYPE", "_RTRef", "_RRRef", "_N", "_S", "_T", "_L", "_B")
+# Части одного поля: _Fld344_TYPE / _RTRef / _RRRef, _RecorderTRef + _RecorderRRef, _OwnerID_TYPE ...
+_PART_RE = re.compile(r"^(_\w+?)(_TYPE|_RTRef|_RRRef|_N|_S|_T|_L|_B|TRef|RRef)$")
 
 _cache: Dict[str, Any] = {}
 
@@ -69,8 +79,9 @@ def source(client) -> Dict[str, Any]:
 
 def index(client) -> Dict[str, Any]:
     """{by_table: {db_lower: краткое описание}, by_object: {object_key: [db_lower]}, by_name: {object_name_lower:
-    {object_key}}}; перечитывается после новой загрузки (source.loaded_at)."""
-    loaded_at = source(client).get("loaded_at")
+    {object_key}}}; перечитывается после новой загрузки (source.loaded_at / file_md5)."""
+    src = source(client)
+    loaded_at = (src.get("loaded_at"), src.get("file_md5"))
     if _cache.get("index") is not None and _cache.get("loaded_at") == loaded_at:
         return _cache["index"]
     by_table, by_object, by_name = {}, {}, {}
@@ -140,7 +151,7 @@ def tables_with_field(client, field: str) -> List[Dict[str, Any]]:
     base = field.strip()
     names = [base.lower()]
     if re.fullmatch(r"_Fld\d+", base, re.IGNORECASE):
-        names = [(base + s).lower() for s in FIELD_SUFFIXES]
+        names = [(base + side + s).lower() for side in FIELD_SIDES for s in FIELD_SUFFIXES]
     points, _ = client.scroll(COLLECTION_STORAGE, limit=500, with_payload=True, with_vectors=False,
                               scroll_filter=Filter(must=[FieldCondition(key="field_names", match=MatchAny(any=names))]))
     return sorted((dict(p.payload or {}) for p in points), key=_order)
@@ -163,16 +174,24 @@ def columns_by_metadata(tables: List[Dict[str, Any]]) -> Dict[str, List[Dict[str
     return result
 
 
+def field_base(db: str) -> str:
+    """Общая часть колонок одного поля: _Fld344_RTRef -> _Fld344, _RecorderTRef -> _Recorder; иначе - имя."""
+    m = _PART_RE.match(db or "")
+    return m.group(1) if m else db
+
+
 def column_label(columns: List[Dict[str, Any]]) -> str:
-    """`_Fld338` | `_Fld339RRef` | `_Fld344_TYPE/_RTRef/_RRRef` (составной)."""
-    if not columns:
+    """`_Fld338` | `_Fld339RRef` | `_Fld344_TYPE/_RTRef/_RRRef` (составной). Одна колонка в нескольких таблицах
+    (общий реквизит, итоги регистра) - один раз."""
+    names = list(dict.fromkeys(c["db"] for c in columns))
+    if not names:
         return ""
-    if len(columns) == 1:
-        return f"`{columns[0]['db']}`"
-    m = re.match(r"^(_Fld\d+)_", columns[0]["db"])
-    if m and all(c["db"].startswith(m.group(1) + "_") for c in columns):
-        return f"`{m.group(1)}` (составной: " + ", ".join(f"`{c['db'][len(m.group(1)):]}`" for c in columns) + ")"
-    return ", ".join(f"`{c['db']}`" for c in columns)
+    if len(names) == 1:
+        return f"`{names[0]}`"
+    base = field_base(names[0])
+    if base != names[0] and all(field_base(n) == base for n in names):
+        return f"`{base}` (составной: " + ", ".join(f"`{n[len(base):]}`" for n in names) + ")"
+    return ", ".join(f"`{n}`" for n in names)
 
 
 def table_title(t: Dict[str, Any]) -> str:
@@ -191,9 +210,9 @@ def format_table(t: Dict[str, Any], highlight: Optional[set] = None,
         out.append(f"Метаданные: {t['metadata']}")
     fields = t.get("fields") or []
     groups: List[List[Dict[str, Any]]] = []
-    for f in fields:
-        m = re.match(r"^(_Fld\d+)_", f["db"])
-        if groups and m and groups[-1][0]["db"].startswith(m.group(1) + "_"):
+    for f in fields:  # части одного поля идут подряд: _Fld344_TYPE, _Fld344_RTRef, _Fld344_RRRef
+        base = field_base(f["db"])
+        if groups and base != f["db"] and field_base(groups[-1][0]["db"]) == base:
             groups[-1].append(f)
         else:
             groups.append([f])
@@ -320,6 +339,13 @@ def query_hints(tables: List[Dict[str, Any]], types: Optional[Dict[str, str]] = 
             hint += ("; `_RTRef` - код типа → таблица (get_db_table(\"0x0000NNNN\")), `_RRRef` - ссылка "
                      "(= `_IDRRef` той таблицы); `_TYPE = 0x00` при заполненном `_RTRef` - смотрите `_RTRef`")
         hints.append(hint)
+    trefs = sorted(n for n in names if n.endswith("TRef") and not n.endswith("_RTRef"))
+    if trefs:
+        hints.append(f"ссылка на несколько типов без `_TYPE` ({_cols(trefs)}): `<поле>TRef` - код типа (как "
+                     "`_RTRef`: get_db_table(\"0x0000NNNN\")), `<поле>RRef` - ссылка")
+    if any(re.search(r"(\d|Account)(Dt|Ct)(RRef|_\w+)?$", n) for n in names):
+        hints.append("регистр бухгалтерии: `...Dt` - сторона дебета, `...Ct` - кредита (`_AccountDtRRef`, "
+                     "`_Fld344CtRRef`); поле без суффикса - общее для обеих сторон")
     if "_EnumOrder" in names:
         hints.append("значение перечисления: поле-ссылка = `_IDRRef` таблицы перечисления; номер - `_EnumOrder` "
                      "(порядок значений - get_object_metadata(\"Перечисление\", ...))")

@@ -151,7 +151,7 @@ def read_build_info(parsed_dir: Path) -> Dict[str, Any]:
 
 
 def now_utc() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def write_index_meta(client: QdrantClient, updates: Dict[str, Any]) -> Dict[str, Any]:

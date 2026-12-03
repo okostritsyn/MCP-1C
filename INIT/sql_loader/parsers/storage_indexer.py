@@ -13,6 +13,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.models import (CreateAlias, CreateAliasOperation, DeleteAlias, DeleteAliasOperation,
                                   PayloadSchemaType, PointStruct)
 
+from .names_1c import is_1c_table
 from .storage import DATA_PURPOSES, point_id, summary
 
 LIST_LIMIT = 50  # строк каждого вида в точке source (полный список - в storage_report.txt)
@@ -24,8 +25,6 @@ TABLE_OBJECT_TYPES = ("Справочник", "Документ", "Перечи�
                       "Последовательность")
 # Поля, которые сверяются с реквизитами конфигурации
 CHECKED_ATTR_KINDS = ("Реквизит", "Измерение", "Ресурс")
-_1C_TABLE_RE = re.compile(r"^_(?:InfoRg|AccumRg|AccRg|CRg|Document|Reference|Enum|Chrc|Acc|CKinds|Node|BPr|Task|"
-                          r"Const|DocumentJournal|Seq)\d+(?:_VT\d+)?$", re.IGNORECASE)
 
 
 # ------------------------------------------------------------------ проверка по индексу конфигурации
@@ -108,7 +107,7 @@ def check_sql(tables: List[Dict[str, Any]], sql_objects: List[Dict[str, Any]],
         if base:
             refs.add(base)
         for r in refs:
-            if _1C_TABLE_RE.match(r):
+            if is_1c_table(r):
                 used_by.setdefault(r.lower(), []).append(o["name"])
                 spelled.setdefault(r.lower(), r)
         cols = list((o.get("fields_1c") or {}).values())
@@ -153,15 +152,16 @@ def diff(old: Dict[str, Dict[str, Any]], new: List[Dict[str, Any]]) -> Dict[str,
             if (of[f].get("name"), of[f].get("metadata")) != (nf[f]["name"], nf[f]["metadata"]):
                 result["renamed"].append(f"{n['db_table']}.{f}: {of[f].get('metadata') or of[f].get('name')} -> "
                                          f"{nf[f]['metadata'] or nf[f]['name']}")
-    # Реквизит пересоздан: тот же путь метаданных, другая колонка (SQL-код со старой колонкой сломается)
+    # Реквизит пересоздан: тот же путь метаданных в той же таблице, другая колонка (SQL-код со старой колонкой
+    # сломается). Таблица - часть ключа: реквизит регистра есть и в основной таблице, и в итогах / срезах.
     for t in old.values():
         for f in t.get("fields") or []:
             if f.get("metadata") and f.get("attr_kind") in CHECKED_ATTR_KINDS:
-                old_meta[(f["metadata"], f.get("part", ""))] = f"{t['db_table']}.{f['db']}"
+                old_meta[(f["metadata"], f.get("part", ""), t["db_table_lower"])] = f"{t['db_table']}.{f['db']}"
     for t in new:
         for f in t["fields"]:
             if f["metadata"] and f["attr_kind"] in CHECKED_ATTR_KINDS:
-                new_meta[(f["metadata"], f["part"])] = f"{t['db_table']}.{f['db']}"
+                new_meta[(f["metadata"], f["part"], t["db_table_lower"])] = f"{t['db_table']}.{f['db']}"
     for key in sorted(set(old_meta) & set(new_meta)):
         if old_meta[key] != new_meta[key]:
             result["moved"].append(f"{key[0]}{'/' + key[1] if key[1] else ''}: {old_meta[key]} -> {new_meta[key]}")
@@ -224,7 +224,8 @@ def sql_objects(client: QdrantClient, collection: str) -> List[Dict[str, Any]]:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    # С секундами: MCP перечитывает индекс по смене loaded_at / file_md5 (две загрузки за минуту различимы)
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def analyze(storage: Dict[str, Any], client: QdrantClient, alias: str, collection_objects: str,

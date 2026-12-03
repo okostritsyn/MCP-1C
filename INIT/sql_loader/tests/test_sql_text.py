@@ -9,7 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from parsers.sql_text import cte_targets, dependencies  # noqa: E402
+from parsers.names_1c import is_1c_table, table_1c_head  # noqa: E402
+from parsers.sql_text import cte_targets, dependencies, view_mapping  # noqa: E402
 
 
 def deps(body: str):
@@ -103,6 +104,34 @@ class ExternalTest(unittest.TestCase):
         d = deps("select * from openquery(LNK, 'select 1')\ninsert into openquery(LNK2, 'select a from t') select 1")
         self.assertEqual(d["external_ops"]["OPENQUERY LNK"], ["read"])
         self.assertEqual(d["external_ops"]["OPENQUERY LNK2"], ["insert"])
+
+
+class ViewMappingTest(unittest.TestCase):
+    def test_totals_table(self):  # итоги регистра накопления - тоже таблица 1С
+        text = ("CREATE VIEW dbo.Остатки AS SELECT T._Period AS Период, T._Fld11RRef AS Товар, T._Fld12 AS Количество "
+                "FROM dbo._AccumRgT123 T")
+        m = view_mapping(text, "Остатки", ["_AccumRgT123"])
+        self.assertEqual(m["table_1c"], {"db_table": "_AccumRgT123"})
+        self.assertEqual(m["fields_1c"]["Товар"], "_Fld11RRef")
+        self.assertNotIn("replaces_1c_table", m)
+
+    def test_replaces_and_not_1c(self):
+        m = view_mapping("CREATE VIEW dbo._InfoRgSL15 AS SELECT * FROM dbo._InfoRgSL15_X", "_InfoRgSL15",
+                         ["_InfoRgSL15_X"])
+        self.assertEqual((m["replaces_1c_table"], m["table_1c"]["db_table"]), ("_InfoRgSL15", "_InfoRgSL15_X"))
+        self.assertEqual(view_mapping("CREATE VIEW dbo.V AS SELECT _Fld1 AS A FROM dbo._Fld1", "V", ["_Fld1"]), {})
+
+
+class Names1CTest(unittest.TestCase):
+    def test_tables(self):
+        for name in ("_InfoRg326", "_Reference21_VT203", "_AccumRgT123", "_AccumRgTn5", "_AccumRgOpt7",
+                     "_InfoRgSL15", "_InfoRgSF16", "_ReferenceChngR17", "_AccRgED18", "_AccRgAT019", "_ExtDim20",
+                     "_RefSInf230", "_ScheduledJobs470", "_DocumentJournal5", "_Seq3", "_ConstChngR9"):
+            self.assertTrue(is_1c_table(name), name)
+        for name in ("_Fld338", "_CommonSettings", "_YearOffset", "_InfoRg1725_X", "_Document21_IDRRef", "Orders"):
+            self.assertFalse(is_1c_table(name), name)
+        self.assertEqual(table_1c_head("_InfoRg1725_X"), "_InfoRg1725")
+        self.assertIsNone(table_1c_head("_Fld338"))
 
 
 if __name__ == "__main__":

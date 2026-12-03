@@ -14,11 +14,10 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .names_1c import table_1c_head
 from .sql_text import mark_copies
 
 FORMAT_VERSION = 1
-# Таблицы 1С в базе: зависимости от них оставляем, даже если объекта с таким именем нет в выгрузке
-_1C_TABLE_RE = re.compile(r'^_[A-Za-z]+\d+', re.IGNORECASE)
 # Служебные таблицы и процедуры 1С / SSMS - не пользовательские объекты
 _SKIP_NAME_RE = re.compile(r'^(?:_[A-Za-z]+\d+.*|Config(?:Save|CAS|CASSave)?|Params|Files|DBSchema|IBVersion|'
                            r'v8users|sysdiagrams|sp_\w*diagram\w*|fn_diagramobjects|_YearOffset|DBSchemaCopy)$',
@@ -53,7 +52,7 @@ def finalize(objects: List[Dict[str, Any]], source: Dict[str, Any]) -> Dict[str,
                 if lv == own:
                     continue
                 # Найдено только в строке (динамический SQL, сообщение): оставляем существующие объекты
-                if lv in string_only and lv not in known and not _1C_TABLE_RE.match(v):
+                if lv in string_only and lv not in known and not table_1c_head(v):  # таблицы 1С - всегда
                     continue
                 values.append(v)
             if key in o:

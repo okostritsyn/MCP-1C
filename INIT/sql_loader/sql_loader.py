@@ -3,6 +3,7 @@
 базы 1С (storage.json -> 1c_db_storage, новая коллекция под алиасом)."""
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import streamlit as st
@@ -148,6 +149,9 @@ def storage_tab():
         except StorageFormatError as e:
             st.error(f"❌ {e}. Коллекция не изменена.")
             return
+        if uploaded and set_name.lower() == Path(config.STORAGE_FILE).stem.lower():
+            # загруженный storage.json - отчёт в папку набора по имени конфигурации, а не out_sql/storage
+            set_name = re.sub(r'[\\/:*?"<>|]', "_", storage["source"].get("config_name") or "") or set_name
         client = qdrant()
         report = analyze(storage, client, config.COLLECTION_STORAGE, config.COLLECTION_OBJECTS,
                          config.COLLECTION_META, config.COLLECTION_SQL, config.STORAGE_MATCH_MIN)

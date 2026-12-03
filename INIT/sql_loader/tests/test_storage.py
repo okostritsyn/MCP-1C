@@ -74,6 +74,9 @@ class NormalizeTest(unittest.TestCase):
         self.assertEqual(field_part("_IDRRef"), "ref")
         self.assertEqual(field_part("_Fld10_N"), "number")
         self.assertEqual(field_part("_Fld10_L"), "bool")
+        self.assertEqual(field_part("_RecorderTRef"), "ref_type")
+        self.assertEqual(field_part("_RecorderRRef"), "ref")
+        self.assertEqual(field_part("_Fld10_RTRef"), "ref_type")
         self.assertEqual(field_part("_Date_Time"), "")
         self.assertEqual(field_part("_Fld338"), "")
 
@@ -200,6 +203,23 @@ class DiffTest(unittest.TestCase):
         self.assertIn("_Fld341", d["renamed"][0])
         self.assertEqual(d["moved"], ["РегистрСведений.ТоварыАрхив.Измерение.Адрес: _InfoRg337._Fld338 -> "
                                       "_InfoRg337._Fld2000"])
+
+    @staticmethod
+    def register(order):
+        """Регистр накопления: измерение и в основной таблице, и в итогах (_AccumRg / _AccumRgT)."""
+        meta = "РегистрНакопления.Остатки.Измерение.Товар"
+        tables = {"_AccumRg10": "Основная", "_AccumRgT12": "Итоги"}
+        return normalize({"Таблицы": [
+            {"ИмяТаблицыХранения": name, "ИмяТаблицы": "РегистрНакопления.Остатки", "Метаданные":
+                "РегистрНакопления.Остатки", "Назначение": tables[name],
+             "Поля": [{"ИмяПоляХранения": "_Fld11RRef", "ИмяПоля": "Товар", "Метаданные": meta}], "Индексы": []}
+            for name in order]})[0]["tables"]
+
+    def test_same_attribute_in_several_tables_is_not_moved(self):
+        old = {t["db_table_lower"]: t for t in self.register(["_AccumRgT12", "_AccumRg10"])}
+        d = diff(old, self.register(["_AccumRg10", "_AccumRgT12"]))
+        self.assertEqual(d["moved"], [])
+        self.assertFalse(any(v for k, v in d.items() if isinstance(v, list)))
 
 
 if __name__ == "__main__":

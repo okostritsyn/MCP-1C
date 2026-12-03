@@ -22,8 +22,9 @@ DATA_PURPOSES = ("Основная", "ТабличнаяЧасть")
 # Основные таблицы ссылочных типов: число в имени - код типа в _RTRef составного поля
 _REF_TABLE_RE = re.compile(r"^_(?:Reference|Document|Enum|Chrc|Acc|BPr|Task|Node|CKinds)(\d+)$", re.IGNORECASE)
 
-# Части составного типа и ссылки - по суффиксу имени колонки (порядок важен: _RRRef раньше RRef)
-_FIELD_PARTS = (("_TYPE", "type"), ("_RTRef", "ref_type"), ("_RRRef", "ref"), ("RRef", "ref"),
+# Части составного типа и ссылки - по суффиксу имени колонки (порядок важен: _RTRef раньше TRef, _RRRef раньше
+# RRef). TRef - код типа ссылки на несколько типов без _TYPE: _RecorderTRef + _RecorderRRef, _NodeTRef + _NodeRRef
+_FIELD_PARTS = (("_TYPE", "type"), ("_RTRef", "ref_type"), ("TRef", "ref_type"), ("_RRRef", "ref"), ("RRef", "ref"),
                 ("_N", "number"), ("_S", "string"), ("_T", "date"), ("_L", "bool"), ("_B", "binary"))
 
 

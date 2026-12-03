@@ -11,6 +11,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .names_1c import is_1c_table, table_1c_head
+
 # Имя объекта: [a].[b].[c].[d] / a.b / [a] (кириллица, $, #, @ допустимы)
 _PART = r'(?:\[[^\]]+\]|[\w$#@]+)'
 _NAME = rf'({_PART}(?:\s*\.\s*{_PART}){{0,3}})'
@@ -478,8 +480,6 @@ def leading_comment(text: str, body_start: int) -> str:
 
 
 # ------------------------------------------------------------------ представления над таблицами 1С
-_1C_TABLE_RE = re.compile(r'^_(?:InfoRg|AccumRg|AccRg|CRg|Document|Reference|Enum|Chrc|Acc|CKinds|Node|BPr|Task|'
-                          r'Const|DocumentJournal|Seq)\d+', re.IGNORECASE)
 _VIEW_FIELD_RE = re.compile(r'(?:\w+\s*\.\s*)?\[?(_[A-Za-z]+\d+\w*)\]?\s+as\s+\[?([^\],\n]+?)\]?\s*(?:,|$|\n)',
                             re.IGNORECASE)
 
@@ -488,20 +488,20 @@ def view_mapping(text: str, name: str, reads: List[str]) -> Dict[str, Any]:
     """Представление над таблицей 1С: таблица (_InfoRg345), поля (_Fld346RRef -> Товар); представление
     с именем таблицы 1С (_InfoRg1725 над _InfoRg1725_X) - подменяет таблицу 1С при чтении из 1С."""
     result: Dict[str, Any] = {}
-    base = next((r for r in reads if _1C_TABLE_RE.match(r)), None)
+    base = next((r for r in reads if table_1c_head(r)), None)
     if base:
         result["table_1c"] = {"db_table": base}
         fields = {}
         for m in _VIEW_FIELD_RE.finditer(strip_comments(text)):
             col, alias = m.group(1), m.group(2).strip()
-            if _1C_TABLE_RE.fullmatch(re.sub(r'_VT\d+$', '', col)):
+            if is_1c_table(col):
                 continue  # dbo.[_InfoRg345] AS D - псевдоним таблицы, а не поле
             if alias and alias not in fields:
                 fields[alias] = col
         if fields:
             result["fields_1c"] = fields
-    if _1C_TABLE_RE.match(name):
-        result["replaces_1c_table"] = re.match(r'_[A-Za-z]+\d+', name).group(0)
+    if table_1c_head(name):
+        result["replaces_1c_table"] = table_1c_head(name)
     return result
 
 

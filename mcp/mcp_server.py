@@ -4153,6 +4153,9 @@ def find_sql_usage(name: str | None = None, object_name: str | None = None, limi
             if names is None:
                 return note
             name, extra = names[0], names[1:]
+            if not SQL_ENABLED and "Снимка SQL нет" not in note:  # режим В: и для имени без объекта 1С
+                note = (note + "\n" if note else "") + ("ℹ️ Снимка SQL нет: обращения из процедур и представлений "
+                                                         "базы не проверены.")
         result = _find_sql_usage(name, extra, object_name, limit)
         return (note + "\n\n" + result) if note else result
     except Exception as e:
@@ -4566,6 +4569,24 @@ def _storage_types(tables: List[Dict[str, Any]]) -> Dict[str, str]:
         return {}
 
 
+def _storage_view_target(raw: str) -> tuple | None:
+    """get_db_table: имя представления SQL -> (object_key, табличная часть, пояснение) или None.
+    Представление из снимка SQL - по его таблице 1С; иначе - по шаблону имени «Вид_Имя[_ТабличнаяЧасть]»."""
+    by_object = storage_tools.index(qdrant_client)["by_object"]
+    snap = sql_tools.find(qdrant_client, raw) if SQL_ENABLED else None
+    db_table = (snap.get("table_1c") or {}).get("db_table") if snap else None
+    if db_table:
+        info = storage_tools.table_info(qdrant_client, db_table) or {}
+        if info.get("object_key") in by_object:
+            return (info["object_key"], info.get("part") or "",
+                    f"ℹ️ «{raw}» - представление SQL над таблицей {info['db_table']} ({info['object_key']}).")
+    mapped = sql_tools.object_for_view(raw, _object_exists)
+    if mapped and f"{mapped[0]}.{mapped[1]}" in by_object:
+        key = f"{mapped[0]}.{mapped[1]}"
+        return key, mapped[2], f"ℹ️ «{raw}» - по имени представления: {key}" + (f", ТЧ {mapped[2]}." if mapped[2] else ".")
+    return None
+
+
 def get_db_table(name: str, include_service: bool = False) -> str:
     """Таблицы и колонки базы 1С (структура хранения): как объект 1С хранится в SQL и что значит колонка.
     Используйте перед запросом к данным базы, чтобы взять точные имена таблиц и колонок (не угадывать
@@ -4579,8 +4600,8 @@ def get_db_table(name: str, include_service: bool = False) -> str:
     Args:
         name: объект 1С ("РегистрСведений.Товары", "Справочник.ТипыТоваров", просто "Товары"),
               табличная часть ("Справочник.ТипыТоваров.ФирмыЗакупки"), таблица базы ("_InfoRg326",
-              "_Reference21_VT203"), колонка ("_Fld338", "_Fld344" - все её части) или код типа из `_RTRef`
-              ("0x00000025")
+              "_Reference21_VT203", "_AccumRgT12"), колонка ("_Fld338", "_Fld344" - все её части), код типа
+              из `_RTRef` ("0x00000025") или представление SQL над таблицей 1С ("РегистрСведений_Товары")
         include_service: показать и служебные таблицы объекта (настройки, предопределённые данные...)
 
     Examples:
@@ -4611,7 +4632,7 @@ def get_db_table(name: str, include_service: bool = False) -> str:
                 return "\n".join(out + [f"Колонки {raw} в структуре хранения нет (другая база или реквизит удалён)."])
             base = raw.lower()
             hl = {f["db"].lower() for t in tables for f in t.get("fields") or []
-                  if f["db"].lower() == base or re.fullmatch(re.escape(base) + r"(rref|_\w+)?", f["db"].lower())}
+                  if re.fullmatch(re.escape(base) + r"(dt|ct)?(rref|tref|_\w+)?", f["db"].lower())}
             if len(tables) <= 3:
                 types = _storage_types(tables)
                 for t in tables:
@@ -4624,8 +4645,9 @@ def get_db_table(name: str, include_service: bool = False) -> str:
             out.append("Колонки таблицы: get_db_table(\"_ИмяТаблицы\")")
             return "\n".join(out)
 
-        if storage_tools.TABLE_RE.match(raw):  # таблица базы
-            t = storage_tools.table(qdrant_client, raw)
+        # таблица базы: _InfoRg326, _AccumRgT12; служебная без номера (_CommonSettings) - если есть в структуре
+        t = storage_tools.table(qdrant_client, raw) if raw.startswith("_") else None
+        if t or storage_tools.TABLE_RE.match(raw):
             if not t:
                 hint = (f" В снимке SQL: get_sql_object_code(\"{raw}\")." if SQL_ENABLED and
                         sql_tools.find(qdrant_client, raw) else "")
@@ -4639,10 +4661,17 @@ def get_db_table(name: str, include_service: bool = False) -> str:
 
         # объект 1С: Вид.Имя[.ТабличнаяЧасть] или просто Имя
         parts = raw.split(".")
-        if len(parts) >= 2 and parts[0] in STORAGE_TABLE_TYPES:
+        if len(parts) >= 2 and (parts[0] in STORAGE_TABLE_TYPES or  # и служебные: РегламентноеЗадание.Имя
+                                storage_tools.index(qdrant_client)["by_object"].get(f"{parts[0]}.{parts[1]}")):
             keys, ts = [f"{parts[0]}.{parts[1]}"], ".".join(parts[2:])
         else:
             keys, ts = storage_tools.object_keys_by_name(qdrant_client, parts[0]), ".".join(parts[1:])
+        if not keys or not storage_tools.index(qdrant_client)["by_object"].get(keys[0]):
+            view = _storage_view_target(raw)  # имя представления из текста SQL: РегистрСведений_Товары
+            if view:
+                key, ts, note = view
+                keys = [key]
+                out.append(note)
         if not keys:
             return "\n".join(out + [f"Объекта «{raw}» в структуре хранения нет. Имя объекта - "
                                      f"search_1c_objects; таблицы базы называются _InfoRgNNN, _ReferenceNNN..."])
@@ -4651,6 +4680,11 @@ def get_db_table(name: str, include_service: bool = False) -> str:
                              + [f"- get_db_table(\"{k}\")" for k in keys])
         object_type, object_name = keys[0].split(".", 1)
         tables = storage_tools.object_tables(qdrant_client, object_type, object_name, include_service)
+        if not tables and not include_service and not ts:  # только служебные (регламентное задание...)
+            tables = storage_tools.object_tables(qdrant_client, object_type, object_name, True)
+            if tables:
+                out.append(f"У {keys[0]} только служебные таблицы:")
+                include_service = True
         if ts:
             ts_part = ts if ts.startswith("ТабличнаяЧасть.") else f"ТабличнаяЧасть.{ts}"
             tables = [t for t in tables if t.get("part") == ts_part]

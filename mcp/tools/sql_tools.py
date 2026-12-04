@@ -17,8 +17,116 @@ KIND_LABELS = {"procedure": "процедура", "view": "представле�
                "table": "таблица"}
 SUBKIND_LABELS = {"scalar": "скалярная", "inline": "табличная (inline)", "table": "табличная", "clr": "CLR"}
 MAX_TEXT_LINES = 600
+MAP_MIN_LINES = 200     # get_sql_object_code: карта текста (строки → операции) для текстов длиннее
+MAP_MAX_ENTRIES = 80
 
 _cache: Dict[str, Any] = {}
+
+
+# ------------------------------------------------------------------ карта длинного текста
+_MAP_NAME = r"((?:\[[^\]]+\]|[#@\w]+)(?:\s*\.\s*(?:\[[^\]]+\]|[#\w]+))*)"
+_MAP_TOP = r"(?:top\s*(?:\([^()]*\)|\d+)\s*(?:percent\s+)?)?"
+_MAP_STMT_RE = re.compile(
+    r"^\s*(?:;\s*)?(?:begin\s+)?(?P<verb>insert\s+" + _MAP_TOP + r"(?:into\s+)?|update\s+" + _MAP_TOP
+    + r"|delete\s+" + _MAP_TOP + r"(?:from\s+)?|merge\s+" + _MAP_TOP + r"(?:into\s+)?|truncate\s+table\s+"
+    r"|create\s+table\s+|exec(?:ute)?\s+(?:@\w+\s*=\s*)?)" + _MAP_NAME, re.IGNORECASE)
+_MAP_DYNAMIC_RE = re.compile(r"^\s*exec(?:ute)?\s*\(", re.IGNORECASE)
+_MAP_INNER_RE = re.compile(r"\b(insert\s+(?:into\s+)?|update\s+|delete\s+(?:from\s+)?|merge\s+(?:into\s+)?)"
+                           + _MAP_NAME, re.IGNORECASE)
+_MAP_INTO_RE = re.compile(r"(?:^|\s)into\s+(#[#\w]+)", re.IGNORECASE)
+_MAP_TRAN_RE = re.compile(r"^\s*(begin\s+tran(?:saction)?|commit(?:\s+tran(?:saction)?)?|"
+                          r"rollback(?:\s+tran(?:saction)?)?)\b", re.IGNORECASE)
+# Закомментированный код, а не заголовок раздела
+_MAP_CODE_COMMENT_RE = re.compile(
+    r"^[,(]|\b(select|from|where|join|insert|update|delete|set|and|or|declare|create|drop|exec|union|group\s+by|"
+    r"order\s+by|return|begin|end|case|when|then|else|iif|isnull|left|inner|on|with|tran|commit|rollback|print|"
+    r"raiserror|fetch|open|close|deallocate|go)\b|[=<>]\s*[@\w'(]|"
+    r"[A-Za-zА-Яа-яЁё_]\w*\.(?:\w+|\*)|[,;]\s*$",
+    re.IGNORECASE)
+
+
+def _map_target(raw: str) -> str:
+    """[WMS_MAIN_RW].[wms_exchange].[dbo].[X] -> WMS_MAIN_RW.wms_exchange.dbo.X; dbo. убирается; имя,
+    собранное в строке (X_' + @База + '), -> X_*."""
+    parts = [p.strip().strip("[]") for p in re.split(r"\s*\.\s*(?![^\[]*\])", raw)]
+    name = ".".join(p for p in parts if p)
+    if "'" in name:
+        name = name.split("'")[0] + "*"
+    return name[4:] if name.lower().startswith("dbo.") else name
+
+
+def _strip_line_comment(line: str) -> Tuple[str, str]:
+    """(код, текст комментария «--») без учёта «--» внутри строковых литералов."""
+    in_str = False
+    for i, ch in enumerate(line):
+        if ch == "'":
+            in_str = not in_str
+        elif not in_str and line.startswith("--", i):
+            return line[:i], line[i + 2:]
+    return line, ""
+
+
+def text_map(text: str) -> List[str]:
+    """Карта текста SQL: строки → операции (insert / update / delete / merge / select into #t / create table /
+    exec, динамический exec('insert …'), транзакции) и заголовки разделов из комментариев «--».
+    Подряд идущие одинаковые операции над одной таблицей - одним диапазоном строк."""
+    entries: List[List[Any]] = []   # [первая строка, последняя, текст]
+    in_block = False
+    for no, raw in enumerate((text or "").split("\n"), 1):
+        line = raw
+        if in_block:
+            if "*/" not in line:
+                continue
+            line, in_block = line.split("*/", 1)[1], False
+        while "/*" in line:
+            head, tail = line.split("/*", 1)
+            if "*/" in tail:
+                line = head + " " + tail.split("*/", 1)[1]
+            else:
+                line, in_block = head, True
+        code, comment = _strip_line_comment(line)
+        item = None
+        if code.strip():
+            m = _MAP_STMT_RE.match(code)
+            if m:
+                verb = re.sub(r"\s+", " ", m.group("verb")).strip().lower()
+                verb = re.sub(r"\s*(top\s*\(.*?\)|top \d+)\s*", " ", verb).strip()
+                verb = {"insert into": "insert", "delete from": "delete", "merge into": "merge",
+                        "truncate table": "truncate", "create table": "create table", "execute": "exec"}.get(
+                    verb.split(" @")[0], verb.split(" @")[0].split(" ")[0])
+                item = f"{verb} {_map_target(m.group(2))}"
+            elif _MAP_DYNAMIC_RE.match(code):
+                inner = _MAP_INNER_RE.search(code)
+                item = (f"{inner.group(1).split()[0].lower()} {_map_target(inner.group(2))} (динамический SQL)"
+                        if inner else "exec (динамический SQL)")
+            elif _MAP_TRAN_RE.match(code):
+                item = _MAP_TRAN_RE.match(code).group(1).lower()
+            else:
+                into = _MAP_INTO_RE.search(code)
+                if into and not re.search(r"\binsert\b", code, re.IGNORECASE):
+                    item = f"select into {into.group(1)}"
+        elif comment:
+            label = comment.strip().lstrip("-<>=* ").strip()
+            if len(label) >= 4 and re.search(r"[A-Za-zА-Яа-яЁё]{3}", label) \
+                    and not _MAP_CODE_COMMENT_RE.search(label):
+                item = f"-- {label[:100]}"
+        if not item:
+            continue
+        # Подряд одинаковые операции - диапазоном; заголовки и транзакции (две разные begin tran) - нет
+        if entries and entries[-1][2] == item and not item.startswith("--") and not _MAP_TRAN_RE.match(item):
+            entries[-1][1] = no
+        else:
+            entries.append([no, no, item])
+    if not entries:
+        return []
+    width = len(str(entries[-1][1])) * 2 + 1
+    out = []
+    for lo, hi, item in entries[:MAP_MAX_ENTRIES]:
+        rng = f"{lo}-{hi}" if hi != lo else str(lo)
+        out.append(f"{rng:>{width}}  {item}")
+    if len(entries) > MAP_MAX_ENTRIES:
+        out.append(f"… ещё {len(entries) - MAP_MAX_ENTRIES} - дальше по start_line / end_line")
+    return out
 
 
 def enabled(client) -> bool:
@@ -37,7 +145,7 @@ def objects(client) -> Dict[str, Any]:
     try:
         count = client.get_collection(COLLECTION_SQL).points_count
     except Exception:
-        return {"items": [], "by_name": {}, "source": {}, "users": {}}
+        return {"items": [], "by_name": {}, "source": {}, "users": {}, "user_prefixes": []}
     if _cache.get("count") == count and time.time() - _cache.get("time", 0) < NAME_INDEX_TTL:
         return _cache
     items, offset = [], None
@@ -50,6 +158,7 @@ def objects(client) -> Dict[str, Any]:
     source = next((o["source"] for o in items if o.get("source")), {})
     by_name: Dict[str, List[Dict[str, Any]]] = {}
     users: Dict[str, List[Tuple[Dict[str, Any], str]]] = {}
+    prefixes: List[Tuple[str, Dict[str, Any], str]] = []
     for o in items:
         by_name.setdefault(o["name"].lower(), []).append(o)
         if o.get("schema") and o["schema"].lower() != "dbo":
@@ -61,10 +170,51 @@ def objects(client) -> Dict[str, Any]:
         trg = o.get("trigger") or {}
         if trg.get("table"):
             users.setdefault(trg["table"].lower(), []).append((o, "триггер"))
+        # Объекты других баз / linked server: под полным именем и под последней частью
+        # (WMS_MAIN_RW.wms_exchange.dbo.СтатистикаСотрудников -> СтатистикаСотрудников); имя с «*» в конце
+        # (собрано в коде: ..._' + @База) - по префиксу
+        for ref, ops in (o.get("external_ops") or {}).items():
+            short = object_name(ref).lower()
+            for rel in _external_rels(ops):
+                if short.endswith("*"):
+                    if len(short) > 1:
+                        prefixes.append((short[:-1], o, rel))
+                    continue
+                for key in {ref.lower(), short}:
+                    users.setdefault(key, []).append((o, rel))
     _cache.clear()
     _cache.update({"count": count, "time": time.time(), "items": items, "by_name": by_name, "source": source,
-                   "users": users})
+                   "users": users, "user_prefixes": prefixes})
     return _cache
+
+
+EXT_WRITE, EXT_EXEC, EXT_READ = "изменяет (внешняя база)", "вызывает (внешняя база)", "читает (внешняя база)"
+EXTERNAL_RELS = (EXT_WRITE, EXT_EXEC, EXT_READ)
+
+
+def _external_rels(ops: List[str] | None) -> List[str]:
+    ops = set(ops or ["read"])
+    rels = []
+    if ops & _WRITE_OP_NAMES:
+        rels.append(EXT_WRITE)
+    if ops & {"exec", "function"}:
+        rels.append(EXT_EXEC)
+    if "read" in ops:
+        rels.append(EXT_READ)
+    return rels
+
+
+def external_refs_for(o: Dict[str, Any], target: str) -> List[Tuple[str, List[str]]]:
+    """Внешние объекты o, которые соответствуют target (полное имя, последняя часть или шаблон с «*»):
+    [(полное имя, операции)]."""
+    t_full, t_short = target.lower(), object_name(target).lower()
+    out = []
+    for ref, ops in (o.get("external_ops") or {}).items():
+        short = object_name(ref).lower()
+        if ref.lower() == t_full or short == t_short or (
+                short.endswith("*") and len(short) > 1 and t_short.startswith(short[:-1])):
+            out.append((ref, list(ops or [])))
+    return out
 
 
 def object_name(raw: str) -> str:
@@ -103,14 +253,38 @@ def copies_of(client, name: str) -> List[str]:
 
 
 def users_of(client, name: str) -> List[Tuple[Dict[str, Any], str]]:
-    """SQL-объекты, которые обращаются к name: [(объект, отношение)]."""
+    """SQL-объекты, которые обращаются к name: [(объект, отношение)]. Объекты других баз находятся и по
+    полному имени (База.Схема.Имя), и по последней части, и по шаблону имени с «*» у обращающегося."""
+    data = objects(client)
+    full, short = name.lower(), object_name(name).lower()
+    found = list(data["users"].get(full, []))
+    # Объект есть в снимке - одноимённая таблица другой базы (Документ_Счет в базе-копии) - это другой объект:
+    # по короткому имени и по шаблону с «*» обращения к другим базам не подмешиваются (по полному - да)
+    local = bool(data["by_name"].get(short))
+    if local:
+        found = [(o, rel) for o, rel in found if rel not in EXTERNAL_RELS or "." in full]
+    else:
+        if short and short != full:
+            found += [(o, rel) for o, rel in data["users"].get(short, []) if rel in EXTERNAL_RELS]
+        found += [(o, rel) for prefix, o, rel in data.get("user_prefixes") or [] if short.startswith(prefix)]
     seen, result = set(), []
-    for o, rel in objects(client)["users"].get(name.lower(), []):
+    for o, rel in found:
         key = (o["name"], rel)
         if key not in seen:
             seen.add(key)
             result.append((o, rel))
     return sorted(result, key=lambda x: (x[1], x[0]["name"].lower()))
+
+
+def external_location(users: List[Tuple[Dict[str, Any], str]], target: str) -> List[str]:
+    """Полные имена объекта target в других базах по обращениям к нему (для «в снимке нет»)."""
+    refs = []
+    for o, rel in users:
+        if rel in EXTERNAL_RELS:
+            for ref, _ in external_refs_for(o, target):
+                if ref not in refs:
+                    refs.append(ref)
+    return refs
 
 
 def _format_users(users: List[Tuple[Dict[str, Any], str]], target: str, limit: int = 30) -> List[str]:
@@ -119,7 +293,7 @@ def _format_users(users: List[Tuple[Dict[str, Any], str]], target: str, limit: i
     by_rel: Dict[str, List[Dict[str, Any]]] = {}
     for o, rel in users:
         by_rel.setdefault(rel, []).append(o)
-    for rel in ("изменяет", "вызывает", "функция", "читает", "триггер"):
+    for rel in ("изменяет", "вызывает", "функция", "читает", "триггер") + EXTERNAL_RELS:
         objs = by_rel.get(rel)
         if not objs:
             continue
@@ -127,8 +301,23 @@ def _format_users(users: List[Tuple[Dict[str, Any], str]], target: str, limit: i
         copies = len(objs) - len(originals)
         items = []
         for o in originals[:limit]:
+            if rel == EXT_WRITE:
+                # Операции и полное имя в другой базе: ЭкспортСтатистики (insert → WMS_MAIN_RW.wms_exchange.dbo.X)
+                refs = external_refs_for(o, target)
+                ops = sorted({x for _, r_ops in refs for x in r_ops if x in _WRITE_OP_NAMES})
+                where = ", ".join(ref for ref, _ in refs)
+                items.append(o["name"] + (f" ({', '.join(ops)} → {where})" if refs else ""))
+                continue
+            if rel in (EXT_EXEC, EXT_READ):
+                where = ", ".join(ref for ref, _ in external_refs_for(o, target))
+                items.append(o["name"] + (f" ({where})" if where else ""))
+                continue
             ops = (o.get("write_ops") or {}).get(target) if rel == "изменяет" else None
             items.append(o["name"] + (f" ({', '.join(ops)})" if ops else ""))
+        if not items:
+            out.append(f"   {rel} ({len(objs)}): только копии - " + ", ".join(o["name"] for o in objs[:5])
+                       + (f" … ещё {len(objs) - 5}" if len(objs) > 5 else ""))
+            continue
         line = f"   {rel} ({len(objs)}): " + ", ".join(items)
         if len(originals) > limit:
             line += f" … ещё {len(originals) - limit}"
@@ -384,6 +573,13 @@ def format_object(client, o: Dict[str, Any], start_line: Optional[int], end_line
     hi = min(total, int(end_line or total))
     if not start_line and not end_line and total > MAX_TEXT_LINES:
         hi = MAX_TEXT_LINES
+    if not start_line and not end_line and total > MAP_MIN_LINES:
+        # Длинный текст: где что делается - чтобы дочитывать нужный диапазон, а не наугад
+        text_lines = text_map(o.get("text") or "")
+        if text_lines:
+            out += ["", f"## Структура текста (строки → операции и разделы; {total} строк)", "```"]
+            out += text_lines + ["```", "Нужная часть: get_sql_object_code(\"" + o["name"]
+                                 + "\", start_line=N, end_line=M)"]
     out += ["", f"## Текст (строки {lo}-{hi} из {total})", "```sql"]
     width = len(str(hi))
     out += [f"{i:>{width}}: {lines[i - 1]}" for i in range(lo, hi + 1)]

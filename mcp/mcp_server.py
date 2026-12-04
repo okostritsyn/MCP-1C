@@ -419,6 +419,7 @@ STORAGE_TABLE_TYPES = ("Справочник", "Документ", "Перечи
 # и не пуста. Определяется при запуске: после первой загрузки справки MCP нужно перезапустить.
 # Без справки get_object_help/search_help не регистрируются, а отметки 📖 и подсказки не выводятся.
 from tools import help_tools
+from tools import interface_tools
 HELP_ENABLED = help_tools.enabled(qdrant_client)
 
 # Регистрация инструментов синтакс-помощника через декораторы
@@ -1240,6 +1241,7 @@ def get_object_metadata(
     - Для регистров: ресурсы, измерения, периодичность
     - Для перечислений: значения с номером _EnumOrder (для расшифровки результата SQL)
     - Информация о модулях и коде
+    - Для интерфейса (обычное приложение): пункты меню и панелей с путём и действием
     
     Args:
         object_type: Тип объекта (Справочник, Документ, РегистрСведений и т.д.)
@@ -1652,6 +1654,9 @@ def get_object_metadata(
             output += [f"- {t['name']} ({template_tools.TEMPLATE_TYPES.get(t['type'], t['type'])})" for t in templates]
             output += ["", f"💡 Структура макета (области, параметры, расшифровка, СКД): "
                            f"get_template_structure(\"{object_type}\", \"{object_name}\", \"<Макет>\")"]
+
+        if object_type == "Интерфейс":
+            output += [""] + _interface_menu_lines(object_name)
 
         return "\n".join(output)
 
@@ -2882,25 +2887,99 @@ def search_1c_procedures(query: str, object_type: str | None = None, object_name
         return f"Ошибка поиска: {str(e)}"
 
 
+FIND_PROC_LIST_LIMIT = 20   # find_procedure_code без объекта: сколько мест показать списком
+
+
 @tool
-def find_procedure_code(object_type: str, object_name: str, procedure_name: str,
-                        module_name: str | None = None) -> str:
+def find_procedure_code(object_type: str | None = None, object_name: str | None = None,
+                        procedure_name: str | None = None, module_name: str | None = None) -> str:
     """Найти конкретную процедуру/функцию и получить её код.
 
     Это комбинированный инструмент для прямого получения кода процедуры.
     Используйте его когда знаете точное имя процедуры.
     Сначала ищется точное имя (без учёта регистра); если его нет - имена, содержащие подстроку.
+    Объект можно не указывать: процедура ищется по имени во всей конфигурации; одно место - сразу код,
+    несколько - список мест с готовыми вызовами.
 
     Args:
-        object_type: Тип объекта (Справочник, Документ и т.д.)
+        object_type: Тип объекта (Справочник, Документ и т.д.); без него - поиск по всей конфигурации
+            (если задан без object_name - только среди объектов этого вида)
         object_name: Имя объекта (Номенклатура, ЗаказПокупателя и т.д.)
-        procedure_name: Название процедуры/функции (например: ПриЗаписи, ПередЗаписью)
+        procedure_name: Название процедуры/функции (например: ПриЗаписи, ПередЗаписью) - обязательно
         module_name: Имя модуля (МодульОбъекта, МодульФормы_ФормаДокумента и т.д.) - если процедура
             с таким именем есть в нескольких модулях объекта (например, ПриОткрытии в разных формах)
+
+    Examples:
+        find_procedure_code(procedure_name="ЗаполнитьДокументПоСчету")
+        find_procedure_code(object_type="Документ", object_name="Волна", procedure_name="ОбработкаПроведения")
 
     Returns:
         Код найденной процедуры с контекстом.
     """
+    if not (procedure_name or "").strip():
+        return "❌ Укажите procedure_name - имя процедуры или функции"
+    if object_type and object_name:
+        return _procedure_code(object_type, object_name, procedure_name, module_name)
+    return _procedure_code_anywhere(procedure_name.strip(), object_type, object_name, module_name)
+
+
+def _procedure_code_anywhere(procedure_name: str, object_type: str | None, object_name: str | None,
+                             module_name: str | None) -> str:
+    """find_procedure_code без объекта: точное имя по всей конфигурации (иначе - содержащие подстроку).
+    Одно место (или один оригинал, остальные - его копии) - код; несколько - список с готовыми вызовами."""
+    try:
+        hits = find_procedures_by_name(procedure_name, object_type, object_name, module_name)
+        partial = not hits
+        if partial:
+            hits = find_procedures_by_name(procedure_name, object_type, object_name, module_name, partial=True)
+        scope = f" среди {object_type}" if object_type else (f" в объектах {object_name}" if object_name else "")
+        if not hits:
+            return (f"Процедура/функция '{procedure_name}' не найдена{scope or ' в конфигурации'}.\n"
+                    f"💡 По смыслу: search_1c_procedures(\"описание\"); по тексту: "
+                    f"search_code_text(\"{procedure_name}\")")
+        places = list({(h["object_type"], h["object_name"], h.get("module_name") or ""): h for h in hits}.values())
+        originals = [h for h in places if not _copy_of(h["object_type"], h["object_name"])]
+        copies = [h for h in places if _copy_of(h["object_type"], h["object_name"])]
+        exact_names = {(h.get("procedure_name") or "").lower() for h in originals}
+        if len(originals) == 1 and len(exact_names) == 1:
+            h = originals[0]
+            out = _procedure_code(h["object_type"], h["object_name"], h["procedure_name"],
+                                  h.get("module_name") or None)
+            notes = []
+            if partial:
+                notes.append(f"⚠️ Точного совпадения для '{procedure_name}' нет - найдено имя "
+                             f"{h['procedure_name']}.")
+            if copies:
+                notes.append("ℹ️ Та же процедура в копиях объекта: " + ", ".join(
+                    f"{c['object_type']}.{c['object_name']}" for c in copies[:10])
+                    + (f" … ещё {len(copies) - 10}" if len(copies) > 10 else ""))
+            return "\n".join(notes + [out]) if notes else out
+        shown = (originals + copies)[:FIND_PROC_LIST_LIMIT]
+        head = (f"Точного совпадения для '{procedure_name}' нет; имена, содержащие подстроку"
+                if partial else f"Процедура/функция '{procedure_name}'")
+        out = [f"{head}{scope} - мест: {len(places)}"
+               + (f" (из них в копиях объектов: {len(copies)})" if copies else "")
+               + " - укажите объект и модуль:", ""]
+        for h in shown:
+            mark = f"  [копия {h['object_type']}.{_copy_of(h['object_type'], h['object_name'])}]" \
+                if _copy_of(h["object_type"], h["object_name"]) else ""
+            export = " Экспорт" if h.get("is_export") else ""
+            out.append(f"- {h['object_type']}.{h['object_name']} / {h.get('module_name') or '?'}: "
+                       f"{h['procedure_name']}{export}{mark}")
+            out.append(f"    find_procedure_code(object_type=\"{h['object_type']}\", "
+                       f"object_name=\"{h['object_name']}\", procedure_name=\"{h['procedure_name']}\""
+                       + (f", module_name=\"{h['module_name']}\"" if h.get("module_name") else "") + ")")
+        if len(places) > len(shown):
+            out.append(f"⚠️ обрезано: показано {len(shown)} из {len(places)} - уточните object_type")
+        return "\n".join(out)
+    except Exception as e:
+        logger.exception("find_procedure_code")
+        return f"Ошибка поиска процедуры: {str(e)}"
+
+
+def _procedure_code(object_type: str, object_name: str, procedure_name: str,
+                    module_name: str | None = None) -> str:
+    """find_procedure_code с указанным объектом."""
     try:
         modules = get_modules_by_object(object_type, object_name)
 
@@ -3151,7 +3230,7 @@ def _range_cut_notes(items: List[Dict[str, Any]], lo: int, hi: int) -> List[str]
 
 
 @tool
-def get_module_outline(object_type: str, object_name: str, module_name: str) -> str:
+def get_module_outline(object_type: str, object_name: str, module_name: str | None = None) -> str:
     """Оглавление модуля: все процедуры и функции с сигнатурами, номерами строк, признаком Экспорт
     и количеством вызовов. Без кода - компактно даже для модулей на тысячи строк.
 
@@ -3161,13 +3240,29 @@ def get_module_outline(object_type: str, object_name: str, module_name: str) -> 
     Args:
         object_type: Тип объекта (Справочник, Документ, ОбщийМодуль и т.д.)
         object_name: Имя объекта
-        module_name: Имя модуля (МодульОбъекта, МодульМенеджера, Модуль, МодульФормы_<Форма>)
+        module_name: Имя модуля (МодульОбъекта, МодульМенеджера, Модуль, МодульФормы_<Форма>); без него -
+            оглавление единственного модуля объекта или список модулей
 
     Examples:
-        get_module_outline("ОбщийМодуль", "ОбщегоНазначения", "Модуль")
+        get_module_outline("ОбщийМодуль", "ОбщегоНазначения")
         get_module_outline("Отчет", "ОстаткиТоваров", "МодульФормы_ФормаОтчета")
     """
     try:
+        if not module_name:
+            modules = get_modules_by_object(object_type, object_name)
+            if not modules:
+                return f"Объект {object_type}.{object_name} не найден или не имеет модулей"
+            if len(modules) > 1:
+                out = [f"Объект {object_type}.{object_name}: модулей {len(modules)} - укажите module_name:", "",
+                       "Модуль | Строк | Процедур и функций"]
+                for m in sorted(modules, key=lambda m: m.get('module_name') or m.get('module_type') or ''):
+                    name = m.get('module_name') or m.get('module_type') or '?'
+                    procs = (m.get('procedures_count') or 0) + (m.get('functions_count') or 0)
+                    out.append(f"{name} | {m.get('lines_count', '?')} | {procs}")
+                first = modules[0].get('module_name') or modules[0].get('module_type')
+                out += ["", f"💡 get_module_outline(\"{object_type}\", \"{object_name}\", \"{first}\")"]
+                return "\n".join(out)
+            module_name = modules[0].get('module_name') or modules[0].get('module_type')
         module, error = _resolve_module(object_type, object_name, module_name)
         if error:
             return error
@@ -3343,6 +3438,8 @@ def find_object_references(object_type: str, object_name: str, include_code: boo
     - в метаданных: реквизиты/измерения/ресурсы с типом объекта, владельцы, ввод на основании, движения,
       реквизиты форм (управляемых и обычных), поля и параметры СКД, источники подписок на события,
       обработчики регламентных заданий и подписок (для общего модуля);
+    - в меню обычных интерфейсов (Interface.bin): пункт «Главное меню / Раздел / Пункт» → команда объекта
+      (открыть обработку, отчёт, список, форму) или процедура общего модуля - откуда объект открывает пользователь;
     - в коде (include_code=True): точный поиск по тексту всех модулей, без учёта регистра:
       «Справочники.Имя», «Справочник.Имя» (код и тексты запросов), английские имена (Catalogs.Имя),
       имя таблицы SQL «Справочник_Имя» (тексты прямых SQL-запросов, с таблицами табличных частей);
@@ -3365,6 +3462,12 @@ def find_object_references(object_type: str, object_name: str, include_code: boo
         code_search=lambda pattern: _code_search(pattern),
         code_source=_code_corpus()["source"] if include_code else "",
         limit=limit, offset=offset)
+    if not text.startswith("❌"):
+        # Меню интерфейсов - точка входа пользователя: сразу после заголовка
+        menu = _menu_section(object_type, object_name)
+        if menu:
+            head, sep, tail = text.partition("\n\n")
+            text = head + sep + "\n".join(menu) + "\n" + tail
     if include_code and not text.startswith("❌"):
         try:
             sql_part = _sql_object_section(object_type, object_name)
@@ -3984,10 +4087,11 @@ def _code_search(pattern: "re.Pattern", object_type: str | None = None, object_n
 
 
 @tool
-def search_code_text(text: str, object_type: str | None = None, object_name: str | None = None,
+def search_code_text(text: str | None = None, object_type: str | None = None, object_name: str | None = None,
                      module_name: str | None = None, mode: Literal["substring", "words", "regex"] = "substring",
                      limit: int = 30, context: int = 1, exclude_copies: bool = False,
-                     scope: Literal["all", "1c", "sql"] = "all") -> str:
+                     scope: Literal["all", "1c", "sql"] = "all", offset: int = 0,
+                     query: str | None = None) -> str:
     """Точный поиск по тексту кода всей конфигурации (не семантический) - замена Grep.
     Без учёта регистра. Ответ: объект, модуль, процедура, номер строки (как в файле), строка ±context.
 
@@ -4000,11 +4104,12 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
     имя хранимой процедуры SQL, вызов через переменную (.ИмяМетода().
 
     Args:
-        text: что искать
+        text: что искать (можно передать как query - то же самое)
         object_type, object_name, module_name: сузить поиск; при scope="sql" object_name - имя SQL-объекта
             ("ИмяПроцедуры" или префикс "Префикс*")
         mode: substring | words | regex
-        limit: сколько строк показать (полный счёт и разбивка по модулям - всегда)
+        limit: сколько строк показать (полный счёт - всегда, разбивка по модулям - на первой странице)
+        offset: сколько совпадений 1С пропустить - следующая страница (в маркере обрезки: «далее: offset=N»)
         context: строк контекста до и после (0-3)
         exclude_copies: пропустить копии объектов (X1, X_old, X_Прод, X_1330 при наличии X); по умолчанию
             копии ищутся, в разбивке по модулям помечены «копия»
@@ -4017,9 +4122,12 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
         search_code_text("по принятым товарам", mode="words")
     """
     try:
+        # query - синоним text: остальные инструменты поиска принимают query, агенты переносят привычку
+        text = text or query
         if not text or not text.strip():
-            return "❌ Пустой запрос"
+            return "❌ Укажите text - строку для поиска"
         limit = max(1, min(int(limit or 30), 300))
+        offset = max(0, int(offset or 0))
         context = max(0, min(int(context or 0), 3))
         extra = None
         if mode == "regex":
@@ -4047,6 +4155,9 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
             elif object_name and not object_type and not module_name \
                     and sql_tools.names_exist(qdrant_client, [object_name]):
                 run_sql, sql_names = True, [object_name]
+        if run_sql and offset and scope == "all":
+            # Следующие страницы - только строки 1С; SQL-блок целиком был на первой
+            run_sql, sql_block = False, ["", "🗄️ SQL-объекты базы - в ответе с offset=0."]
         if run_sql:
             sql_pattern = pattern if not extra else re.compile(
                 "".join(f"(?=.*{re.escape(w)})" for w in [words[0]] + extra), re.IGNORECASE)
@@ -4064,6 +4175,9 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
                 sql_block = ["", f"🗄️ SQL-объекты базы{where}: совпадений нет."]
             if scope == "sql" and (object_type or module_name):
                 sql_block.append("(object_type и module_name для SQL не применяются)")
+            if scope == "sql" and offset:
+                sql_block.append("(offset для SQL не применяется: строки делятся между объектами - сузьте "
+                                 "object_name=\"Имя\" или увеличьте limit)")
         if scope == "sql":
             if not SQL_ENABLED:
                 return "SQL-объекты базы не загружены (INIT/sql_loader) - поиск по SQL недоступен."
@@ -4080,15 +4194,22 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
         for h in hits:
             key = f"{h['object_type']}.{h['object_name']}.{h['module_name']}"
             modules[key] = modules.get(key, 0) + 1
-        out = [f"🔎 «{text}» ({mode}, {scope}): {len(hits)} строк в {len(modules)} модулях"
-               + (f", показано {min(limit, len(hits))}" if len(hits) > limit else ""),
+        page = hits[offset:offset + limit]
+        if offset:
+            shown = f", показано {offset + 1}-{offset + len(page)}" if page else ""
+        else:
+            shown = f", показано {min(limit, len(hits))}" if len(hits) > limit else ""
+        out = [f"🔎 «{text}» ({mode}, {scope}): {len(hits)} строк в {len(modules)} модулях" + shown,
                f"Источник: {corpus['source']}"
                + (f"; копии объектов пропущены: {skipped} строк" if skipped else ""), ""]
         if not hits:
             out.append("Совпадений нет.")
             return "\n".join(out + sql_block)
+        if not page:
+            out.append(f"❌ offset={offset}: совпадений всего {len(hits)}; первая страница - offset=0.")
+            return "\n".join(out)
         current = None
-        for h in hits[:limit]:
+        for h in page:
             key = f"{h['object_type']}.{h['object_name']}.{h['module_name']}"
             if key != current:
                 rel, note = config_files.module_file(h['object_type'], h['object_name'], h['module_name'] or '')
@@ -4103,7 +4224,9 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
                 out.append(f"  {mark}{h['first'] + i}{label}: {h['lines'][i].rstrip()[:220]}")
             if context:
                 out.append("")
-        if len(hits) > limit or len(modules) > 1:
+        if offset:
+            out += ["", "Разбивка по модулям - в ответе с offset=0."]
+        elif len(hits) > limit or len(modules) > 1:
             out.append("")
             out.append("Совпадений по модулям:")
             for key, n in sorted(modules.items(), key=lambda kv: -kv[1])[:100]:
@@ -4112,8 +4235,9 @@ def search_code_text(text: str, object_type: str | None = None, object_name: str
                 out.append(f"  {n:4d}  {key}" + (f"  (копия {otype}.{original})" if original else ""))
             if len(modules) > 100:
                 out.append(f"⚠️ обрезано: ещё {len(modules) - 100} модулей - сузьте object_type / object_name")
-        if len(hits) > limit:
-            out.append(f"⚠️ обрезано: строки кода показаны для {limit} из {len(hits)} совпадений, увеличьте limit")
+        if offset + limit < len(hits):
+            out.append(f"⚠️ обрезано: строки кода показаны для {offset + 1}-{offset + len(page)} из {len(hits)} "
+                       f"совпадений; далее: offset={offset + limit}")
         return "\n".join(out + sql_block)
     except Exception as e:
         logger.exception("search_code_text")
@@ -4554,11 +4678,17 @@ def _sql_usage_section(name: str, extra: List[str] | None = None) -> List[str]:
                    + f" - текст: get_sql_object_code(\"{obj['name']}\")")
     elif re.match(r"^_[A-Za-z]+\d+", name):
         out.append(f"   {name} - таблица 1С (в снимок не входит, ищутся обращения к ней).")
+    elif sql_tools.external_location(users, name):
+        out.append(f"   «{name}» - объект другой базы (в снимок не входит): "
+                   + ", ".join(sql_tools.external_location(users, name)[:5]))
     else:
         out.append(f"   ⚠️ Объекта «{name}» в снимке нет (другая база, удалён или переименован).")
     if users:
         out.append(f"   Обращаются из SQL ({len(users)}):")
         out += sql_tools._format_users(users, name)
+        writers = [o["name"] for o, rel in users if rel == sql_tools.EXT_WRITE and not o.get("copy_of")]
+        if writers and not obj:
+            out.append(f"   💡 Кто и когда запускает {writers[0]}: get_sql_object_code(\"{writers[0]}\") - «Кто использует»")
     for t in extra or []:
         t_users = sql_tools.users_of(qdrant_client, t)
         if t_users:
@@ -4600,10 +4730,14 @@ def get_sql_object_code(name: str, start_line: int | None = None, end_line: int 
     изменяет (insert/update/delete/merge), внешние объекты (другие базы, linked server), кто его использует
     (код 1С и другие SQL-объекты), для представления - таблица и поля 1С, для таблицы - колонки и индексы,
     копии (X_2024_01_01, X_old) и текст с номерами строк.
+    Таблица другой базы (linked server, база обмена) в снимок не входит - для неё ответ: полное имя и какие
+    объекты снимка в неё пишут / читают (например, процедура выгрузки, которую запускает задание SQL Agent).
 
     Args:
-        name: имя объекта без схемы (ИмяПроцедуры) или dbo.ИмяПроцедуры
-        start_line, end_line: часть текста (длинные тексты без диапазона - первые 600 строк)
+        name: имя объекта без схемы (ИмяПроцедуры) или dbo.ИмяПроцедуры; для объекта другой базы - имя таблицы
+            (СтатистикаСотрудников) или полное (Сервер.База.dbo.Таблица)
+        start_line, end_line: часть текста (длинные тексты без диапазона - первые 600 строк; тексты длиннее 200 строк
+            начинаются со «Структуры текста»: строки → операции и заголовки разделов - по ней выбирайте диапазон)
 
     Examples:
         get_sql_object_code("ИмяПроцедуры")
@@ -4612,6 +4746,17 @@ def get_sql_object_code(name: str, start_line: int | None = None, end_line: int 
     try:
         obj = sql_tools.find(qdrant_client, name)
         if not obj:
+            users = sql_tools.users_of(qdrant_client, name)
+            where = sql_tools.external_location(users, name)
+            if where:
+                # Таблица другой базы (linked server, база обмена): текста нет, но видно, кто в неё пишет
+                return "\n".join(
+                    [f"# 🗄️ «{name}» - объект другой базы, в снимок не входит ({sql_tools.snapshot_line(qdrant_client)})",
+                     "Полное имя: " + ", ".join(where[:5]), "", f"**Обращаются из SQL ({len(users)}):**"]
+                    + sql_tools._format_users(users, name)
+                    + ["", "💡 Текст обращающегося объекта: get_sql_object_code(\""
+                       + next((o["name"] for o, _ in users if not o.get("copy_of")), users[0][0]["name"])
+                       + "\"); обращения из 1С: find_sql_usage(\"" + name + "\")"])
             similar = sorted(o["name"] for o in sql_tools.objects(qdrant_client)["items"]
                              if sql_tools.object_name(name).lower() in o["name"].lower())[:20]
             return (f"❌ Объекта SQL «{name}» в снимке нет ({sql_tools.snapshot_line(qdrant_client)})."
@@ -4623,14 +4768,76 @@ def get_sql_object_code(name: str, start_line: int | None = None, end_line: int 
         return f"❌ Ошибка: {e}"
 
 
+_sql_lex_cache: Dict[str, Any] = {}
+
+
+def _sql_lex_index() -> Dict[str, Any]:
+    """Слова имён SQL-объектов и имён таблиц, которые они пишут / читают (и в других базах);
+    пересобирается вместе с кешем объектов снимка."""
+    items = sql_tools.objects(qdrant_client)["items"]
+    if _sql_lex_cache.get("items") is items:
+        return _sql_lex_cache
+    entries = []
+    for o in items:
+        tables = list(o.get("writes") or []) + list(o.get("reads") or []) + [
+            sql_tools.object_name(ref).rstrip("*") for ref in (o.get("external_ops") or {})]
+        table_words = {w for t in tables for w in _name_words(t)}
+        entries.append((o, set(_name_words(o.get("name"))), table_words))
+    _sql_lex_cache.clear()
+    _sql_lex_cache.update({"items": items, "entries": entries, "df": {}})
+    return _sql_lex_cache
+
+
+def lexical_sql_search(query: str, kind: str | None = None, limit: int = 20) -> List[tuple]:
+    """SQL-объекты, в имени которых (или в именах таблиц, которые они пишут / читают) есть основы слов запроса.
+    [(объект, оценка, "имя: основы; таблицы: основы")] по убыванию оценки; копии - после оригиналов.
+    Отбор как у процедур 1С (7Е-2): две основы и больше или одна редкая, если в запросе одна-две основы;
+    хотя бы одна основа - в имени объекта или в имени таблицы, которую он изменяет."""
+    words = [w for w in re.split(r"[^\wА-Яа-яЁё]+", (query or "").lower()) if w]
+    stems = [st for st in _query_stems([w for w in words if len(w) >= 4]) if st not in _LEX_STOP_STEMS]
+    if not stems:
+        return []
+    index = _sql_lex_index()
+    total = len(index["entries"]) or 1
+
+    def df(st: str) -> int:
+        if st not in index["df"]:
+            index["df"][st] = sum(1 for _, nw, tw in index["entries"] if any(w.startswith(st) for w in nw | tw))
+        return index["df"][st]
+
+    idf = {st: math.log((total + 1) / (df(st) + 1)) for st in stems}
+    rare = {st for st in stems if df(st) <= 10}
+    scored = []
+    for o, name_words, table_words in index["entries"]:
+        if kind and o.get("kind") != kind:
+            continue
+        in_name = [st for st in stems if any(w.startswith(st) for w in name_words)]
+        in_tables = [st for st in stems if st not in in_name and any(w.startswith(st) for w in table_words)]
+        matched = in_name + in_tables
+        if not matched:
+            continue
+        # Объектов в снимке сотни, не десятки тысяч: одна основа в имени самого объекта - уже кандидат
+        # (порядок - по IDF); одна основа только в именах таблиц - лишь редкая
+        if len(matched) < 2 and not in_name and not (len(stems) <= 2 and set(matched) & rare):
+            continue
+        score = sum(idf[st] for st in in_name) + 0.5 * sum(idf[st] for st in in_tables)
+        why = "; ".join(x for x in (("имя: " + ", ".join(in_name)) if in_name else "",
+                                    ("таблицы: " + ", ".join(in_tables)) if in_tables else "") if x)
+        scored.append((o, score, why))
+    scored.sort(key=lambda x: (bool(x[0].get("copy_of")), -x[1], len(x[0]["name"])))
+    return scored[:limit]
+
+
 def search_sql_objects(query: str, kind: Literal["procedure", "view", "function", "trigger", "table"] | None = None,
                        limit: int = 10) -> str:
     """Поиск объектов SQL базы по имени и смыслу (описание, параметры, какие таблицы изменяет).
 
-    Сначала совпадения имени (подстрока), затем семантический поиск. Копии (X_2024_01_01) помечены.
+    Сначала совпадения имени (подстрока), затем вместе - слова запроса в имени объекта и в именах таблиц, которые он
+    пишет / читает (в том числе в других базах; «совпадение: …» в строке), и семантический поиск. Копии
+    (X_2024_01_01) помечены и идут после оригиналов.
 
     Args:
-        query: часть имени или описание задачи ("резерв товара в адресе")
+        query: часть имени или описание задачи ("резерв товара в адресе", "статистика сборки")
         kind: procedure | view | function | trigger | table
         limit: сколько показать
 
@@ -4647,13 +4854,26 @@ def search_sql_objects(query: str, kind: Literal["procedure", "view", "function"
         found = by_name[:limit]
         seen = {o["name"] for o in found}
         sem_error = None
+        why: Dict[str, str] = {}
         if len(found) < limit:
+            # Основы слов запроса ↔ слова имени и таблиц, которые объект пишет / читает (запрос из нескольких
+            # слов как подстрока имени не совпадает никогда), слитые с семантикой (RRF)
+            lexical = lexical_sql_search(query, kind, limit * 2)
             try:
                 semantic = sql_tools.semantic_search(qdrant_client, get_query_embedding(query), kind, limit * 2)
-            except Exception as e:  # совпадения по имени не теряем
+            except Exception as e:  # совпадения по имени и словам не теряем
                 semantic, sem_error = [], _semantic_unavailable("search_sql_objects", e,
                                                                 'search_code_text(..., scope="sql")')
-            for o in semantic:
+            fused: Dict[str, Dict[str, Any]] = {}
+            for rank, (o, _, matched) in enumerate(lexical, 1):
+                fused.setdefault(o["name"], {"o": o, "rrf": 0.0})["rrf"] += 1 / (LEX_RRF_K + rank)
+                why[o["name"]] = matched
+            by_lower = sql_tools.objects(qdrant_client)["by_name"]
+            for rank, o in enumerate(semantic, 1):
+                full = (by_lower.get(o["name"].lower()) or [o])[0]  # в семантике payload урезан
+                fused.setdefault(o["name"], {"o": full, "rrf": 0.0})["rrf"] += 1 / (LEX_RRF_K + rank)
+            for entry in sorted(fused.values(), key=lambda x: (bool(x["o"].get("copy_of")), -x["rrf"])):
+                o = entry["o"]
                 if o["name"] not in seen and len(found) < limit:
                     found.append(o)
                     seen.add(o["name"])
@@ -4670,8 +4890,14 @@ def search_sql_objects(query: str, kind: Literal["procedure", "view", "function"
                 line += f" [копия {o['copy_of']}]"
             if o.get("writes"):
                 line += f"; изменяет: {', '.join(o['writes'][:6])}"
+            ext_writes = [n for n, ops in (o.get("external_ops") or {}).items()
+                          if set(ops or []) & {"insert", "update", "delete", "merge"}]
+            if ext_writes:
+                line += f"; пишет во внешние базы: {', '.join(ext_writes[:3])}"
             if o.get("comment"):
                 line += f" - {o['comment'].splitlines()[0][:120]}"
+            if why.get(o["name"]):
+                line += f" (совпадение: {why[o['name']]})"
             out.append(line)
         out += ["", "💡 Текст и связи: get_sql_object_code(\"Имя\")"]
         return "\n".join(out)
@@ -5005,6 +5231,50 @@ def _form_structure(object_type: str, object_name: str, form_name: str):
     return obj, st
 
 
+def _menus() -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, str]]:
+    """Меню всех интерфейсов из выгрузки (Interface.bin); выгрузки нет - пусто."""
+    try:
+        return interface_tools.load_menus(config_files.config_dir())
+    except config_files.ConfigFilesError:
+        return {}, {}
+    except Exception:
+        logger.exception("Interface.bin")
+        return {}, {}
+
+
+def _menu_section(object_type: str, object_name: str) -> List[str]:
+    menus, _ = _menus()
+    return interface_tools.menu_section(menus, object_type, object_name)
+
+
+def _interface_menu_lines(name: str) -> List[str]:
+    """Пункты меню и панелей интерфейса - для get_object_metadata("Интерфейс", ...)."""
+    menus, errors = _menus()
+    if name in errors:
+        return [f"⚠️ Меню: Interface.bin не разобран ({errors[name]})"]
+    items = menus.get(name)
+    if items is None:
+        return ["## 🧭 Меню: Interface.bin в выгрузке не найден"]
+    out = [f"## 🧭 Меню и панели ({len(items)} пунктов)", ""]
+    out += [f"- {interface_tools.item_line(it)}" for it in items[:INTERFACE_MENU_SHOWN]]
+    if len(items) > INTERFACE_MENU_SHOWN:
+        out.append(f"- … ещё {len(items) - INTERFACE_MENU_SHOWN}")
+    return out
+
+
+def _form_menu_lines(object_type: str, object_name: str, st: Dict[str, Any]) -> List[str]:
+    """«Открывается из меню» для формы: пункты с этой формой или (для основной формы) без указания формы."""
+    menus, _ = _menus()
+    form = (st.get("form") or "").lower()
+    refs = [(i, it) for i, it in interface_tools.menu_references(menus, object_type, object_name)
+            if (it.get("form") or "").lower() == form or (not it.get("form") and st.get("default_for"))]
+    if not refs:
+        return []
+    shown = [f"Интерфейс.{i}: {' / '.join(it.get('path') or [])}" for i, it in refs[:FORM_MENU_SHOWN]]
+    more = f"; … ещё {len(refs) - FORM_MENU_SHOWN}" if len(refs) > FORM_MENU_SHOWN else ""
+    return ["Открывается из меню: " + "; ".join(shown) + more]
+
+
 def _form_bindings(st: Dict[str, Any], procedure: str) -> List[str]:
     """Где в форме процедура привязана: события формы и основного реквизита, события элементов, команды."""
     p = procedure.lower()
@@ -5059,8 +5329,8 @@ def _form_opened_from(object_type: str, object_name: str, form_name: str, limit:
 def get_form_structure(object_type: str, object_name: str, form_name: str | None = None,
                        section: Literal["all", "events", "elements", "commands", "attributes"] = "all") -> str:
     """Структура формы (управляемой или обычной): события формы, элементы с обработчиками, команды и кнопки,
-    реквизиты, параметры, страницы, обработчики без процедуры в модуле, откуда форма открывается в коде,
-    для чего форма основная (DefaultObjectForm и т.п.).
+    реквизиты, параметры, страницы, обработчики без процедуры в модуле, откуда форма открывается в коде и
+    из меню интерфейсов, для чего форма основная (DefaultObjectForm и т.п.).
 
     Без form_name - список форм объекта: вид (управляемая/обычная), заголовок, назначение по умолчанию.
     Для обычных форм (Form.bin) - то, что хранится в форме: имена событий восстановлены по кодам.
@@ -5115,6 +5385,7 @@ def get_form_structure(object_type: str, object_name: str, form_name: str | None
         if st.get("form_kind"):
             out.append(f"Вид: {st['form_kind']}")
         out.append("Основная форма объекта: " + (", ".join(st["default_for"]) if st.get("default_for") else "нет"))
+        out += _form_menu_lines(object_type, object_name, st)
         module = form_module_name(st["form"]) if object_type != "ОбщаяФорма" else "МодульФормы"
         out.append(f"Модуль: {module}")
         if st.get("missing_handlers"):
@@ -5128,7 +5399,12 @@ def get_form_structure(object_type: str, object_name: str, form_name: str | None
             out.append("")
         if section in ("all", "events", "elements"):
             elements = st.get("elements", [])
-            shown = elements if section == "elements" else [e for e in elements if e.get("events") or e.get("pages")]
+            # Обычная форма: кнопки командных панелей лежат в commands (panel), а не среди элементов -
+            # показываются в строке панели (в управляемой кнопки - отдельные элементы с parent)
+            panel_buttons = _form_panel_buttons(st) if st.get("kind") != "managed" else {}
+            shown = elements if section == "elements" else [
+                e for e in elements if e.get("events") or e.get("pages")
+                or any(b["active"] for b in panel_buttons.get(e.get("name"), []))]
             out.append(f"## Элементы ({len(elements)}" + ("" if section == "elements" else ", с обработчиками")
                        + f": {len(shown)})")
             for el in shown[:300]:
@@ -5143,6 +5419,11 @@ def get_form_structure(object_type: str, object_name: str, form_name: str | None
                     line += "; страницы: " + ", ".join(p["name"] + (f" «{p['title']}»" if p.get("title") and
                                                                     p["title"] != p["name"] else "")
                                                        for p in el["pages"])
+                buttons = panel_buttons.get(el.get("name"))
+                if buttons:
+                    line += "; кнопки: " + ", ".join(b["text"] for b in buttons[:FORM_PANEL_BUTTONS])
+                    if len(buttons) > FORM_PANEL_BUTTONS:
+                        line += f" … ещё {len(buttons) - FORM_PANEL_BUTTONS} - section=\"commands\""
                 out.append(line)
             if len(shown) > 300:
                 out.append(f"⚠️ обрезано: ещё {len(shown) - 300} элементов")
@@ -5185,6 +5466,38 @@ def get_form_structure(object_type: str, object_name: str, form_name: str | None
     except Exception as e:
         logger.exception("get_form_structure")
         return f"❌ Ошибка: {e}"
+
+
+FORM_PANEL_BUTTONS = 10   # get_form_structure: кнопок в строке командной панели
+FORM_MENU_SHOWN = 5        # get_form_structure: пунктов «Открывается из меню»
+INTERFACE_MENU_SHOWN = 300  # get_object_metadata("Интерфейс"): пунктов меню
+
+
+def _form_panel_buttons(st: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    """Кнопки обычной формы по командным панелям (из commands, поле panel): {панель: [{text, active}]},
+    text - «Заголовок» → обработчик / стандартное действие / (Подменю); кнопка в панели - один раз."""
+    result: Dict[str, List[Dict[str, Any]]] = {}
+    seen = set()
+    for c in st.get("commands", []):
+        panel = c.get("panel")
+        if not panel:
+            continue
+        if c.get("handler"):
+            action = f" → {c['handler']}"
+        elif c.get("standard_action"):
+            action = f" → стандартное «{c['standard_action']}»"
+        elif c.get("kind"):
+            action = f" ({c['kind']})"
+        else:
+            action = ""
+        for b in c.get("buttons") or []:
+            key = (panel, b.get("name"))
+            if key in seen:
+                continue
+            seen.add(key)
+            label = f"«{b['title']}»" if b.get("title") else (b.get("name") or "?")
+            result.setdefault(panel, []).append({"text": label + action, "active": bool(c.get("handler"))})
+    return result
 
 
 @tool

@@ -20,7 +20,7 @@ from parsers.storage import (StorageFormatError, field_part, normalize, point_id
 SAMPLE = Path(__file__).resolve().parent / "data" / "storage_sample.json"
 
 try:  # проверки и изменения импортируют qdrant_client (есть в контейнере sql-loader)
-    from parsers.storage_indexer import check_config, check_freshness, check_sql, diff  # noqa: E402
+    from parsers.storage_indexer import check_config, check_sql, diff  # noqa: E402
 except ImportError:  # pragma: no cover
     check_config = None
 
@@ -146,11 +146,6 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(r["tables_without_object"], ["Документ.ПриходнаяНакладная"])
         self.assertEqual(r["fields_without_column"], ["РегистрСведений.ТоварыАрхив.Реквизит.ДатаАрхивации"])
         self.assertEqual(r["columns_without_field"], ["РегистрСведений.ТоварыАрхив.Реквизит.Сотрудник"])
-
-    def test_freshness(self):
-        self.assertIsNone(check_freshness("2026-12-02T10:50:50", "2026-12-01 19:51 UTC"))
-        self.assertIsNotNone(check_freshness("2026-11-30T10:00:00", "2026-12-01 19:51 UTC"))
-        self.assertIsNone(check_freshness("", "2026-12-01 19:51 UTC"))
 
     def test_sql(self):
         objs = [

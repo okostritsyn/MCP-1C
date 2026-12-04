@@ -380,15 +380,16 @@ def status_lines(client) -> List[str]:
     out = [f"  Структура хранения: {label}, выгружена {src.get('generated_at') or '?'} UTC, "
            f"загружена {src.get('loaded_at') or '?'}; таблиц {src.get('tables', '?')}, полей {src.get('fields', '?')}"]
     out += [f"  ⚠️ {w}" for w in warnings(src)]
+    out += [f"  {n}" for n in notes(src)]
     return out
 
 
 def warnings(src: Dict[str, Any]) -> List[str]:
-    """Расхождения, найденные при загрузке (sql_loader): структура и конфигурация / снимок SQL."""
+    """Расхождения, найденные при загрузке (sql_loader): структура и конфигурация / снимок SQL.
+    Даты выгрузки структуры и разбора конфигурации не сравниваются (в старых индексах есть checks.config.stale -
+    не показывается): структуру не перезагружают, если она не менялась; разные версии видны по содержимому."""
     out = []
     cfg = (src.get("checks") or {}).get("config") or {}
-    if cfg.get("stale"):
-        out.append(cfg["stale"])
     n = sum(len(cfg.get(k) or []) for k in ("objects_without_tables", "tables_without_object",
                                             "fields_without_column", "columns_without_field"))
     if n:
@@ -397,8 +398,18 @@ def warnings(src: Dict[str, Any]) -> List[str]:
     sql = (src.get("checks") or {}).get("sql") or {}
     if "match_ok" in sql and not sql["match_ok"]:
         out.append(f"структура совпадает со снимком SQL на {sql.get('match', 0):.0%} - похоже, другая база")
-    elif sql.get("missing_tables") or sql.get("missing_columns"):
-        out.append(f"снимок SQL ссылается на то, чего в базе нет: таблиц {len(sql.get('missing_tables') or [])}, "
-                   f"объектов с пропавшими колонками {len(sql.get('missing_columns') or [])} (представления над "
-                   "удалёнными объектами или реквизитами; список - storage_report.txt в INIT/sql_loader)")
     return out
+
+
+def notes(src: Dict[str, Any]) -> List[str]:
+    """Сведения без предупреждения (только diagnose_database): ссылки снимка SQL на то, чего в базе нет, -
+    обычно представления над удалёнными объектами или реквизитами, при совпадении баз это не ошибка."""
+    sql = (src.get("checks") or {}).get("sql") or {}
+    if not sql.get("match_ok", True):
+        return []
+    tables, columns = len(sql.get("missing_tables") or []), len(sql.get("missing_columns") or [])
+    if not (tables or columns):
+        return []
+    return [f"Снимок SQL ссылается на то, чего в базе нет: таблиц {tables}, объектов с пропавшими колонками "
+            f"{columns} - обычно представления над удалёнными объектами или реквизитами "
+            "(список - storage_report.txt в INIT/sql_loader)"]

@@ -5,7 +5,6 @@
 текущей коллекции -> запись в новую коллекцию <алиас>__<время> -> переключение алиаса одним запросом ->
 удаление старых коллекций. Битый файл ничего не меняет; расхождения - предупреждения, загрузку не останавливают.
 """
-import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
@@ -77,18 +76,6 @@ def check_config(tables: List[Dict[str, Any]], objects: List[Dict[str, Any]]) ->
         "fields_without_column": sorted(expected - storage_paths),
         "columns_without_field": sorted(own - expected),
     }
-
-
-def check_freshness(generated_at: str, parsed_at: Optional[str]) -> Optional[str]:
-    """Предупреждение, если структура выгружена раньше, чем разобрана конфигурация в индексе."""
-    def norm(value: str) -> str:
-        return re.sub(r"[^\d]", "", value or "")[:12]  # YYYYMMDDhhmm
-    if not generated_at or not parsed_at:
-        return None
-    if norm(generated_at) < norm(parsed_at):
-        return (f"структура выгружена {generated_at} UTC - раньше, чем разобрана конфигурация в индексе "
-                f"({parsed_at}); выгрузите структуру заново")
-    return None
 
 
 # ------------------------------------------------------------------ проверка по снимку SQL
@@ -238,9 +225,8 @@ def analyze(storage: Dict[str, Any], client: QdrantClient, alias: str, collectio
         checks["config"] = check_config(tables, objects)
         meta = index_meta(client, collection_meta)
         checks["config"]["index_config"] = f"{meta.get('config_name') or '?'} {meta.get('config_version') or ''}".strip()
-        stale = check_freshness(storage["source"]["generated_at"], meta.get("parsed_at"))
-        if stale:
-            checks["config"]["stale"] = stale
+        # Даты выгрузки структуры и разбора конфигурации не сравниваются: структуру не перезагружают, если
+        # она не менялась. Расхождение версий видно по содержимому (check_config).
     else:
         checks["config"] = {"skipped": f"индекса конфигурации ({collection_objects}) нет или он пуст"}
     sql = sql_objects(client, collection_sql)
@@ -258,8 +244,6 @@ def warnings_of(report: Dict[str, Any]) -> List[str]:
     """Короткие предупреждения для UI / CLI."""
     out = []
     cfg = report["checks"].get("config", {})
-    if cfg.get("stale"):
-        out.append(cfg["stale"])
     for key, label in (("objects_without_tables", "объектов конфигурации без таблиц"),
                        ("tables_without_object", "таблиц объектов, которых нет в индексе конфигурации"),
                        ("fields_without_column", "реквизитов без колонки"),
@@ -345,8 +329,6 @@ def format_report(report: Dict[str, Any], warnings: List[str]) -> str:
     else:
         lines.append(f"  индекс: {cfg.get('index_config')}; объектов с таблицами в конфигурации "
                      f"{cfg['objects_in_config']}, в структуре {cfg['objects_in_storage']}")
-        if cfg.get("stale"):
-            lines.append(f"  ⚠ {cfg['stale']}")
         for key, label in (("objects_without_tables", "объекты конфигурации без таблиц"),
                            ("tables_without_object", "таблицы объектов, которых нет в индексе"),
                            ("fields_without_column", "реквизиты без колонки"),
@@ -355,7 +337,7 @@ def format_report(report: Dict[str, Any], warnings: List[str]) -> str:
                 lines.append(f"  ⚠ {label} ({len(cfg[key])}):")
                 lines += [f"     {x}" for x in cfg[key]]
         if not any(cfg.get(k) for k in ("objects_without_tables", "tables_without_object",
-                                         "fields_without_column", "columns_without_field", "stale")):
+                                         "fields_without_column", "columns_without_field")):
             lines.append("  расхождений нет")
 
     sql = report["checks"].get("sql", {})

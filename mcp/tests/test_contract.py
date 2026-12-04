@@ -9,6 +9,7 @@
 Свідома зміна інтерфейсу - оновити еталон і переглянути diff у git:
     ... -e UPDATE_SNAPSHOT=1 mcp-server python -m unittest tests.test_contract
 """
+import importlib.util
 import json
 import os
 import socket
@@ -80,7 +81,8 @@ def _tool_diff(old: dict, new: dict) -> list:
     return out
 
 
-@unittest.skipUnless(_qdrant_reachable(), "Qdrant недоступний - контрактні тести пропущено")
+@unittest.skipUnless(_qdrant_reachable() and importlib.util.find_spec("fastmcp"),
+                     "Qdrant або fastmcp недоступні - контрактні тести пропущено")
 class ContractTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

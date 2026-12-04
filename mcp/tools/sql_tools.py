@@ -482,6 +482,13 @@ def _writes_via_calls(client, o: Dict[str, Any], limit: int = 8) -> List[str]:
 
 def format_object(client, o: Dict[str, Any], start_line: Optional[int], end_line: Optional[int],
                   callers_1c: Callable[[str], List[str]], object_exists: Callable[[str, str], bool]) -> str:
+    # Неверный диапазон - явная ошибка, как в get_object_xml (а не заголовок «строки 5-2» и пустой текст)
+    if start_line and end_line and int(start_line) > int(end_line):
+        return f"❌ start_line ({start_line}) больше end_line ({end_line})"
+    total_lines = len((o.get("text") or "").split("\n"))
+    if start_line and int(start_line) > total_lines:
+        return (f"❌ start_line={start_line} за концом текста: в {o.get('schema', 'dbo')}.{o['name']} "
+                f"{total_lines} строк; весь текст - get_sql_object_code(\"{o['name']}\")")
     src = objects(client)["source"]
     out = [f"# 🗄️ {kind_label(o)} {o.get('schema', 'dbo')}.{o['name']}",
            f"База: {o.get('database') or src.get('database', '?')}, снимок {o.get('snapshot_date') or src.get('snapshot_date', '?')}"

@@ -44,6 +44,12 @@ class FormatObjectTest(unittest.TestCase):
         self.assertIn("ℹ️ показаны строки 2-4 из 6, далее ещё 2: get_sql_object_code(\"P\", start_line=5)", out)
         self.assertNotIn("⚠️ обрезано", out)
 
+    def test_start_after_end(self):
+        self.assertEqual(self.fmt(5, 2), "❌ start_line (5) больше end_line (2)")
+
+    def test_start_beyond_text(self):
+        self.assertIn("❌ start_line=7 за концом текста: в dbo.P 6 строк", self.fmt(7))
+
     def test_server_cut_is_truncation(self):
         old = st.MAX_TEXT_LINES
         st.MAX_TEXT_LINES = 3

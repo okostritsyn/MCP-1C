@@ -746,6 +746,11 @@ docker compose run --rm --no-deps -T -v "$(pwd)/mcp:/app" mcp-server python -m u
   ресурсы и промпт сверяются с эталоном `tests/snapshots/contract.json`; флаги `SQL_INDEX` / `STORAGE_INDEX` /
   `HELP_INDEX` включают и выключают ровно свои инструменты; у новых параметров обязательно описание.
   Без Qdrant эти тесты пропускаются.
+- `test_tool_docstrings.py` — без Qdrant: в docstring каждого инструмента у каждого параметра своя строка в Args и
+  нет строк без отступа (иначе FastMCP молча теряет описания параметров).
+- `test_tool_params.py` — поведение параметров через MCP-клиент на подставленных данных: диапазоны строк
+  `get_object_xml` / `get_sql_object_code`, `query` и фильтры `search_code_text`, `bslcheck_code`.
+  `expected failure` — известные недочёты (диапазон за пределами текста SQL без ❌).
 - Сознательное изменение интерфейса — обновить эталон и просмотреть diff в git:
   `... -e UPDATE_SNAPSHOT=1 mcp-server python -m unittest tests.test_contract`
 

@@ -174,6 +174,12 @@ def cap_text(text: str, limit: int) -> str:
     return text[:cut] + f"\n⚠️ truncated: response limit {limit} characters reached; select fewer columns or rows"
 
 
+def source_line(server: Optional[str], database: Optional[str]) -> str:
+    """First line of every query_sql answer: which server and database the data came from
+    (@@SERVERNAME, DB_NAME() of the connection; a USE inside the query is not reflected)."""
+    return f"-- source: server {server or '?'}, database {database or '?'}"
+
+
 def like_pattern(pattern: str) -> str:
     """User pattern -> LIKE pattern with ESCAPE '\\': '*' and '%' are wildcards, '_' and '[' are literal
     (table names such as _tmp_orders may start with '_')."""

@@ -10,7 +10,12 @@ It only executes queries and returns results.
 
 ## Tools
 
-**`query_sql(query, max_rows=200)`** — runs a T-SQL batch as a whole:
+**`query_sql(query, max_rows=200, check_only=false)`** — runs a T-SQL batch as a whole:
+- the first line of every answer, errors included, is `-- source: server X, database Y` (`@@SERVERNAME`,
+  `DB_NAME()` of the connection), so a number quoted from it names its database;
+- `check_only=true` compiles the query under `SET NOEXEC ON` without running it: syntax errors, an aggregate
+  inside an aggregate (`Msg 130`), an unknown column of an existing table are reported; a missing table is
+  not (name resolution is deferred to run time); the answer is `-- check_only: OK, N batches compiled`;
 - `DECLARE` / `SET` of variables, temporary tables (`#t`, live only for this call), several statements and
   result sets, batches separated by `GO` lines (`GO -- comment` is fine, `GO N` is refused);
 - every result set is returned as CSV under `-- result set N: K rows`; `NULL` is an empty field, an empty

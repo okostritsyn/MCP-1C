@@ -22,7 +22,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
 from sql_format import (SQL_SS_TIMESTAMPOFFSET, cap_text, datetimeoffset_value, error_lines, format_result_set,
-                        like_pattern, message_line, split_batches)
+                        like_pattern, message_line, source_line, split_batches)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("mssql_mcp")
@@ -77,6 +77,18 @@ def connect() -> pyodbc.Connection:
     return conn
 
 
+def connection_source(conn: pyodbc.Connection) -> str:
+    """"-- source: server X, database Y" of this connection (the answer names where the numbers came from)."""
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT @@SERVERNAME, DB_NAME()")
+        server, database = cur.fetchone()
+        cur.close()
+        return source_line(server, database)
+    except pyodbc.Error:
+        return source_line(None, os.getenv("MSSQL_DATABASE"))
+
+
 def close(conn: Optional[pyodbc.Connection]) -> None:
     """Always roll back: nothing a query did survives the call."""
     if conn is None:
@@ -115,13 +127,14 @@ def _run_batch(cursor: pyodbc.Cursor, batch: str, max_rows: int, sets: List[str]
             break
 
 
-def _response(sets: List[str], messages: List[str], batches: int) -> str:
+def _response(sets: List[str], messages: List[str], batches: int, source: str = "") -> str:
     parts = list(sets)
     if messages:
         parts.append("-- messages\n" + "\n".join(messages))
     if not sets:
         parts.insert(0, f"-- no result sets ({batches} batch{'es' if batches != 1 else ''} executed)")
-    return cap_text("\n\n".join(parts), MAX_RESPONSE_CHARS)
+    text = "\n\n".join(parts)
+    return cap_text(f"{source}\n{text}" if source else text, MAX_RESPONSE_CHARS)
 
 
 mcp = MCPServer("mssql", instructions=(
@@ -130,7 +143,7 @@ mcp = MCPServer("mssql", instructions=(
 
 
 @mcp.tool(annotations=ToolAnnotations(**READ_ONLY))
-def query_sql(query: str, max_rows: int = DEFAULT_MAX_ROWS) -> str:
+def query_sql(query: str, max_rows: int = DEFAULT_MAX_ROWS, check_only: bool = False) -> str:
     """Run a read-only T-SQL batch and return all result sets as CSV.
 
     Allowed: SELECT, WITH, DECLARE / SET of variables, temporary tables (#t, only for this call), several
@@ -138,7 +151,8 @@ def query_sql(query: str, max_rows: int = DEFAULT_MAX_ROWS) -> str:
     EXEC are refused by the database permissions. The call's transaction is rolled back at the end, but a
     COMMIT written in the query would still commit.
 
-    Output: "-- result set N: K rows" + CSV per result set, then PRINT messages. CSV: NULL is an empty
+    Output: first line "-- source: server X, database Y" (cite it with the numbers: they come from this
+    database only), then "-- result set N: K rows" + CSV per result set, then PRINT messages. CSV: NULL is an empty
     field; an empty string and text with a comma, quote or line break are in double quotes ("" is an empty
     string); binary as 0x... (long values cut). On an error: SQL Server message number and text, with the
     result sets and messages returned before it.
@@ -151,6 +165,10 @@ def query_sql(query: str, max_rows: int = DEFAULT_MAX_ROWS) -> str:
     Args:
         query: T-SQL text.
         max_rows: rows shown per result set (default 200); a cut set is marked "truncated".
+        check_only: compile the query without running it (SET NOEXEC ON): finds syntax errors and errors
+            such as an aggregate inside an aggregate (Msg 130) or an unknown column of an existing table.
+            Nothing is read. Not caught: a missing table (name resolution is deferred to run time) and
+            errors that depend on data or variable values. Use it to check a long query before running it.
     """
     max_rows = max(1, min(int(max_rows or DEFAULT_MAX_ROWS), MAX_ROWS_LIMIT))
     try:
@@ -163,27 +181,42 @@ def query_sql(query: str, max_rows: int = DEFAULT_MAX_ROWS) -> str:
     sets: List[str] = []
     messages: List[str] = []
     conn = None
+    source = ""
     done = 0
     try:
         conn = connect()
+        source = connection_source(conn)
         cursor = conn.cursor()
+        if check_only:
+            cursor.execute("SET NOEXEC ON")
         for batch in batches:
             _run_batch(cursor, batch, max_rows, sets, messages)
             done += 1
-        return _response(sets, messages, done)
+        if check_only:
+            text = f"-- check_only: OK, {done} batch{'es' if done != 1 else ''} compiled, nothing executed"
+            if messages:
+                text += "\n\n-- messages\n" + "\n".join(messages)
+            return cap_text(f"{source}\n{text}", MAX_RESPONSE_CHARS)
+        return _response(sets, messages, done, source)
     except pyodbc.Error as e:
         if conn is None:
             logger.info("query_sql connection error: %s", e)
             raise ToolError("Cannot connect to SQL Server:\n" + "\n".join(error_lines(e.args))) from e
         where = f" (batch {done + 1} of {len(batches)})" if len(batches) > 1 else ""
         logger.info("query_sql error%s: %s", where, e)
-        text = "SQL Server error" + where + ":\n" + "\n".join(error_lines(e.args))
+        head = "SQL Server error" + (" (check_only, nothing executed)" if check_only else "") + where
+        text = f"{source}\n{head}:\n" + "\n".join(error_lines(e.args))
         if sets or messages:
             text += "\n\nReturned before the error:\n" + _response(sets, messages, done)
         raise ToolError(cap_text(text, MAX_RESPONSE_CHARS)) from e
     except ValueError as e:  # configuration
         raise ToolError(str(e)) from e
     finally:
+        if check_only and conn is not None:
+            try:  # a pooled connection must not stay in NOEXEC
+                conn.execute("SET NOEXEC OFF")
+            except pyodbc.Error:
+                pass
         close(conn)
 
 

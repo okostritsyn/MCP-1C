@@ -9,7 +9,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sql_format import (cap_text, clean_message, csv_cell, datetimeoffset_value, error_lines,  # noqa: E402
-                        format_result_set, format_value, like_pattern, message_line, split_batches)
+                        format_result_set, format_value, like_pattern, message_line, source_line,
+                        split_batches)
 
 
 class BatchTest(unittest.TestCase):
@@ -125,6 +126,12 @@ class LikeTest(unittest.TestCase):
         self.assertEqual(like_pattern("_tmp%"), "\\_tmp%")
         self.assertEqual(like_pattern("Товары"), "%Товары%")
         self.assertEqual(like_pattern("a[b"), "%a\\[b%")
+
+
+class SourceTest(unittest.TestCase):
+    def test_source_line(self):
+        self.assertEqual(source_line("SRV01", "wms"), "-- source: server SRV01, database wms")
+        self.assertEqual(source_line(None, ""), "-- source: server ?, database ?")
 
 
 if __name__ == "__main__":

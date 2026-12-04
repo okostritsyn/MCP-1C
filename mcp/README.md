@@ -735,6 +735,20 @@ curl http://localhost:9000/health
 curl http://localhost:9000/
 ```
 
+**Автотесты** (`mcp/tests`, unittest) запускаются во временном контейнере с текущим кодом из `./mcp`
+рядом с работающим Qdrant (из корня проекта):
+
+```bash
+docker compose run --rm --no-deps -T -v "$(pwd)/mcp:/app" mcp-server python -m unittest discover -s tests -v
+```
+
+- `test_contract.py` — контракт: список инструментов, их параметры (типы, значения по умолчанию, описания),
+  ресурсы и промпт сверяются с эталоном `tests/snapshots/contract.json`; флаги `SQL_INDEX` / `STORAGE_INDEX` /
+  `HELP_INDEX` включают и выключают ровно свои инструменты; у новых параметров обязательно описание.
+  Без Qdrant эти тесты пропускаются.
+- Сознательное изменение интерфейса — обновить эталон и просмотреть diff в git:
+  `... -e UPDATE_SNAPSHOT=1 mcp-server python -m unittest tests.test_contract`
+
 ---
 
 ## 💡 Советы по использованию

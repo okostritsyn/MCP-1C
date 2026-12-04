@@ -585,8 +585,12 @@ def format_object(client, o: Dict[str, Any], start_line: Optional[int], end_line
     out += [f"{i:>{width}}: {lines[i - 1]}" for i in range(lo, hi + 1)]
     out.append("```")
     if hi < total:
-        out.append(f"⚠️ обрезано: показаны строки {lo}-{hi} из {total}, ещё {total - hi}: "
-                   f"get_sql_object_code(\"{o['name']}\", start_line={hi + 1})")
+        rest = f"ещё {total - hi}: get_sql_object_code(\"{o['name']}\", start_line={hi + 1})"
+        if start_line or end_line:
+            # Агент сам задал диапазон - это не потеря текста (9.4)
+            out.append(f"ℹ️ показаны строки {lo}-{hi} из {total}, далее {rest}")
+        else:
+            out.append(f"⚠️ обрезано: показаны строки {lo}-{hi} из {total}, {rest}")
     return "\n".join(out)
 
 
@@ -664,12 +668,19 @@ def search_text(client, pattern: "re.Pattern", limit: int, context: int = 0, nam
         # Закомментированные строки (--) - в последнюю очередь: в квоту сначала попадает рабочий код
         code_hits = [i for i in hits if not lines[i].lstrip().startswith("--")]
         picked = sorted((code_hits + [i for i in hits if i not in code_hits])[:q])
+        # Окна контекста соседних совпадений сливаются: строка печатается один раз, между окнами - «…» (9.3)
+        marked, prev = set(picked), -1
         for i in picked:
-            for j in range(max(0, i - context), min(len(lines), i + context + 1)):
-                mark = ">" if j == i else " "
+            start = max(0, i - context, prev + 1)
+            if context and prev >= 0 and start > prev + 1:
+                out.append("   …")
+            for j in range(start, min(len(lines), i + context + 1)):
+                mark = ">" if j in marked else " "
                 out.append(f"  {mark}{j + 1}: {lines[j].rstrip()[:220]}")
+                prev = j
         if len(hits) > q:
-            out.append(f"  … ещё {len(hits) - q} в этом объекте")
+            out.append(f"  … ещё {len(hits) - q} в этом объекте: search_code_text(…, scope=\"sql\", "
+                       f"object_name=\"{o['name']}\")")
     if total > shown:
         out.append(f"⚠️ обрезано: показано {shown} из {total} строк (увеличьте limit или сузьте object_name)")
     return out, total, len(hits_by_obj)

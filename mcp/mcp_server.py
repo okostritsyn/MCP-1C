@@ -3214,17 +3214,18 @@ def _module_text_response(object_type: str, object_name: str, module: Dict[str, 
 
 
 def _range_cut_notes(items: List[Dict[str, Any]], lo: int, hi: int) -> List[str]:
-    """Диапазон строк обрезает процедуру: где она на самом деле начинается или заканчивается."""
+    """Заданный диапазон строк режет процедуру: где она на самом деле начинается или заканчивается.
+    Это не обрезка ответа (агент получил ровно запрошенные строки) - поэтому ℹ️, а не «⚠️ обрезано» (9.4)."""
     notes = []
     for it in items:
         s, e = it.get('start_line') or 0, it.get('end_line') or 0
         if not s or not e:
             continue
         if s < lo <= e:
-            notes.append(f"⚠️ обрезано: {it.get('name')} начинается раньше - строки {s}-{e} "
+            notes.append(f"ℹ️ процедура шире выборки: {it.get('name')} начинается раньше - строки {s}-{e} "
                          f"(from_line={s} или procedures=['{it.get('name')}'])")
         if s <= hi < e:
-            notes.append(f"⚠️ обрезано: {it.get('name')} продолжается до строки {e} "
+            notes.append(f"ℹ️ процедура шире выборки: {it.get('name')} продолжается до строки {e} "
                          f"(to_line={e} или procedures=['{it.get('name')}'])")
     return notes
 
@@ -3293,8 +3294,8 @@ def get_module_full_code(object_type: str, object_name: str, module_name: str,
         module_name: Имя модуля (МодульОбъекта, МодульФормы_ФормаСпискаWEB и т.д.)
         procedures: Только эти процедуры/функции (имена без учёта регистра) - вместе с комментарием над ними
         from_line: Начало диапазона строк модуля - отдаются ровно строки from_line..to_line; если диапазон
-            режет процедуру, внизу `⚠️ обрезано: <процедура> начинается раньше - строки X-Y` или
-            `⚠️ обрезано: <процедура> продолжается до строки N`
+            режет процедуру, внизу `ℹ️ процедура шире выборки: <процедура> начинается раньше - строки X-Y`
+            или `… продолжается до строки N` (выборка отдана полностью - это подсказка, не потеря текста)
         to_line: Конец диапазона строк модуля (не меньше from_line)
         form_name: [УСТАРЕЛО] Оставлен для обратной совместимости
 
@@ -3567,6 +3568,39 @@ def _procedure_code_excerpt(payload: Dict[str, Any], window: tuple | None = None
                   f"{start}-{start + total - 1}; процедура целиком — {fetch}")
 
 
+SQL_HINT_LIMIT = 3
+
+
+def _sql_objects_hint(query: str) -> List[str]:
+    """9.6: SQL-объекты базы, в имени которых (или в именах таблиц, которые они пишут) есть слова запроса - внизу
+    поиска процедур 1С: логика часто в SQL (выгрузка, обмен), а агент ищет только в 1С. Берутся объекты с двумя
+    основами запроса и больше или с основой в имени; копии - нет. Без SQL-индекса - пусто."""
+    try:
+        if not sql_tools.enabled(qdrant_client):
+            return []
+        hits = []
+        for o, _, why in lexical_sql_search(query, None, 20):
+            if o.get("copy_of"):
+                continue
+            # Читаемые таблицы не в счёт: читают «счет», «задание» сотни процедур - это шум
+            stems = sum(len(part.split(":", 1)[1].split(",")) for part in why.split(";")
+                        if ":" in part and not part.strip().startswith("читает"))
+            if stems >= 2 or why.startswith("имя:"):
+                hits.append((o, why))
+            if len(hits) >= SQL_HINT_LIMIT:
+                break
+        if not hits:
+            return []
+        out = ["", f"🗄️ SQL-объекты базы по словам запроса ({len(hits)}; логика может быть в SQL):"]
+        for o, why in hits:
+            out.append(f"- {sql_tools.kind_label(o)} **{o['name']}** (совпадение: {why})")
+        out.append(f"💡 Подробнее: search_sql_objects(\"{query}\"); текст: get_sql_object_code(\"Имя\")")
+        return out
+    except Exception:
+        logger.exception("_sql_objects_hint")
+        return []
+
+
 @tool
 def search_procedures_direct(
     query: str,
@@ -3658,10 +3692,11 @@ def search_procedures_direct(
                 results.append((payload, "; ".join(info)))
         combined = (name_hits + results)[:limit]
 
+        sql_hint = [] if object_type or object_name else _sql_objects_hint(query)
         if not combined and sem_error:
-            return f"Совпадений по имени процедуры для '{query}' нет.\n{sem_error}"
+            return "\n".join([f"Совпадений по имени процедуры для '{query}' нет.", sem_error] + sql_hint)
         if not combined:
-            return f"Процедуры по запросу '{query}' не найдены"
+            return "\n".join([f"Процедуры по запросу '{query}' не найдены"] + sql_hint)
 
         output = []
         output.append(f"🔍 Найдено процедур: {len(combined)}"
@@ -3725,9 +3760,9 @@ def search_procedures_direct(
                     output.append(note)
             
             output.append("")
-        
-        return "\n".join(output)
-        
+
+        return "\n".join(output + sql_hint)
+
     except Exception as e:
         return f"❌ Ошибка поиска процедур: {str(e)}"
 
@@ -4771,28 +4806,45 @@ def get_sql_object_code(name: str, start_line: int | None = None, end_line: int 
 _sql_lex_cache: Dict[str, Any] = {}
 
 
+_SQL_WRITE_OPS = {"insert", "update", "delete", "merge", "truncate", "select into"}
+# 9.5: при равных совпадениях процедура / функция (там логика) важнее представления или таблицы с похожим именем
+_SQL_KIND_WEIGHT = {"procedure": 1.0, "function": 0.9, "trigger": 0.9, "view": 0.75, "table": 0.75}
+
+
 def _sql_lex_index() -> Dict[str, Any]:
     """Слова имён SQL-объектов и имён таблиц, которые они пишут / читают (и в других базах);
-    пересобирается вместе с кешем объектов снимка."""
+    пересобирается вместе с кешем объектов снимка. Запись: [(объект, слова имени, пишет, читает)]."""
     items = sql_tools.objects(qdrant_client)["items"]
     if _sql_lex_cache.get("items") is items:
         return _sql_lex_cache
     entries = []
     for o in items:
-        tables = list(o.get("writes") or []) + list(o.get("reads") or []) + [
-            sql_tools.object_name(ref).rstrip("*") for ref in (o.get("external_ops") or {})]
-        table_words = {w for t in tables for w in _name_words(t)}
-        entries.append((o, set(_name_words(o.get("name"))), table_words))
+        written = list(o.get("writes") or [])
+        read = list(o.get("reads") or [])
+        for ref, ops in (o.get("external_ops") or {}).items():
+            (written if set(ops or []) & _SQL_WRITE_OPS else read).append(sql_tools.object_name(ref).rstrip("*"))
+        entries.append((o, set(_name_words(o.get("name"))), {w for t in written for w in _name_words(t)},
+                        {w for t in read for w in _name_words(t)}))
     _sql_lex_cache.clear()
     _sql_lex_cache.update({"items": items, "entries": entries, "df": {}})
     return _sql_lex_cache
 
 
+def _strong_sql_match(o: Dict[str, Any], why: str) -> bool:
+    """Сильное совпадение lexical_sql_search (9.5): две основы запроса в имени и в изменяемых таблицах (читаемые
+    не в счёт) или код (не представление / таблица), который пишет таблицу со словом запроса."""
+    parts = {p.split(":", 1)[0].strip(): p.split(":", 1)[1].split(",") for p in why.split(";") if ":" in p}
+    stems = len(parts.get("имя", [])) + len(parts.get("пишет", []))
+    return stems >= 2 or (bool(parts.get("пишет")) and o.get("kind") not in ("view", "table"))
+
+
 def lexical_sql_search(query: str, kind: str | None = None, limit: int = 20) -> List[tuple]:
     """SQL-объекты, в имени которых (или в именах таблиц, которые они пишут / читают) есть основы слов запроса.
-    [(объект, оценка, "имя: основы; таблицы: основы")] по убыванию оценки; копии - после оригиналов.
-    Отбор как у процедур 1С (7Е-2): две основы и больше или одна редкая, если в запросе одна-две основы;
-    хотя бы одна основа - в имени объекта или в имени таблицы, которую он изменяет."""
+    [(объект, оценка, "имя: основы; пишет: основы; читает: основы")] по убыванию оценки; копии - после оригиналов.
+    Кандидат: основа в имени объекта или в имени таблицы, которую он изменяет (в т.ч. в другой базе: процедура
+    выгрузки ЭкспортСтатистики → СтатистикаСотрудников); только в читаемых таблицах - две основы или одна редкая.
+    Оценка: IDF основ (имя и изменяемые таблицы - полный вес, читаемые - треть) × вес вида (процедура выше
+    представления с тем же словом в имени)."""
     words = [w for w in re.split(r"[^\wА-Яа-яЁё]+", (query or "").lower()) if w]
     stems = [st for st in _query_stems([w for w in words if len(w) >= 4]) if st not in _LEX_STOP_STEMS]
     if not stems:
@@ -4802,27 +4854,29 @@ def lexical_sql_search(query: str, kind: str | None = None, limit: int = 20) -> 
 
     def df(st: str) -> int:
         if st not in index["df"]:
-            index["df"][st] = sum(1 for _, nw, tw in index["entries"] if any(w.startswith(st) for w in nw | tw))
+            index["df"][st] = sum(1 for _, nw, ww, rw in index["entries"]
+                                  if any(w.startswith(st) for w in nw | ww | rw))
         return index["df"][st]
 
     idf = {st: math.log((total + 1) / (df(st) + 1)) for st in stems}
     rare = {st for st in stems if df(st) <= 10}
     scored = []
-    for o, name_words, table_words in index["entries"]:
+    for o, name_words, write_words, read_words in index["entries"]:
         if kind and o.get("kind") != kind:
             continue
         in_name = [st for st in stems if any(w.startswith(st) for w in name_words)]
-        in_tables = [st for st in stems if st not in in_name and any(w.startswith(st) for w in table_words)]
-        matched = in_name + in_tables
+        in_writes = [st for st in stems if st not in in_name and any(w.startswith(st) for w in write_words)]
+        in_reads = [st for st in stems if st not in in_name and st not in in_writes
+                    and any(w.startswith(st) for w in read_words)]
+        matched = in_name + in_writes + in_reads
         if not matched:
             continue
-        # Объектов в снимке сотни, не десятки тысяч: одна основа в имени самого объекта - уже кандидат
-        # (порядок - по IDF); одна основа только в именах таблиц - лишь редкая
-        if len(matched) < 2 and not in_name and not (len(stems) <= 2 and set(matched) & rare):
+        if not (in_name or in_writes) and len(matched) < 2 and not (len(stems) <= 2 and set(matched) & rare):
             continue
-        score = sum(idf[st] for st in in_name) + 0.5 * sum(idf[st] for st in in_tables)
+        score = (sum(idf[st] for st in in_name + in_writes) + sum(idf[st] for st in in_reads) / 3)             * _SQL_KIND_WEIGHT.get(o.get("kind"), 0.75)
         why = "; ".join(x for x in (("имя: " + ", ".join(in_name)) if in_name else "",
-                                    ("таблицы: " + ", ".join(in_tables)) if in_tables else "") if x)
+                                    ("пишет: " + ", ".join(in_writes)) if in_writes else "",
+                                    ("читает: " + ", ".join(in_reads)) if in_reads else "") if x)
         scored.append((o, score, why))
     scored.sort(key=lambda x: (bool(x[0].get("copy_of")), -x[1], len(x[0]["name"])))
     return scored[:limit]
@@ -4872,7 +4926,14 @@ def search_sql_objects(query: str, kind: Literal["procedure", "view", "function"
             for rank, o in enumerate(semantic, 1):
                 full = (by_lower.get(o["name"].lower()) or [o])[0]  # в семантике payload урезан
                 fused.setdefault(o["name"], {"o": full, "rrf": 0.0})["rrf"] += 1 / (LEX_RRF_K + rank)
-            for entry in sorted(fused.values(), key=lambda x: (bool(x["o"].get("copy_of")), -x["rrf"])):
+            # 9.5: сначала сильные лексические совпадения - по их оценке (IDF × вид): две основы запроса в имени /
+            # в изменяемых таблицах или процедура, которая пишет таблицу со словом запроса; затем остальное по RRF.
+            # Иначе представления с одним частым словом в имени, найденные и словами, и семантикой, вытесняют
+            # процедуру, которая пишет нужную таблицу (ЭкспортСтатистики → СтатистикаСотрудников)
+            strong = {o["name"]: score for o, score, matched in lexical if _strong_sql_match(o, matched)}
+            for entry in sorted(fused.values(), key=lambda x: (bool(x["o"].get("copy_of")),
+                                                              x["o"]["name"] not in strong,
+                                                              -strong.get(x["o"]["name"], 0), -x["rrf"])):
                 o = entry["o"]
                 if o["name"] not in seen and len(found) < limit:
                     found.append(o)
@@ -5500,11 +5561,43 @@ def _form_panel_buttons(st: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
     return result
 
 
+def _single_procedure_place(procedure_name: str, object_type: str | None, object_name: str | None,
+                            module_name: str | None) -> Dict[str, Any] | str:
+    """Где процедура с точным именем (без учёта регистра) по всей конфигурации: одно место (или один оригинал,
+    остальные - его копии) - словарь места; несколько или ни одного - готовый текст ответа analyze_procedure_calls.
+    object_type, если задан, сужает поиск; object_name без типа - тоже (если по нему что-то есть)."""
+    hits = find_procedures_by_name(procedure_name, object_type, None, module_name)
+    if object_name and not object_type:
+        hits = [h for h in hits if (h.get("object_name") or "").lower() == object_name.lower()] or hits
+    places = list({(h["object_type"], h["object_name"], h.get("module_name") or ""): h for h in hits}.values())
+    originals = [h for h in places if not _copy_of(h["object_type"], h["object_name"])]
+    listed = originals or places
+    if len(listed) == 1:
+        return listed[0]
+    if not listed:
+        where = f" среди {object_type}" if object_type else " в конфигурации"
+        return (f"❌ Процедура '{procedure_name}' не найдена{where}.\n"
+                f"💡 По смыслу: search_1c_procedures(\"описание\"); по тексту: search_code_text(\"{procedure_name}\")")
+    shown = listed[:FIND_PROC_LIST_LIMIT]
+    copies = len(places) - len(originals)
+    out = [f"Процедура '{procedure_name}' есть в {len(listed)} местах"
+           + (f" (ещё в копиях объектов: {copies})" if copies and originals else "")
+           + " - укажите объект и модуль:", ""]
+    for h in shown:
+        out.append(f"- {h['object_type']}.{h['object_name']} / {h.get('module_name') or '?'}: {h['procedure_name']}")
+        out.append(f"    analyze_procedure_calls(object_type=\"{h['object_type']}\", "
+                   f"object_name=\"{h['object_name']}\", procedure_name=\"{h['procedure_name']}\""
+                   + (f", module_name=\"{h['module_name']}\"" if h.get("module_name") else "") + ")")
+    if len(listed) > len(shown):
+        out.append(f"⚠️ обрезано: показано {len(shown)} из {len(listed)} - уточните object_type")
+    return "\n".join(out)
+
+
 @tool
 def analyze_procedure_calls(
-    object_type: str,
-    object_name: str,
-    procedure_name: str,
+    object_type: str | None = None,
+    object_name: str | None = None,
+    procedure_name: str | None = None,
     module_name: str | None = None,
     direction: Literal["callers", "callees", "both"] = "both",
     depth: int = 1,
@@ -5520,8 +5613,9 @@ def analyze_procedure_calls(
     подписки и регламентные задания - их проверяйте поиском по тексту.
 
     Args:
-        object_type: Тип объекта (ОбщийМодуль, Обработка, Документ...)
-        object_name: Имя объекта
+        object_type: Тип объекта (ОбщийМодуль, Обработка, Документ...); можно не указывать
+        object_name: Имя объекта; без объекта процедура ищется по точному имени во всей конфигурации:
+            одно место - граф, несколько - список мест с готовыми вызовами
         procedure_name: Имя процедуры (без учёта регистра)
         module_name: Модуль, если процедура с таким именем есть в нескольких модулях объекта
         direction: "callers" - кто вызывает, "callees" - что вызывает, "both" - оба списка
@@ -5533,15 +5627,31 @@ def analyze_procedure_calls(
         analyze_procedure_calls("ОбщийМодуль", "ОбщегоНазначения", "ЗначениеРеквизитаОбъекта", direction="callers")
         analyze_procedure_calls("Документ", "РеализацияТоваровУслуг", "ОбработкаПроведения",
                                 direction="callees", depth=3)
+        analyze_procedure_calls(procedure_name="ОтменитьДвижениеТовара", direction="callers")
     """
     try:
+        if not (procedure_name or "").strip():
+            return "❌ Укажите procedure_name (имя процедуры); объект - необязательно"
         depth = max(1, min(int(depth or 1), 3))
         limit = max(1, min(int(limit or 100), 500))
-        found = find_procedures_by_name(procedure_name, object_type=object_type, object_name=object_name,
-                                        module_name=module_name)
+        note = ""
+        found = []
+        if object_type and object_name:
+            found = find_procedures_by_name(procedure_name, object_type=object_type, object_name=object_name,
+                                            module_name=module_name)
         if not found:
-            return f"❌ Процедура '{procedure_name}' не найдена в {object_type}.{object_name}" + \
-                   (f".{module_name}" if module_name else "")
+            place = _single_procedure_place(procedure_name, object_type, object_name, module_name)
+            if isinstance(place, str):
+                return place
+            if object_type and object_name:
+                note = (f"ℹ️ В {object_type}.{object_name} процедуры '{procedure_name}' нет - "
+                        f"найдена в {place['object_type']}.{place['object_name']}.")
+            object_type, object_name = place["object_type"], place["object_name"]
+            module_name = place.get("module_name") or module_name
+            found = find_procedures_by_name(procedure_name, object_type=object_type, object_name=object_name,
+                                            module_name=module_name)
+            if not found:
+                return f"❌ Процедура '{procedure_name}' не найдена в {object_type}.{object_name}"
         if len({f.get("module_name") for f in found}) > 1 and not module_name:
             modules_list = ", ".join(sorted({f.get("module_name", "?") for f in found}))
             return (f"Процедура '{procedure_name}' есть в нескольких модулях {object_type}.{object_name}: "
@@ -5628,6 +5738,8 @@ def analyze_procedure_calls(
                               "(Объект.Метод()), ОписаниеОповещения(\"Имя\"), подписки, регламентные задания, "
                               "Выполнить() - search_code_text.")
         output.append("ℹ️ Граф строится по calls_to парсера; вызовы через переменную ищутся по тексту только на первом уровне.")
+        if note:
+            output.insert(0, note)
         return "\n".join(output)
 
     except Exception as e:

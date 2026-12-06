@@ -59,6 +59,9 @@ def get_query_embedding(query: str) -> List[float]:
         raise Exception(f"Ошибка получения эмбеддинга: {str(e)}")
 
 
+_TYPE_PREFIX = re.compile(r'^Тип:.*?(?:\.(?=\s|$)\s*|$)', re.S)
+
+
 def _format_parameters(parameters: list, bold: bool = False) -> List[str]:
     """
     Параметры из синтакс-помощника. Признак обязательности уже входит в имя
@@ -71,8 +74,10 @@ def _format_parameters(parameters: list, bold: bool = False) -> List[str]:
         description = (param.get('description') or '').strip()
         if 'required' in param and '(обязательный)' not in name and '(необязательный)' not in name:
             name += " (обязательный)" if param.get('required') else " (необязательный)"
-        # Описание в справке начинается с «Тип: X .» - тип уже выведен отдельно
-        description = re.sub(r'^Тип:\s*[^.]*\.\s*', '', description)
+        # Описание в справке начинается с «Тип: X .» (или «Тип: Произвольный.») - тип уже выведен отдельно.
+        # Конец типа - первая точка, за которой пробел или конец: точки внутри имени типа
+        # (СправочникСсылка.<Имя справочника>) пробела после себя не имеют
+        description = _TYPE_PREFIX.sub('', description, count=1)
         name_md = f"**{name}**" if bold else f"`{name}`"
         line = f"- {name_md}"
         if param_type:

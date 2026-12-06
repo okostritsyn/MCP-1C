@@ -750,7 +750,11 @@ docker compose run --rm --no-deps -T -v "$(pwd)/mcp:/app" mcp-server python -m u
   нет строк без отступа (иначе FastMCP молча теряет описания параметров).
 - `test_tool_params.py` — поведение параметров через MCP-клиент на подставленных данных: диапазоны строк
   `get_object_xml` / `get_sql_object_code`, `query` и фильтры `search_code_text`, `bslcheck_code`.
-  `expected failure` — известные недочёты (диапазон за пределами текста SQL без ❌).
+- `test_server_helpers.py`, `test_config_files.py`, `test_template_tools.py`, `test_storage_tools.py`,
+  `test_metadata_tools.py`, `test_bsl_check_tools.py`, `test_bsl_syntax_tools.py`, `test_spec_tools.py`,
+  `test_standards_tools.py`, `test_help_tools.py` — unit-тесты чистой логики на синтетических данных (без индекса
+  WMS): разбор имён и путей, макеты и СКД, проверки стандартов, шаблоны поиска обращений. Локально без зависимостей
+  сервера (qdrant_client, dotenv, fastmcp) пропускаются.
 - Сознательное изменение интерфейса — обновить эталон и просмотреть diff в git:
   `... -e UPDATE_SNAPSHOT=1 mcp-server python -m unittest tests.test_contract`
 

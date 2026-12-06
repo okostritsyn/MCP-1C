@@ -10,6 +10,7 @@ import hashlib
 import io
 import logging
 import os
+import re
 import threading
 import time
 import zipfile
@@ -107,6 +108,9 @@ def safe_path(rel: str) -> Path:
     return p
 
 
+_IDENTIFIER = re.compile(r"[^\W\d]\w*")
+
+
 def object_paths(obj: str) -> Tuple[str, List[str]]:
     """'Справочник.Номенклатура' (або 'Catalogs.Номенклатура', 'Конфигурация') -> (назва, [відносні шляхи])."""
     obj = (obj or "").strip()
@@ -118,6 +122,9 @@ def object_paths(obj: str) -> Tuple[str, List[str]]:
     folder = _TYPE_NAMES.get(type_name.lower()) or _FOLDER_NAMES.get(type_name.lower())
     if not folder:
         raise ConfigFilesError(400, f"Невідомий тип метаданих: {type_name}")
+    # Ім'я об'єкта 1С - ідентифікатор: порожнє («Справочник.») дало б усю теку типу, а «/», «..» - інший об'єкт
+    if not _IDENTIFIER.fullmatch(name):
+        raise ConfigFilesError(400, f"object: ім'я об'єкта має бути ідентифікатором 1С, отримано «{name}»")
     # Ім'я в папці може відрізнятися регістром - беремо фактичне
     type_dir = safe_path(folder)
     actual = name

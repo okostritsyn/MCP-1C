@@ -217,17 +217,13 @@ def spreadsheet_names(data: Dict[str, Any]) -> Tuple[List[str], List[str], List[
     """(области, параметры, параметры расшифровки) - для поиска обращений в коде."""
     areas = [a["name"] for a in data["areas"]]
     params, details = [], []
-    for a in data["areas"]:
-        for c in a["cells"]:
-            for p in ([c["parameter"]] if c["parameter"] else []) + (
-                    _template_params(c["text"]) if c["fill"] == "Template" else []):
-                if p not in params:
-                    params.append(p)
-            if c["detail"] and c["detail"] not in details:
-                details.append(c["detail"])
-    for c in data["outside"]:
-        if c["parameter"] and c["parameter"] not in params:
-            params.append(c["parameter"])
+    # Клетки областей и клетки вне именованных областей строк - одинаково (параметры шаблона «Текст [Имя]» тоже)
+    cells = [c for a in data["areas"] for c in a["cells"]] + data["outside"]
+    for c in cells:
+        for p in ([c["parameter"]] if c["parameter"] else []) + (
+                _template_params(c["text"]) if c["fill"] == "Template" else []):
+            if p not in params:
+                params.append(p)
         if c["detail"] and c["detail"] not in details:
             details.append(c["detail"])
     return areas, params, details

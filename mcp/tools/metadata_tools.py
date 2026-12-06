@@ -232,6 +232,56 @@ ENGLISH_NAMES = {
     "Последовательность": ("Sequence", "Sequences"),
 }
 
+# Вид объекта -> коллекция метаданных в коде: Метаданные.<Коллекция>.<Имя> / Metadata.<Collection>.<Name>.
+# Свойства ОбъектМетаданныхКонфигурация типа КоллекцияОбъектовМетаданных (синтакс-помощник платформы).
+METADATA_COLLECTIONS = {
+    "HTTPСервис": ("HTTPСервисы", "HTTPServices"),
+    "WSСсылка": ("WSСсылки", "WSReferences"),
+    "WebСервис": ("WebСервисы", "WebServices"),
+    "БизнесПроцесс": ("БизнесПроцессы", "BusinessProcesses"),
+    "ВнешнийИсточникДанных": ("ВнешниеИсточникиДанных", "ExternalDataSources"),
+    "ГруппаКоманд": ("ГруппыКоманд", "CommandGroups"),
+    "Документ": ("Документы", "Documents"),
+    "ЖурналДокументов": ("ЖурналыДокументов", "DocumentJournals"),
+    "Задача": ("Задачи", "Tasks"),
+    "Интерфейс": ("Интерфейсы", "Interfaces"),
+    "Константа": ("Константы", "Constants"),
+    "КритерийОтбора": ("КритерииОтбора", "FilterCriteria"),
+    "НумераторДокументов": ("НумераторыДокументов", "DocumentNumerators"),
+    "Обработка": ("Обработки", "DataProcessors"),
+    "ОбщаяКартинка": ("ОбщиеКартинки", "CommonPictures"),
+    "ОбщаяКоманда": ("ОбщиеКоманды", "CommonCommands"),
+    "ОбщийМакет": ("ОбщиеМакеты", "CommonTemplates"),
+    "ОбщийМодуль": ("ОбщиеМодули", "CommonModules"),
+    "ОбщийРеквизит": ("ОбщиеРеквизиты", "CommonAttributes"),
+    "ОбщаяФорма": ("ОбщиеФормы", "CommonForms"),
+    "ОпределяемыйТип": ("ОпределяемыеТипы", "DefinedTypes"),
+    "Отчет": ("Отчеты", "Reports"),
+    "ПакетXDTO": ("ПакетыXDTO", "XDTOPackages"),
+    "ПараметрСеанса": ("ПараметрыСеанса", "SessionParameters"),
+    "ПараметрФункциональныхОпций": ("ПараметрыФункциональныхОпций", "FunctionalOptionsParameters"),
+    "Перечисление": ("Перечисления", "Enums"),
+    "ПланВидовРасчета": ("ПланыВидовРасчета", "ChartsOfCalculationTypes"),
+    "ПланВидовХарактеристик": ("ПланыВидовХарактеристик", "ChartsOfCharacteristicTypes"),
+    "ПланОбмена": ("ПланыОбмена", "ExchangePlans"),
+    "ПланСчетов": ("ПланыСчетов", "ChartsOfAccounts"),
+    "ПодпискаНаСобытие": ("ПодпискиНаСобытия", "EventSubscriptions"),
+    "Подсистема": ("Подсистемы", "Subsystems"),
+    "Последовательность": ("Последовательности", "Sequences"),
+    "РегистрБухгалтерии": ("РегистрыБухгалтерии", "AccountingRegisters"),
+    "РегистрНакопления": ("РегистрыНакопления", "AccumulationRegisters"),
+    "РегистрРасчета": ("РегистрыРасчета", "CalculationRegisters"),
+    "РегистрСведений": ("РегистрыСведений", "InformationRegisters"),
+    "РегламентноеЗадание": ("РегламентныеЗадания", "ScheduledJobs"),
+    "Роль": ("Роли", "Roles"),
+    "Справочник": ("Справочники", "Catalogs"),
+    "Стиль": ("Стили", "Styles"),
+    "ФункциональнаяОпция": ("ФункциональныеОпции", "FunctionalOptions"),
+    "ХранилищеНастроек": ("ХранилищаНастроек", "SettingsStorages"),
+    "ЭлементСтиля": ("ЭлементыСтиля", "StyleItems"),
+    "Язык": ("Языки", "Languages"),
+}
+
 # Виды, у которых есть таблицы в базе: для них ищется и имя таблицы/представления SQL (SQL_TABLE_NAME_PATTERN)
 SQL_TABLE_KINDS = {"Справочник", "Документ", "Перечисление", "РегистрСведений", "РегистрНакопления",
                    "РегистрБухгалтерии", "РегистрРасчета", "ПланВидовХарактеристик", "ПланСчетов",
@@ -244,8 +294,12 @@ MAX_CODE_LIMIT = 2000
 
 def _code_patterns(object_type: str, object_name: str) -> List[Dict[str, str]]:
     """Варианты обращения к объекту: [{text, kind}], kind - code (код и запросы 1С) или sql (имя таблицы)."""
+    collection = METADATA_COLLECTIONS.get(object_type)
+    # Обращение к метаданным объекта (реквизиты, типы): «Метаданные.» - только перед коллекцией и именем объекта,
+    # поэтому объект с именем «Метаданные» (Метаданные.Справочники.Метаданные) тоже находится, а чужие - нет
+    meta = [f"Метаданные.{collection[0]}.{object_name}", f"Metadata.{collection[1]}.{object_name}"] if collection else []
     if object_type == "ОбщийМодуль":
-        return [{"text": f"{object_name}.", "kind": "code"}]
+        return [{"text": f"{object_name}.", "kind": "code"}] + [{"text": t, "kind": "code"} for t in meta]
     patterns = []
     manager = MANAGER_NAMES.get(object_type)
     if manager:
@@ -254,6 +308,7 @@ def _code_patterns(object_type: str, object_name: str) -> List[Dict[str, str]]:
     eng = ENGLISH_NAMES.get(object_type)
     if eng:
         patterns += [f"{eng[1]}.{object_name}", f"{eng[0]}.{object_name}"]
+    patterns += meta
     result = [{"text": p, "kind": "code"} for p in patterns]
     if SQL_TABLE_NAME_PATTERN and object_type in SQL_TABLE_KINDS:
         result.append({"text": SQL_TABLE_NAME_PATTERN.format(type=object_type, name=object_name), "kind": "sql"})

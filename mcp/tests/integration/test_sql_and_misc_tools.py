@@ -446,6 +446,35 @@ class GetDbTableTest(unittest.TestCase):
         # службову таблицу можна запитати і напряму
         self.assertIn("### `_AccumRgT65`", call("get_db_table", name="_AccumRgT65"))
 
+    def test_owned_catalog(self):
+        """Підпорядкований довідник: колонка власника `_OwnerIDRRef` (посилання) і індекс за власником і кодом."""
+        text = call("get_db_table", name="Справочник.ДоговорыКонтрагентов")
+        self.assertIn("### `_Reference90` — Справочник.ДоговорыКонтрагентов (Основная, код типа 90", text)
+        self.assertIn("Колонки (8):", text)
+        self.assertIn("- `_OwnerIDRRef` → Владелец (Стандартный) — ссылка", text)
+        self.assertIn("- `_Fld91` → ДатаДоговора (Реквизит) — дата", text)
+        self.assertIn("_Reference90_ByOwnerCode_SR (_OwnerIDRRef, _Code, _IDRRef)", text)
+        self.assertIn("💡 даты (`_Fld91`)", text)
+        self.assertNotIn("_ParentIDRRef", text)
+        self.assertNotIn("Служебные таблицы", text)
+
+    def test_catalog_service_table(self):
+        """Службова таблиця довідника (`_RefSInf`, ИмяТаблицы порожнє) - згадка, include_service, прямий запит."""
+        text = call("get_db_table", name="Справочник.Номенклатура")
+        self.assertIn("Служебные таблицы (include_service=True): "
+                      "`_RefSInf17` (ИнициализированныеПредопределенныеДанныеСправочника)", text)
+        self.assertNotIn("### `_RefSInf17`", text)
+        self.assertNotIn("_PDInitialized", text)
+        text = call("get_db_table", name="Справочник.Номенклатура", include_service=True)
+        self.assertIn("### `_RefSInf17` — Справочник.Номенклатура "
+                      "(ИнициализированныеПредопределенныеДанныеСправочника)", text)
+        self.assertIn("- `_PDInitialized` → — (служебное)", text)
+        self.assertIn("### `_Reference10_VT16`", text)
+        text = call("get_db_table", name="_RefSInf17")
+        self.assertIn("### `_RefSInf17`", text)
+        self.assertNotIn("### `_Reference10` ", text)
+        self.assertIn('Все таблицы объекта: get_db_table("Справочник.Номенклатура")', text)
+
     def test_enum_and_constant(self):
         """Перелічення (_EnumOrder) і константа (_Fld81RRef → Значение)."""
         text = call("get_db_table", name="Перечисление.СтатусыЗаказов")

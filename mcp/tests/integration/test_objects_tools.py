@@ -22,9 +22,10 @@ from integration_base import FIXTURE_CONF, call  # noqa: E402
 
 BAD_MARKERS = ("[isError]", "Traceback (most recent call last)", "❌ Ошибка")
 
-# Усі 17 об'єктів фікстури (Configuration.xml)
+# Усі 18 об'єктів фікстури (Configuration.xml)
 ALL_OBJECTS = {
     "Справочник.Номенклатура", "Справочник.Номенклатура_old", "Справочник.Контрагенты", "Справочник.Склады",
+    "Справочник.ДоговорыКонтрагентов",
     "Документ.ЗаказКлиента", "РегистрСведений.ЦеныНоменклатуры", "РегистрНакопления.ОстаткиТоваров",
     "Перечисление.СтатусыЗаказов", "Константа.ОсновнойСклад", "Константа.СтрокаСоединенияSQL",
     "ОбщийМодуль.ОбщегоНазначения", "ОбщийМодуль.РаботаСSQL", "Отчет.АнализПродаж", "Обработка.ПечатьЭтикеток",
@@ -151,9 +152,9 @@ class ListMetadataObjectsTest(ToolTestCase):
     """list_metadata_objects: зведення за типами, перелік типу, name_filter, limit."""
 
     def test_summary_counts_by_type(self):
-        """Без параметрів - 17 об'єктів, кількість за кожним типом як у фікстурі."""
+        """Без параметрів - 18 об'єктів, кількість за кожним типом як у фікстурі."""
         text = self.call_ok("list_metadata_objects")
-        self.assertIn("Объектов в конфигурации: 17", text)
+        self.assertIn("Объектов в конфигурации: 18", text)
         rows = dict((t, int(n)) for t, n in re.findall(r"^\| (\S+) \| (\d+) \|$", text, re.M))
         expected = {}
         for full in ALL_OBJECTS:
@@ -164,10 +165,11 @@ class ListMetadataObjectsTest(ToolTestCase):
     def test_objects_of_type(self):
         """object_type - перелік за абеткою з синонімом (якщо відрізняється) і кількістю модулів."""
         text = self.call_ok("list_metadata_objects", object_type="Справочник")
-        self.assertIn("Справочник: 4 объект(ов)", text)
+        self.assertIn("Справочник: 5 объект(ов)", text)
         items = re.findall(r"^- (.+)$", text, re.M)
-        self.assertEqual(items, ["Контрагенты (модулей: 1)", "Номенклатура (модулей: 4)",
-                                 "Номенклатура_old — Номенклатура (старая) (модулей: 1)", "Склады (модулей: 1)"])
+        self.assertEqual(items, ["ДоговорыКонтрагентов — Договоры контрагентов", "Контрагенты (модулей: 1)",
+                                 "Номенклатура (модулей: 4)", "Номенклатура_old — Номенклатура (старая) (модулей: 1)",
+                                 "Склады (модулей: 1)"])
 
     def test_name_filter_case_insensitive(self):
         """name_filter без урахування регістру, з типом і без (у зведенні - і за синонімом)."""
@@ -182,9 +184,9 @@ class ListMetadataObjectsTest(ToolTestCase):
     def test_limit_truncation_marker(self):
         """limit менший за кількість - «показано N» і «ещё M»; від'ємний limit обмежується до 1."""
         text = self.call_ok("list_metadata_objects", object_type="Справочник", limit=2)
-        self.assertIn("Справочник: 4 объект(ов), показано 2", text)
+        self.assertIn("Справочник: 5 объект(ов), показано 2", text)
         self.assertEqual(len(re.findall(r"^- ", text, re.M)), 2)
-        self.assertIn("ещё 2", text)
+        self.assertIn("ещё 3", text)
         text = self.call_ok("list_metadata_objects", object_type="Справочник", limit=-5)
         self.assertIn("показано 1", text)
 
@@ -285,6 +287,28 @@ class GetObjectMetadataTest(ToolTestCase):
         text = self.call_ok("get_object_metadata", object_type="Справочник", object_name="Номенклатура_old")
         self.assertRegex(text, r"[Кк]опия:?[^\n]*Справочник\.Номенклатура(?!_)")
 
+    def test_owned_catalog(self):
+        """Підпорядкований довідник: «Владельцы», стандартний реквізит Владелец, колонка SQL, позначка підпорядкування."""
+        text = self.call_ok("get_object_metadata", object_type="Справочник", object_name="ДоговорыКонтрагентов")
+        self.assertIn("**Комментарий:** Договоры с покупателями и поставщиками", text)
+        self.assertIn("## 🔗 Связи\n\n**Владельцы:** Справочник.Контрагенты", text)
+        self.assertIn("- `_Reference90` — основная, код типа 90", text)
+        std = text.split("## ⚙️ Стандартные реквизиты (7)")[1].split("##")[0]
+        self.assertIn("- Владелец", std)
+        self.assertNotIn("- Родитель", std)  # неієрархічний
+        self.assertIn("1. **ДатаДоговора** (Дата договора) — Дата/Время · `_Fld91`", text)
+        self.assertIn("👤 Подчинён владельцу", text)
+        # у довідника-власника немає ні владельців, ні позначки підпорядкування
+        text = self.call_ok("get_object_metadata", object_type="Справочник", object_name="Контрагенты")
+        self.assertNotIn("**Владельцы:**", text)
+        self.assertNotIn("Подчинён владельцу", text)
+
+    def test_based_on(self):
+        """Документ з BasedOn: «Основан на» поряд з рухами регістрів."""
+        text = self.call_ok("get_object_metadata", object_type="Документ", object_name="ЗаказКлиента")
+        self.assertIn("**Основан на:** Справочник.Контрагенты\n**Движения регистров:** РегистрНакопления.ОстаткиТоваров",
+                      text)
+
 
 # ============================================================================ search_by_structure
 def structure_objects(text: str) -> list:
@@ -348,7 +372,9 @@ class SearchByStructureTest(ToolTestCase):
     def test_not_indexed(self):
         """indexed=False - лише неіндексовані поля; разом з attribute_name - тільки копія _old."""
         text = self.call_ok("search_by_structure", indexed=False, object_type="Справочник")
-        self.assertEqual(len(structure_objects(text)), 4)
+        self.assertEqual(len(structure_objects(text)), 5)
+        self.assertIn("**ДатаДоговора (Дата договора)** — Дата/Время",
+                      structure_block(text, "Справочник.ДоговорыКонтрагентов"))
         block = structure_block(text, "Справочник.Номенклатура")
         self.assertIn("**Вес (Вес, кг)** — Число", block)
         self.assertNotIn("Артикул", block)
@@ -422,12 +448,36 @@ class SearchByRelationshipTest(ToolTestCase):
                             object_type="Справочник")
         self.assertTrue(text.startswith("❌ Объекты не найдены"), text)
 
-    def test_owners_and_based_on_absent(self):
-        """Власників і підстав у фікстурі немає - «❌» з назвою виду зв'язку (позитивний шлях - прогалина фікстури)."""
-        text = self.call_ok("search_by_relationship", relationship_type="owners", target_object="Контрагенты")
+    def test_owners(self):
+        """owners - підпорядкований довідник (Owners у XML); коротке і повне ім'я власника; object_type обмежує."""
+        for target in ("Контрагенты", "Справочник.Контрагенты"):
+            text = self.call_ok("search_by_relationship", relationship_type="owners", target_object=target)
+            self.assertIn(f'Найдено 1 объект(ов) с владельцем "{target}"', text)
+            self.assertEqual(structure_objects(text), ["Справочник.ДоговорыКонтрагентов"])
+            self.assertIn("- **Владельцы:** Справочник.Контрагенты", text)
+        text = self.call_ok("search_by_relationship", relationship_type="owners", target_object="Контрагенты",
+                            object_type="Документ")
         self.assertIn('❌ Объекты не найдены с владельцем "Контрагенты"', text)
+        # власником ДоговорыКонтрагентов є лише Контрагенты
+        text = self.call_ok("search_by_relationship", relationship_type="owners", target_object="Номенклатура")
+        self.assertIn('❌ Объекты не найдены с владельцем "Номенклатура"', text)
+
+    def test_based_on(self):
+        """based_on - документ з BasedOn (ввод на основании) - зі своїми рухами в блоці зв'язків."""
         text = self.call_ok("search_by_relationship", relationship_type="based_on", target_object="Контрагенты")
-        self.assertIn('❌ Объекты не найдены с основанием "Контрагенты"', text)
+        self.assertIn('Найдено 1 объект(ов) с основанием "Контрагенты"', text)
+        self.assertEqual(structure_objects(text), ["Документ.ЗаказКлиента"])
+        self.assertIn("- **Основан на:** Справочник.Контрагенты", text)
+        self.assertIn("- **Движения:** РегистрНакопления.ОстаткиТоваров", text)
+        text = self.call_ok("search_by_relationship", relationship_type="based_on", target_object="Склады")
+        self.assertIn('❌ Объекты не найдены с основанием "Склады"', text)
+
+    def test_any_combines_owner_and_based_on(self):
+        """any - і підпорядкований довідник, і документ на основании, кожен зі своїм видом зв'язку."""
+        text = self.call_ok("search_by_relationship", relationship_type="any", target_object="Контрагенты")
+        self.assertIn('Найдено 2 объект(ов) с связями с "Контрагенты"', text)
+        self.assertEqual(sorted(structure_objects(text)),
+                         ["Документ.ЗаказКлиента", "Справочник.ДоговорыКонтрагентов"])
 
     def test_unknown_target_and_invalid_type(self):
         """Неіснуючий регістр - «❌» з підказками; неправильний relationship_type відхиляє схема."""
@@ -510,7 +560,10 @@ class FindObjectReferencesTest(ToolTestCase):
     def test_other_kinds(self):
         """Контрагенты (реквізити), загальний модуль (обробник підписки, виклики), регістр (рухи, SQL у коді)."""
         text = self.call_ok("find_object_references", object_type="Справочник", object_name="Контрагенты")
-        self.assertIn("- **Документ.ЗаказКлиента**: Реквизит Контрагент", text)
+        self.assertIn("## Метаданные (5 ссылок в 4 объектах)", text)
+        # реквізит і ввод на основании - в одному рядку об'єкта; власник підпорядкованого довідника
+        self.assertIn("- **Документ.ЗаказКлиента**: Реквизит Контрагент, Ввод на основании", text)
+        self.assertIn("- **Справочник.ДоговорыКонтрагентов**: Владелец", text)
         self.assertIn("- **Справочник.Номенклатура**: Реквизит ОсновнойПоставщик", text)
         self.assertIn("НайтиПоИНН: стр. 11", text)
         self.assertIn("Обращений из SQL-объектов нет.", text)
@@ -525,6 +578,14 @@ class FindObjectReferencesTest(ToolTestCase):
         self.assertIn("ПрочитатьОстаткиSQL: стр. 52  [SQL]", text)
         self.assertIn("РегистрНакопления_ОстаткиТоваров",
                       fixture_lines("CommonModules/РаботаСSQL/Ext/Module.bsl")[51])
+
+    def test_object_without_references(self):
+        """Об'єкт, на який ніщо не посилається - окремі «нет» для коду й метаданих, таблиця в базі."""
+        text = self.call_ok("find_object_references", object_type="Справочник", object_name="ДоговорыКонтрагентов")
+        self.assertIn("## Код (0 строк в 0 процедурах, 0 модулях)", text)
+        self.assertIn("Обращений в коде не найдено.", text)
+        self.assertIn("## Метаданные: ссылок в типах реквизитов, владельцах, основаниях, подписках нет", text)
+        self.assertIn("Таблицы объекта в базе: _Reference90", text)
 
     def test_offset_beyond_total(self):
         """offset за межею - зрозуміле повідомлення, а не неможливий діапазон."""
@@ -601,9 +662,9 @@ class DiagnoseDatabaseTest(ToolTestCase):
     """diagnose_database: колекції test_*, метадані індексу, перелік об'єктів, object_name_pattern."""
 
     def test_default(self):
-        """Без шаблону: колекції з кількістю точок, версія конфігурації, усі 17 об'єктів."""
+        """Без шаблону: колекції з кількістю точок, версія конфігурації, усі 18 об'єктів."""
         text = self.call_ok("diagnose_database")
-        self.assertIn("✓ test_1c_objects_meta: 17 точек", text)
+        self.assertIn("✓ test_1c_objects_meta: 18 точек", text)
         self.assertIn("✓ test_1c_modules_full: 13 точек", text)
         self.assertNotIn("✗", text)
         for line in ("Конфигурация: TestConf, версия 1.0.0.1", "Полный текст модулей: 13 из 13",
@@ -627,11 +688,11 @@ class DiagnoseDatabaseTest(ToolTestCase):
         self.assertIn("❌ Объекты с 'ЗззНет' НЕ НАЙДЕНЫ", text)
 
     def test_object_count_not_misleading(self):
-        """Заголовок переліку - справжня кількість об'єктів (17), а не «показаны первые 20»."""
+        """Заголовок переліку - справжня кількість об'єктів (18), а не «показаны первые 20»."""
         # раніше (виправлено): «Всего объектов: показаны первые 20» при 17 об'єктах (загальної кількості не видно)
         text = self.call_ok("diagnose_database")
         self.assertNotIn("показаны первые 20", text)
-        self.assertRegex(text, r"Всего объектов: 17")
+        self.assertRegex(text, r"Всего объектов: 18")
 
 
 # ============================================================================ get_object_xml

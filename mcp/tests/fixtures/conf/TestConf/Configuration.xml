@@ -27,6 +27,7 @@
 			<Catalog>Номенклатура</Catalog>
 			<Catalog>Номенклатура_old</Catalog>
 			<Catalog>Контрагенты</Catalog>
+			<Catalog>ДоговорыКонтрагентов</Catalog>
 			<Catalog>Склады</Catalog>
 			<Document>ЗаказКлиента</Document>
 			<Enum>СтатусыЗаказов</Enum>

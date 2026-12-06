@@ -10,6 +10,8 @@
 		<Metadata name="Catalog.Контрагенты.Attribute.ИНН" id="2178cc00-ba87-5337-a316-a66e9032e112"/>
 		<Metadata name="Catalog.Контрагенты.Attribute.ОсновнойСклад" id="2e9e523d-ffe4-5892-a8f7-0d316557f680"/>
 		<Metadata name="Catalog.Контрагенты.Attribute.ПолноеНаименование" id="aa6211d7-3fe1-5a95-80b8-1f46b183bdfd"/>
+		<Metadata name="Catalog.ДоговорыКонтрагентов" id="95df689a-294c-5b1d-90d3-8ed8904d29bd"/>
+		<Metadata name="Catalog.ДоговорыКонтрагентов.Attribute.ДатаДоговора" id="d7a122da-93e9-50c7-b019-6b4d4322eaed"/>
 		<Metadata name="Catalog.Номенклатура" id="02f90032-c133-5fcc-b65c-93e706094109"/>
 		<Metadata name="Catalog.Номенклатура.Attribute.Артикул" id="9e396431-5332-5219-8396-073afd78dff2"/>
 		<Metadata name="Catalog.Номенклатура.Attribute.Вес" id="97b70de0-b2b8-5c33-b422-08ef552bb7d3"/>

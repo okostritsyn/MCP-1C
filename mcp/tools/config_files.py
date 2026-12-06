@@ -74,10 +74,12 @@ _TYPE_NAMES = {k.lower(): v for k, v in TYPE_FOLDERS.items()}
 
 
 class ConfigFilesError(Exception):
-    def __init__(self, status: int, message: str):
+    """message - для HTTP-ендпоінта /config; ru - те саме російською для відповідей MCP-інструментів."""
+    def __init__(self, status: int, message: str, ru: str | None = None):
         super().__init__(message)
         self.status = status
         self.message = message
+        self.ru = ru or message
 
 
 def config_dir() -> Path:
@@ -86,7 +88,8 @@ def config_dir() -> Path:
     if CONFIG_NAME:
         d = root / CONFIG_NAME
         if not (d / "Configuration.xml").exists():
-            raise ConfigFilesError(404, f"У {d} немає Configuration.xml (перевірте CONFIG_NAME і CONFIG_ROOT)")
+            raise ConfigFilesError(404, f"У {d} немає Configuration.xml (перевірте CONFIG_NAME і CONFIG_ROOT)",
+                                   f"В {d} нет Configuration.xml (проверьте CONFIG_NAME и CONFIG_ROOT)")
         return d
     if (root / "Configuration.xml").exists():
         return root
@@ -95,7 +98,9 @@ def config_dir() -> Path:
             if (d / "Configuration.xml").exists():
                 return d
     raise ConfigFilesError(404, f"Вивантаження не знайдено: у {root} немає папки з Configuration.xml "
-                                f"(розпакуйте конфігурацію в CONFIG_ROOT/<Ім'я>)")
+                                f"(розпакуйте конфігурацію в CONFIG_ROOT/<Ім'я>)",
+                           f"Выгрузка не найдена: в {root} нет папки с Configuration.xml "
+                           f"(распакуйте конфигурацию в CONFIG_ROOT/<Имя>)")
 
 
 def safe_path(rel: str) -> Path:
@@ -104,7 +109,7 @@ def safe_path(rel: str) -> Path:
     rel = (rel or "").replace("\\", "/").lstrip("/")
     p = (base / rel).resolve()
     if p != base and base not in p.parents:
-        raise ConfigFilesError(400, "Шлях виходить за межі вивантаження")
+        raise ConfigFilesError(400, "Шлях виходить за межі вивантаження", "Путь выходит за пределы выгрузки")
     return p
 
 
@@ -117,14 +122,16 @@ def object_paths(obj: str) -> Tuple[str, List[str]]:
     if obj.lower() in ("конфигурация", "configuration"):
         return "Конфигурация", ["Configuration.xml", "Ext"]
     if "." not in obj:
-        raise ConfigFilesError(400, "object: очікується <Тип>.<Ім'я>, наприклад Справочник.Номенклатура")
+        raise ConfigFilesError(400, "object: очікується <Тип>.<Ім'я>, наприклад Справочник.Номенклатура",
+                               "object: ожидается <Тип>.<Имя>, например Справочник.Номенклатура")
     type_name, name = obj.split(".", 1)
     folder = _TYPE_NAMES.get(type_name.lower()) or _FOLDER_NAMES.get(type_name.lower())
     if not folder:
-        raise ConfigFilesError(400, f"Невідомий тип метаданих: {type_name}")
+        raise ConfigFilesError(400, f"Невідомий тип метаданих: {type_name}", f"Неизвестный тип метаданных: {type_name}")
     # Ім'я об'єкта 1С - ідентифікатор: порожнє («Справочник.») дало б усю теку типу, а «/», «..» - інший об'єкт
     if not _IDENTIFIER.fullmatch(name):
-        raise ConfigFilesError(400, f"object: ім'я об'єкта має бути ідентифікатором 1С, отримано «{name}»")
+        raise ConfigFilesError(400, f"object: ім'я об'єкта має бути ідентифікатором 1С, отримано «{name}»",
+                               f"object: имя объекта должно быть идентификатором 1С, получено «{name}»")
     # Ім'я в папці може відрізнятися регістром - беремо фактичне
     type_dir = safe_path(folder)
     actual = name
@@ -135,7 +142,8 @@ def object_paths(obj: str) -> Tuple[str, List[str]]:
                 break
     paths = [f"{folder}/{actual}.xml", f"{folder}/{actual}"]
     if not any(safe_path(p).exists() for p in paths):
-        raise ConfigFilesError(404, f"Об'єкт {obj} не знайдено у вивантаженні ({folder}/{name})")
+        raise ConfigFilesError(404, f"Об'єкт {obj} не знайдено у вивантаженні ({folder}/{name})",
+                               f"Объект {obj} не найден в выгрузке ({folder}/{name})")
     return f"{type_name}.{actual}", paths
 
 

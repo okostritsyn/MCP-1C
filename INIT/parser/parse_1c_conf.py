@@ -2303,6 +2303,7 @@ class Config1CParser:
                     'is_export': decl['is_export'],
                     'is_function': decl['is_function'],
                     'params': decl['params'],
+                    'params_decl': decl['params_decl'],
                     # Реальное начало: первая строка с директивой (&НаСервере) / комментарием над объявлением
                     'start_line': self.find_procedure_start_line(lines, line_num),
                     'end_line': 0,

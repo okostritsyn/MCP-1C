@@ -373,13 +373,14 @@ def _copy_of(object_type: str, object_name: str) -> str | None:
     return _copies_index().get((object_type, object_name))
 
 
-def _copies_after_originals(items: List[Any], key) -> List[Any]:
-    """Переставить копии сразу после оригинала, если он есть в списке (порядок остального не меняется)."""
+def _copies_after_originals(items: List[Any], key, keep=None) -> List[Any]:
+    """Переставить копии сразу после оригинала, если он есть в списке (порядок остального не меняется).
+    keep(it) - истина для элементов, которые остаются на месте (точное совпадение имени копии)."""
     keys = [key(it) for it in items]
     originals = {}
     for it, k in zip(items, keys):
         base = _copy_of(*k)
-        if base and (k[0], base) in keys:
+        if base and (k[0], base) in keys and not (keep and keep(it)):
             originals.setdefault((k[0], base), []).append(it)
     moved = {id(it) for group in originals.values() for it in group}
     result = []
@@ -1050,10 +1051,12 @@ def get_object_xml(object_type: str, object_name: str, section: str | None = Non
             sec_note = f", элемент <{section}> (строки {lo}-{hi})"
         if start_line or end_line:
             want_lo, want_hi = int(start_line or lo), int(end_line or hi)
-            if want_lo > want_hi:
+            if start_line and end_line and want_lo > want_hi:
                 return f"❌ start_line ({want_lo}) больше end_line ({want_hi})"
             if want_hi < lo or want_lo > hi:
-                return f"❌ Строки {want_lo}-{want_hi} вне {'элемента <' + section + '>' if section else 'файла'}: строки {lo}-{hi}"
+                asked = f"Строки {want_lo}-{want_hi}" if start_line and end_line else \
+                    (f"start_line={want_lo}" if start_line else f"end_line={want_hi}")
+                return f"❌ {asked} вне {'элемента <' + section + '>' if section else 'файла'}: строки {lo}-{hi}"
             lo, hi = max(lo, want_lo), min(hi, want_hi)
         cut_hi = min(hi, lo + OBJECT_XML_MAX_LINES - 1)
         width = len(str(cut_hi))
@@ -1064,7 +1067,7 @@ def get_object_xml(object_type: str, object_name: str, section: str | None = Non
             out.append(f"⚠️ обрезано: показаны строки {lo}-{cut_hi} из {lo}-{hi}; далее: start_line={cut_hi + 1}")
         return "\n".join(out)
     except config_files.ConfigFilesError as e:
-        return f"❌ {e.message}"
+        return f"❌ {e.ru}"
     except Exception as e:
         logger.exception("get_object_xml")
         return f"❌ Ошибка чтения XML: {e}"
@@ -1172,10 +1175,12 @@ def get_template_structure(object_type: str, object_name: str, template: str | N
         if kind == "SpreadsheetDocument":
             data = template_tools.parse_spreadsheet(body)
             if section:
+                all_areas = [a["name"] for a in data["areas"]]
                 data["areas"] = [a for a in data["areas"] if a["name"].lower() == section.strip().lower()]
                 data["outside"] = []
                 if not data["areas"]:
-                    return f"❌ Области «{section}» в макете нет."
+                    return (f"❌ Области «{section}» в макете нет. Области макета: "
+                            + (", ".join(all_areas) if all_areas else "именованных областей нет"))
             out += template_tools.format_spreadsheet(data)
             areas, params, details = template_tools.spreadsheet_names(data)
             out += ["", f"## В коде (поиск по именам в {scope}; сначала процедуры, получающие этот макет)"]
@@ -1191,7 +1196,10 @@ def get_template_structure(object_type: str, object_name: str, template: str | N
             data = template_tools.parse_dcs(body)
             if section and section not in ("datasets", "fields", "parameters", "templates", "variants"):
                 return "❌ section для СКД: datasets / fields / parameters / templates / variants"
-            out += template_tools.format_dcs(data, name, section)
+            dcs_lines = template_tools.format_dcs(data, name, section)
+            if section and not any(l.strip() for l in dcs_lines):
+                dcs_lines = [f"Раздел «{section}» в схеме пуст (нет элементов)."]
+            out += dcs_lines
             def ds_objects(d):
                 return ([ds["object"] for ds in d["datasets"] if ds["object"]]
                         + [o for n in d.get("nested") or [] for o in ds_objects(n["schema"])])
@@ -1217,7 +1225,7 @@ def get_template_structure(object_type: str, object_name: str, template: str | N
                 out.append("- обработчики расшифровки: " + ", ".join(handlers[:10]))
         return "\n".join(out)
     except config_files.ConfigFilesError as e:
-        return f"❌ {e.message}"
+        return f"❌ {e.ru}"
     except ET.ParseError as e:
         return f"❌ Template.xml не разбирается: {e}"
     except Exception as e:
@@ -1311,8 +1319,13 @@ def get_object_metadata(
         
         if comment:
             output.append(f"**Комментарий:** {comment}")
-        
-        if friendly_name or comment:
+
+        original = _copy_of(object_type, object_name)
+        if original:
+            output.append(f"**Копия:** {object_type}.{original} (имя с суффиксом; может быть и рабочей "
+                          f"версией - сверьте, какая используется)")
+
+        if friendly_name or comment or original:
             output.append("")
 
         # Встроенная справка (этап 5Б): объём, языки, формы со справкой, назначение
@@ -1782,7 +1795,7 @@ def search_by_structure(
     Args:
         attribute_name: Имя реквизита/ресурса/измерения (частичное совпадение, case-insensitive)
         attribute_type: Тип данных (точное совпадение одного из типов, например "Справочник.Контрагенты")
-        tabular_section_name: Имя табличной части (частичное совпадение)
+        tabular_section_name: Имя табличной части (частичное совпадение); с ним реквизиты ищутся только в таких ТЧ
         object_type: Фильтр по типу объекта (Справочник, Документ, РегистрСведений и т.д.)
         search_in: Где искать (attributes, tabular_sections, resources, dimensions, all)
         limit: Максимальное количество результатов
@@ -1866,7 +1879,8 @@ def search_by_structure(
             # ================================================================
             # ПОИСК В РЕКВИЗИТАХ
             # ================================================================
-            if search_in in ["attributes", "all"]:
+            # Задано имя табличной части - ищем только в ней (реквизиты шапки, ресурсы и измерения не подходят)
+            if search_in in ["attributes", "all"] and not search_ts_name:
                 attributes = obj.get('attributes', [])
                 
                 for attr in attributes:
@@ -1903,8 +1917,12 @@ def search_by_structure(
                     ts_name = ts.get('Имя', ts.get('name', ''))
                     ts_synonym = ts.get('Синоним', ts.get('synonym', ts_name))
                     
-                    # Поиск самой табличной части по имени
-                    if search_ts_name and search_ts_name in ts_name.lower():
+                    if search_ts_name and search_ts_name not in ts_name.lower():
+                        continue
+
+                    # Сама табличная часть по имени - если других критериев нет
+                    attr_criteria = attribute_name or attribute_type or indexed is not None
+                    if search_ts_name and not attr_criteria:
                         matches.append({
                             "location": "Табличная часть",
                             "name": ts_name,
@@ -1914,7 +1932,7 @@ def search_by_structure(
                         })
                     
                     # Поиск реквизитов внутри табличной части
-                    if attribute_name or attribute_type or indexed is not None:
+                    if attr_criteria:
                         ts_attributes = ts.get('Реквизиты', ts.get('attributes', []))
                         
                         for ts_attr in ts_attributes:
@@ -1939,7 +1957,7 @@ def search_by_structure(
             # ================================================================
             # ПОИСК В РЕСУРСАХ (для регистров)
             # ================================================================
-            if search_in in ["resources", "all"]:
+            if search_in in ["resources", "all"] and not search_ts_name:
                 register_info = obj.get('register_info', {})
                 resources = register_info.get('resources', [])
                 
@@ -1966,7 +1984,7 @@ def search_by_structure(
             # ================================================================
             # ПОИСК В ИЗМЕРЕНИЯХ (для регистров)
             # ================================================================
-            if search_in in ["dimensions", "all"]:
+            if search_in in ["dimensions", "all"] and not search_ts_name:
                 register_info = obj.get('register_info', {})
                 dimensions = register_info.get('dimensions', [])
                 
@@ -2182,6 +2200,7 @@ def search_by_relationship(
         # Найти все объекты, связанные с "Контрагенты"
         search_by_relationship("any", "Контрагенты")
     """
+    limit = max(1, int(limit or 20))
     try:
         # Подготовка фильтра по типу объекта
         scroll_filter_conditions = []
@@ -2542,7 +2561,10 @@ def diagnose_database(object_name_pattern: str | None = None) -> str:
                 with_vectors=False
             )
             
-            output.append(f"Всего объектов: показаны первые 20\n")
+            total = qdrant_client.count(collection_name=COLLECTION_OBJECTS, exact=True).count
+            output.append(f"Всего объектов: {total}"
+                          + (f" (показаны первые {len(results[0])}; фильтр - object_name_pattern)"
+                             if total > len(results[0]) else "") + "\n")
             for point in results[0]:
                 payload = point.payload
                 output.append(f"  • {payload['object_type']}.{payload['object_name']}")
@@ -2575,6 +2597,10 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
         Список найденных объектов с их модулями.
         Для получения полного кода модуля используйте get_module_full_code().
     """
+    if not (query or "").strip():
+        return ("❌ Пустой запрос: укажите имя, синоним или описание объекта. "
+                "Перечень объектов по типам - list_metadata_objects()")
+    limit = max(1, int(limit or DEFAULT_SEARCH_LIMIT))
     try:
         rank_names = {0: "точное совпадение имени", 1: "точное совпадение синонима",
                       2: "имя/синоним начинается с запроса", 3: "имя/синоним содержит запрос",
@@ -2615,7 +2641,8 @@ def search_1c_objects(query: str, object_type: str | None = None, limit: int = D
                     results.append((r.payload, f"семантика, ранг RRF: {r.score:.3f}"))
                     seen.add(key)
         combined = _copies_after_originals((name_hits + results)[:limit],
-                                           key=lambda it: (it[0]['object_type'], it[0]['object_name']))
+                                           key=lambda it: (it[0]['object_type'], it[0]['object_name']),
+                                           keep=lambda it: it[1].startswith(rank_names[0]))
 
         if not combined and sem_error:
             return f"По имени/синониму '{query}' совпадений нет.\n{sem_error}"
@@ -4422,7 +4449,7 @@ def find_sql_usage(name: str | None = None, object_name: str | None = None, limi
               Справочник.Номенклатура) или таблицы базы (_Reference12): ищутся таблицы объекта в базе
               (_Reference12 и таблицы ТЧ - по структуре хранения) и его представления, таблицы ТЧ и архивы
               из снимка SQL. Для представления над таблицей 1С ищется и сама таблица.
-        object_name: только в этом объекте 1С
+        object_name: только в этом объекте 1С (Имя или Тип.Имя)
         limit: сколько строк (или объектов SQL в сводке) показать
 
     Examples:
@@ -4431,6 +4458,8 @@ def find_sql_usage(name: str | None = None, object_name: str | None = None, limi
     """
     try:
         limit = max(1, min(int(limit or 60), 500))
+        if object_name and "." in object_name:  # «ОбщийМодуль.РаботаСSQL» - как короткое имя
+            object_name = object_name.split(".", 1)[1].strip()
         note, extra = "", []
         if name and not name.strip().endswith(SQL_DYNAMIC_SUFFIX):
             # Имя объекта 1С (ТоварРезерв, РегистрСведений.ТоварРезерв) или таблицы базы (_InfoRg345) ->
@@ -4490,17 +4519,25 @@ def _find_sql_usage(name: str | None, extra: List[str], object_name: str | None,
                     "Места вызова конкретной процедуры: find_sql_usage(\"Имя\").")
         for c in counts.values():
             c["kind"] = max(c["kinds"], key=lambda k: (c["kinds"][k], -SQL_KIND_ORDER.get(k, 3))) if c["kinds"] else ""
+            c["label"] = SQL_KIND_LABELS.get(c["kind"], c["kind"])
+            # Вид по коду 1С («from dbo.X» - таблица) уточняется снимком SQL: X бывает представлением
+            snap = sql_tools.find(qdrant_client, c["name"]) if SQL_ENABLED and not c["name"].endswith(
+                SQL_DYNAMIC_SUFFIX) else None
+            if snap and snap.get("kind") in sql_tools.KIND_LABELS:
+                c["label"] = sql_tools.KIND_LABELS[snap["kind"]]
+                c["kind"] = c["kind"] or "?"
         rows = sorted(counts.values(), key=lambda c: (-c["procs"], c["name"].lower()))
+        label_order = {SQL_KIND_LABELS[k]: o for k, o in SQL_KIND_ORDER.items()}
         by_kind: Dict[str, int] = {}
         for c in rows:
-            by_kind[c["kind"]] = by_kind.get(c["kind"], 0) + 1
-        kinds = ", ".join(f"{SQL_KIND_LABELS.get(k, k)}: {n}" for k, n in
-                          sorted(by_kind.items(), key=lambda kv: SQL_KIND_ORDER.get(kv[0], 3)))
+            by_kind[c["label"]] = by_kind.get(c["label"], 0) + 1
+        kinds = ", ".join(f"{k}: {n}" for k, n in
+                          sorted(by_kind.items(), key=lambda kv: (label_order.get(kv[0], 3), kv[0])))
         out = [f"Объекты SQL, используемые в 1С: {len(rows)} ({kinds})"
                + (f" (в {object_name})" if object_name else ""),
-               "", "Процедур 1С | Объектов 1С | Вид       | Объект SQL"]
+               "", "Процедур 1С | Объектов 1С | Вид           | Объект SQL"]
         out += [f"{c['procs']:11d} | {len(c['objects']):11d} | "
-                f"{SQL_KIND_LABELS.get(c['kind'], c['kind']):9s} | {c['name']}" for c in rows[:limit]]
+                f"{c['label']:13s} | {c['name']}" for c in rows[:limit]]
         if len(rows) > limit:
             out.append(f"⚠️ обрезано: показано {limit} из {len(rows)}, увеличьте limit")
         if any(not c["kind"] for c in rows):
@@ -5178,6 +5215,8 @@ def search_help(query: str, object_type: str | None = None, lang: str | None = N
         lang: Код языка (ru, uk ...); по умолчанию - основной язык конфигурации
         limit: Сколько объектов вернуть (по умолчанию 8)
     """
+    if not (query or "").strip():
+        return "❌ Пустой запрос: опишите, что ищете (например, «возврат товара от покупателя»)"
     try:
         limit = max(1, min(int(limit or 8), 30))
         return help_tools.search(qdrant_client, get_query_embedding(query), query, object_type, lang, limit)

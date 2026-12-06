@@ -38,7 +38,12 @@ def _name(item: Dict[str, Any]) -> str:
 def config_paths(obj: Dict[str, Any]) -> List[str]:
     """Пути метаданных, у которых должны быть колонка или таблица: реквизиты, измерения, ресурсы, табличные части
     и их реквизиты. obj - payload 1c_objects_meta или JSON парсера (ключи на русском)."""
-    base = f"{obj.get('object_type') or obj.get('ТипОбъекта')}.{obj.get('object_name') or obj.get('ИмяОбъекта')}"
+    otype = obj.get('object_type') or obj.get('ТипОбъекта')
+    if otype == "Константа":
+        # Реквизитов у константы нет: парсер подаёт её тип псевдо-реквизитом, а поле значения в структуре хранения -
+        # сама константа (Метаданные «Константа.X»); наличие её таблицы проверяется как объект
+        return []
+    base = f"{otype}.{obj.get('object_name') or obj.get('ИмяОбъекта')}"
     reg = obj.get("register_info") or {}
     paths = [f"{base}.Реквизит.{_name(a)}" for a in _items(obj, "Реквизиты", "attributes")]
     paths += [f"{base}.Измерение.{_name(a)}" for a in (obj.get("Измерения") or reg.get("dimensions") or [])]

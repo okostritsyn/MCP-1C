@@ -37,6 +37,14 @@ class WriteTest(unittest.TestCase):
         self.assertWrites("delete top (100) from dbo.T where a = 1", "T", "delete")
         self.assertWrites("delete top (100) dbo.T where a = 1", "T", "delete")
 
+    def test_delete_from_is_not_a_read(self):
+        d = deps("delete from dbo.T where a = 1; delete top (5) from dbo.T; insert into dbo.T select a from dbo.U")
+        self.assertEqual(d["reads"], ["U"], d)
+        d = deps("delete from OtherDb.dbo.T where a = 1")
+        self.assertEqual(d["external_ops"], {"OtherDb.dbo.T": ["delete"]}, d)
+        d = deps("delete t from dbo.T as t join dbo.U u on u.id = t.id")  # from здесь - чтение
+        self.assertIn("U", d["reads"], d)
+
     def test_insert_top_is_insert_not_select_into(self):
         self.assertWrites("insert top (10) into dbo.T (a) select a from dbo.U", "T", "insert")
 

@@ -147,6 +147,12 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(r["fields_without_column"], ["РегистрСведений.ТоварыАрхив.Реквизит.ДатаАрхивации"])
         self.assertEqual(r["columns_without_field"], ["РегистрСведений.ТоварыАрхив.Реквизит.Сотрудник"])
 
+    def test_constant_has_no_attribute_paths(self):
+        """Тип константы парсер подаёт псевдо-реквизитом - колонки «Константа.X.Реквизит.X» в структуре нет."""
+        from parsers.storage_indexer import config_paths
+        self.assertEqual(config_paths({"object_type": "Константа", "object_name": "ОсновнойСклад",
+                                       "attributes": [{"name": "ОсновнойСклад"}]}), [])
+
     def test_sql(self):
         objs = [
             {"name": "РегистрСведений_ТоварыАрхив", "table_1c": {"db_table": "_InfoRg337"},

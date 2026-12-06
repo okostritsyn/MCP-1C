@@ -353,6 +353,8 @@ def dependencies(text: str) -> Dict[str, Any]:
     read_spans = []
     for m in _READ_RE.finditer(body):
         raw, paren, first = m.group(2), m.group(3), (m.group(4) or "").lower()
+        if m.span(2) in write_spans:
+            continue  # «delete from dbo.X» - from здесь часть записи, а не чтение
         ext = external_name(raw)
         if ext:
             add_ext(ext, "read")
@@ -365,8 +367,8 @@ def dependencies(text: str) -> Dict[str, Any]:
         read_spans.append(m.span(2))
         if paren and first not in _TABLE_HINTS:
             add(functions, name, m.start(2))  # табличная функция: from dbo.f(...)
-        elif name.lower() not in aliases:
-            add(reads, name, m.start(2))
+        elif not (len(name_parts(raw)) == 1 and aliases.get(name.lower(), name).lower() != name.lower()):
+            add(reads, name, m.start(2))  # «from t» с псевдонимом t другой таблицы - не чтение; dbo.U u - чтение
 
     for m in _FUNC_RE.finditer(body):
         raw = m.group(1)

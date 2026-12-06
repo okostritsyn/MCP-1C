@@ -1651,7 +1651,7 @@ def process_object_modules(
                 proc_code = '\n'.join(proc_code_lines)
                 
                 # Создаем signature из name и params
-                params_str = ', '.join(proc.get('params', []))
+                params_str = ', '.join(proc.get('params_decl') or proc.get('params', []))  # со значениями по умолчанию
                 signature = f"{proc['name']}({params_str})"
                 
                 parsed['procedures'].append({
@@ -1678,7 +1678,7 @@ def process_object_modules(
                 func_code = '\n'.join(func_code_lines)
                 
                 # Создаем signature из name и params
-                params_str = ', '.join(func.get('params', []))
+                params_str = ', '.join(func.get('params_decl') or func.get('params', []))  # со значениями по умолчанию
                 signature = f"{func['name']}({params_str})"
                 
                 parsed['functions'].append({

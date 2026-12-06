@@ -755,6 +755,21 @@ docker compose run --rm --no-deps -T -v "$(pwd)/mcp:/app" mcp-server python -m u
   `test_standards_tools.py`, `test_help_tools.py` — unit-тесты чистой логики на синтетических данных (без индекса
   WMS): разбор имён и путей, макеты и СКД, проверки стандартов, шаблоны поиска обращений. Локально без зависимостей
   сервера (qdrant_client, dotenv, fastmcp) пропускаются.
+**Интеграционные тесты** (`mcp/tests/integration`) — каждый инструмент через MCP-клиент на синтетической
+конфигурации `tests/fixtures/conf/TestConf` (17 объектов) и SQL-скриптах `tests/fixtures/sql`, загруженных реальным
+конвейером INIT (parser-1c → loader-1c → sql-loader-1c) в отдельные коллекции `test_*` того же Qdrant.
+Рабочие коллекции не затрагиваются: сборка проверяет префикс `test_` у каждой коллекции загрузчиков и сверяет
+число точек остальных коллекций до и после. Синтакс-помощник — реальная `1c_syntax_help` (документация платформы).
+
+```bash
+# Собрать тестовые коллекции (пропускается, если фикстура и код INIT не менялись; --force - пересобрать)
+python mcp/tests/fixtures/build_fixture.py
+# Запустить (обычный discover -s tests их не подхватывает)
+docker compose run --rm --no-deps -T -v "$(pwd)/mcp:/app" mcp-server python -m unittest discover -s tests/integration -v
+```
+
+Тесты с комментарием `# раніше (виправлено):` — регрессионные: найденные и исправленные недочёты (комментарий описывает прежнее поведение).
+
 - Сознательное изменение интерфейса — обновить эталон и просмотреть diff в git:
   `... -e UPDATE_SNAPSHOT=1 mcp-server python -m unittest tests.test_contract`
 

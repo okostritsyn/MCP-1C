@@ -152,6 +152,19 @@ def list_metadata_objects(object_type: Optional[str] = None, name_filter: Option
         return f"❌ Ошибка получения списка объектов: {e}"
 
 
+def _object_exists(object_type: str, object_name: str) -> bool:
+    """Объект есть в индексе метаданных (при ошибке Qdrant - считаем, что есть: проверка не должна мешать)."""
+    try:
+        return qdrant_client.count(
+            collection_name=COLLECTION_OBJECTS, exact=True,
+            count_filter=Filter(must=[FieldCondition(key="object_type", match=MatchValue(value=object_type)),
+                                      FieldCondition(key="object_name", match=MatchValue(value=object_name))]),
+        ).count > 0
+    except Exception:
+        logger.exception("find_object_references: проверка объекта")
+        return True
+
+
 def _metadata_references(object_type: str, object_name: str) -> List[Dict[str, str]]:
     """Ссылки на объект в метаданных: типы реквизитов, владельцы, ввод на основании, движения."""
     full_name = f"{object_type}.{object_name}"
@@ -370,6 +383,10 @@ def _format_code_section(code: Dict[str, Any], limit: int, offset: int, source: 
     if not procs:
         out += ["Обращений в коде не найдено.", ""]
         return out
+    if offset >= len(keys):
+        out += [f"offset={offset} за концом списка: процедур с обращениями {len(keys)}; "
+                f"первая страница - offset=0", ""]
+        return out
     if offset or len(page) < len(keys):
         out += [f"Показаны процедуры {offset + 1}-{offset + len(page)} из {len(keys)}.", ""]
     current = None
@@ -397,6 +414,9 @@ def find_object_references(object_type: str, object_name: str, include_code: boo
     """Где используется объект: в метаданных других объектов и в коде процедур."""
     try:
         full_name = f"{object_type}.{object_name}"
+        if not _object_exists(object_type, object_name):
+            return (f"❌ Объект {full_name} не найден в конфигурации (в индексе). Имя и тип - как в "
+                    f"конфигураторе: search_1c_objects(\"{object_name}\") или list_metadata_objects(\"{object_type}\")")
         output = [f"# Использование {full_name}", ""]
 
         meta_refs = _metadata_references(object_type, object_name)

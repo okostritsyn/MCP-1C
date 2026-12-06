@@ -156,7 +156,7 @@ class FakeStreamlit(types.ModuleType):
 
 def _module_payload_items(items, kind, lines):
     from rag_extras import procedure_comment
-    return [{"name": p["name"], "type": kind, "signature": f"{p['name']}({', '.join(p.get('params', []))})",
+    return [{"name": p["name"], "type": kind, "signature": f"{p['name']}({', '.join(p.get('params_decl') or p.get('params', []))})",
              "is_export": p.get("is_export", False), "params": p.get("params", []),
              "start_line": p["start_line"], "end_line": p["end_line"],
              "calls_to": p.get("calls_to", []), "sql_calls": p.get("sql_calls", []),

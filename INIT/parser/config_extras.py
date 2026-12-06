@@ -353,9 +353,14 @@ def parse_declaration(lines: List[str], i: int, max_lines: int = 30) -> Optional
                         if not is_export and not tail.strip() and j + 1 < len(lines):
                             # «Экспорт» на следующей строке
                             is_export = bool(re.match(r"\s*(Экспорт|Export)\b", lines[j + 1], re.IGNORECASE))
-                        params = [p.strip().split("=")[0].strip() for p in _split_params(params_str)]
+                        raw = [" ".join(p.split()) for p in _split_params(params_str)]
+                        params = [p.split("=")[0].strip() for p in raw]
+                        # params_decl - как в объявлении (со значениями по умолчанию): для сигнатуры
+                        decl = [re.sub(r"\s*=\s*", " = ", p, count=1) for p in raw]
                         return {"name": m.group(2), "is_function": is_function,
-                                "params": [p for p in params if p], "is_export": is_export, "last": j}
+                                "params": [p for p in params if p],
+                                "params_decl": [d for d, p in zip(decl, params) if p],
+                                "is_export": is_export, "last": j}
             buf.append(ch)
             pos += 1
         j += 1

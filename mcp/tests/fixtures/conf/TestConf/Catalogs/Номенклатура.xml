@@ -39,7 +39,7 @@
 			<DescriptionLength>100</DescriptionLength>
 			<CodeType>String</CodeType>
 			<DefaultObjectForm>Catalog.Номенклатура.Form.ФормаЭлемента</DefaultObjectForm>
-			<DefaultListForm/>
+			<DefaultListForm>Catalog.Номенклатура.Form.ФормаСписка</DefaultListForm>
 			<IncludeHelpInContents>true</IncludeHelpInContents>
 		</Properties>
 		<ChildObjects>
@@ -189,6 +189,7 @@
 				</ChildObjects>
 			</TabularSection>
 			<Form>ФормаЭлемента</Form>
+			<Form>ФормаСписка</Form>
 		</ChildObjects>
 	</Catalog>
 </MetaDataObject>

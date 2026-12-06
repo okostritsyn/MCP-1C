@@ -17,6 +17,7 @@
 		<Metadata name="Catalog.Номенклатура.Attribute.ОсновнойПоставщик" id="1a28b128-d41a-5500-a961-f9843f7e09d2"/>
 		<Metadata name="Catalog.Номенклатура.Attribute.Услуга" id="80544c7d-da1c-5165-abfb-976b9cadded8"/>
 		<Metadata name="Catalog.Номенклатура.Form.ФормаЭлемента" id="a964bdd5-8adb-57e4-a341-212e413f6756"/>
+		<Metadata name="Catalog.Номенклатура.Form.ФормаСписка" id="b2f5c1a7-3d4e-5f60-8a9b-0c1d2e3f4a5b"/>
 		<Metadata name="Catalog.Номенклатура.TabularSection.Штрихкоды" id="254c7aae-5452-5d09-9f12-14804edba3ec"/>
 		<Metadata name="Catalog.Номенклатура.TabularSection.Штрихкоды.Attribute.Коэффициент" id="51a25cda-8d4b-5116-9e06-4e29aa2a3a3b"/>
 		<Metadata name="Catalog.Номенклатура.TabularSection.Штрихкоды.Attribute.Штрихкод" id="011f2d5b-a297-5ca3-9e9c-c32a2bb46900"/>

@@ -9,6 +9,9 @@ get_module_full_code, search_code_text, analyze_procedure_calls, find_similar_pr
 ЗаказКлиента.ОбработкаПроведения → ОбщегоНазначения.ЗарегистрироватьИзменениеОстатков →
 РаботаСSQL.ОбновитьОстаткиВSQL → ВыполнитьПроцедуруSQL → ПолучитьСоединение, дві майже однакові функції
 РассчитатьСуммуТоваров / РассчитатьСуммуТоваровСоСкидкой, копія Справочник.Номенклатура_old.
+Пакет A: довга функція ОбщегоНазначения.ТаблицаВТекстCSV (хвіст - вікнами в 1c_code_chunks), «Перем» і код поза
+процедурами в Справочник.Склады.МодульОбъекта, обробник ПриОткрытии у двох формах Номенклатуры
+(ФормаЭлемента і ФормаСписка).
 
 Ранжування семантичного пошуку на крихітному корпусі шумне (неспоріднені процедури мають ~0.77) - його не
 перевіряємо: лише блоки збігу за назвою / лексичні, фільтри, наявність, ліміти й маркери обрізання.
@@ -154,7 +157,7 @@ class SearchProceduresTest(_Base):
         self.assertIn("  - РассчитатьСуммуТоваров(Товары) [ЭКСПОРТ]", text)
         self.assertIn("  - РассчитатьСуммуТоваровСоСкидкой(Товары, ПроцентСкидки) [ЭКСПОРТ]", text)
         self.assertIn("Процедуры (3):", text)
-        self.assertIn("Функции (4):", text)
+        self.assertIn("Функции (5):", text)
         self.assertIn("find_procedure_code('ОбщийМодуль', 'ОбщегоНазначения', 'имя_процедуры')", text)
 
     def test_module_type_filter(self):
@@ -402,9 +405,10 @@ class ModuleOutlineTest(_Base):
     def test_several_modules_require_module_name(self):
         """Кілька модулів, module_name не задано - список модулів з кількістю процедур."""
         text = self.run_tool("get_module_outline", object_type="Справочник", object_name="Номенклатура")
-        self.assertIn("Объект Справочник.Номенклатура: модулей 3 - укажите module_name:", text)
+        self.assertIn("Объект Справочник.Номенклатура: модулей 4 - укажите module_name:", text)
         self.assertRegex(text, r"(?m)^МодульМенеджера \| \d+ \| 2$")
         self.assertRegex(text, r"(?m)^МодульОбъекта \| \d+ \| 3$")
+        self.assertRegex(text, r"(?m)^МодульФормы_ФормаСписка \| \d+ \| 3$")
         self.assertRegex(text, r"(?m)^МодульФормы_ФормаЭлемента \| \d+ \| 6$")
         self.assertEqual(self.outline_rows(text), [])
 
@@ -886,6 +890,218 @@ class FindSimilarProceduresTest(_Base):
         text = self.run_tool("find_similar_procedures", object_type="Справочник", object_name="Номенклатура",
                              procedure_name="ПолучитьЦену", module_name="МодульОбъекта")
         self.assertIn("❌ Процедура 'ПолучитьЦену' не найдена в Справочник.Номенклатура (МодульОбъекта)", text)
+
+
+# ============================================================================ пакет A: довга процедура
+F_WAREHOUSE = "Catalogs/Склады/Ext/ObjectModule.bsl"
+F_ITEM_LIST_FORM = "Catalogs/Номенклатура/Forms/ФормаСписка/Ext/Form/Module.bsl"
+CSV_RANGE = (98, 171)   # ОбщегоНазначения.ТаблицаВТекстCSV: коментар-шапка 98, оголошення 108, кінець 171
+
+
+def outline_rows(text: str) -> list:
+    """[(start, end, тип, сигнатура з Экспорт, викликів)] оглавлення get_module_outline."""
+    return [(int(a), int(b), k, s, int(n))
+            for a, b, k, s, n in re.findall(r"^(\d+)-(\d+) \| ([ПФ]) \| (.+?) \| (\d+)$", text, re.M)]
+
+
+def lines_with(rel: str, needle: str) -> list:
+    """Номери рядків файлу фікстури, що містять needle."""
+    return [i for i, line in enumerate(file_lines(rel), 1) if needle in line]
+
+
+class LongProcedureTest(_Base):
+    """Процедура довша за вектор (ТаблицаВТекстCSV, 74 рядки): хвіст - вікнами в 1c_code_chunks, пошук групує
+    частини однієї процедури, показ коду - завжди цілком."""
+
+    @classmethod
+    def setUpClass(cls):
+        lines = file_lines(F_COMMON)
+        assert lines[CSV_RANGE[0] - 1].startswith("// Преобразует таблицу значений"), "фікстура змінилась"
+        assert lines[CSV_RANGE[1] - 1] == "КонецФункции", "фікстура змінилась"
+
+    def test_outline_and_whole_code(self):
+        """Оглавлення: діапазон із шапкою і сигнатура зі значенням за замовчуванням; find_procedure_code і
+        get_module_full_code(procedures=...) - процедура цілком, як у файлі (не частина вікна)."""
+        outline = self.run_tool("get_module_outline", object_type="ОбщийМодуль", object_name="ОбщегоНазначения")
+        self.assertIn((*CSV_RANGE, "Ф", 'ТаблицаВТекстCSV(Таблица, Разделитель = ";") Экспорт', 0),
+                      outline_rows(outline))
+        found = self.run_tool("find_procedure_code", object_type="ОбщийМодуль", object_name="ОбщегоНазначения",
+                              procedure_name="ТаблицаВТекстCSV")
+        self.assertIn(f"Файл: {F_COMMON}, строки {CSV_RANGE[0]}-{CSV_RANGE[1]}", found)
+        self.assertIn('Сигнатура: ТаблицаВТекстCSV(Таблица, Разделитель = ";")', found)
+        self.assertEqual(code_block(found), file_range(F_COMMON, *CSV_RANGE))
+        full = self.run_tool("get_module_full_code", object_type="ОбщийМодуль", object_name="ОбщегоНазначения",
+                             module_name="Модуль", procedures=["ТаблицаВТекстCSV"])
+        self.assertEqual(code_block(full), f"// [строки {CSV_RANGE[0]}-{CSV_RANGE[1]}]\n"
+                         + file_range(F_COMMON, *CSV_RANGE))
+
+    def test_search_code_finds_tail_once(self):
+        """search_1c_code: хвіст процедури знаходиться (вікно), процедура - один результат; фрагмент - рядки
+        файлу всередині процедури, код фрагмента - як у файлі; решта частин - рядком «Ещё совпадения»."""
+        text = self.run_tool("search_1c_code", query="контрольная строка CSV с количеством значений и длиной текста",
+                             object_name="ОбщегоНазначения", limit=10)
+        # будь-який блок цієї процедури: фрагмент («Процедура: X — фрагмент») чи процедура цілком («  - X»)
+        parts = [b for b in blocks(text, "=" * 60) if re.search(r"^  - ТаблицаВТекстCSV\b", b, re.M)]
+        self.assertEqual(len(parts), 1, text)
+        self.assertIn("Процедура: ТаблицаВТекстCSV", parts[0])
+        m = re.search(r"Процедура: ТаблицаВТекстCSV — фрагмент: строки (\d+)-(\d+) \(часть длинной процедуры; "
+                      r"целиком — find_procedure_code\)", parts[0])
+        self.assertTrue(m, parts[0])
+        lo, hi = int(m.group(1)), int(m.group(2))
+        self.assertTrue(CSV_RANGE[0] < lo < hi <= CSV_RANGE[1], (lo, hi))
+        self.assertEqual(code_block(parts[0]), file_range(F_COMMON, lo, hi))
+        self.assertRegex(parts[0], r"Ещё совпадения в этой процедуре: строки \d+-\d+")
+
+    def test_search_procedures_marks_fragment(self):
+        """search_1c_procedures: процедура, знайдена вікном хвоста, позначена «фрагмент: строки N-M»."""
+        text = self.run_tool("search_1c_procedures", query="выгрузка таблицы в CSV с контрольной строкой",
+                             object_name="ОбщегоНазначения", limit=1)
+        self.assertIn("  - ОбщийМодуль.ОбщегоНазначения → Модуль → ТаблицаВТекстCSV", text)
+        self.assertRegex(text, r'  - ТаблицаВТекстCSV\(Таблица, Разделитель = ";"\) \[ЭКСПОРТ\]  ← найдено '
+                               r'\(\d\.\d+; фрагмент: строки \d+-\d+\)')
+
+    def test_text_search_in_tail(self):
+        """search_code_text: слово з кінця процедури - рядки файлу з ім'ям процедури (не «поза процедурами»)."""
+        text = self.run_tool("search_code_text", text="КонтрольнаяСуммаCSV", scope="1c")
+        expected = lines_with(F_COMMON, "КонтрольнаяСуммаCSV")
+        self.assertEqual(len(expected), 2)
+        self.assertIn("«КонтрольнаяСуммаCSV» (substring, вся конфигурация): 2 строк в 1 модулях", text)
+        self.assertEqual(SearchCodeTextTest.hit_lines(text), [(n, "ТаблицаВТекстCSV") for n in expected])
+
+    def test_line_range_inside_procedure(self):
+        """from_line/to_line всередині довгої процедури - рядки файлу і підказки, де процедура починається і
+        закінчується."""
+        text = self.run_tool("get_module_full_code", object_type="ОбщийМодуль", object_name="ОбщегоНазначения",
+                             module_name="Модуль", from_line=140, to_line=150)
+        self.assertEqual(code_block(text), "// [строки 140-150]\n" + file_range(F_COMMON, 140, 150))
+        self.assertIn(f"ТаблицаВТекстCSV начинается раньше - строки {CSV_RANGE[0]}-{CSV_RANGE[1]}", text)
+        self.assertIn(f"ТаблицаВТекстCSV продолжается до строки {CSV_RANGE[1]}", text)
+
+    def test_chunks_collection_has_windows(self):
+        """Вікна хвоста потрапили в колекцію фрагментів (до пакета A там був 1 фрагмент)."""
+        text = self.run_tool("diagnose_database")
+        m = re.search(r"✓ test_1c_code_chunks: (\d+) точек", text)
+        self.assertTrue(m, text[:600])
+        self.assertGreaterEqual(int(m.group(1)), 3)
+
+
+# ============================================================================ пакет A: Перем і код поза процедурами
+class ModuleLevelCodeTest(_Base):
+    """Справочник.Склады.МодульОбъекта: «Перем» на початку і код поза процедурами наприкінці модуля."""
+
+    def test_full_code_as_in_file(self):
+        """get_module_full_code - увесь модуль, разом із Перем і основною програмою."""
+        text = self.run_tool("get_module_full_code", object_type="Справочник", object_name="Склады",
+                             module_name="МодульОбъекта")
+        lines = file_lines(F_WAREHOUSE)
+        self.assertTrue(lines[0].startswith("Перем КэшОтветственныхСклада Экспорт;"))
+        self.assertEqual(code_block(text).rstrip("\n"), "\n".join(lines).rstrip("\n"))
+
+    def test_outline_lists_variables_and_main_program(self):
+        """Оглавлення: одна процедура; змінні модуля з номерами рядків; основна програма - її рядки."""
+        text = self.run_tool("get_module_outline", object_type="Справочник", object_name="Склады")
+        self.assertEqual(outline_rows(text),
+                         [(6, 13, "П", "ОбработкаПроверкиЗаполнения(Отказ, ПроверяемыеРеквизиты)", 0)])
+        lines = file_lines(F_WAREHOUSE)
+        self.assertIn("Переменные модуля (2):", text)
+        self.assertIn(f"1 | {lines[0]}", text)
+        self.assertIn(f"2 | {lines[1]}", text)
+        self.assertTrue(lines[19].startswith("КэшОтветственныхСклада =") and lines[20].startswith("ПроверкаАдреса"))
+        self.assertIn("Код вне процедур (основная программа): 2 строк, строки 20-21", text)
+
+    def test_text_search_outside_procedures(self):
+        """search_code_text: рядки з Перем і основної програми - без імені процедури."""
+        text = self.run_tool("search_code_text", text="КэшОтветственныхСклада", scope="1c")
+        self.assertEqual(lines_with(F_WAREHOUSE, "КэшОтветственныхСклада"), [1, 20])
+        self.assertEqual(SearchCodeTextTest.hit_lines(text), [(1, ""), (20, "")])
+
+    def test_procedure_code_without_module_level_lines(self):
+        """find_procedure_code - лише процедура, без Перем і основної програми."""
+        text = self.run_tool("find_procedure_code", object_type="Справочник", object_name="Склады",
+                             procedure_name="ОбработкаПроверкиЗаполнения")
+        self.assertEqual(code_block(text), file_range(F_WAREHOUSE, 6, 13))
+        self.assertNotIn("КэшОтветственныхСклада", code_block(text))
+
+    def test_object_references_outside_procedures(self):
+        """find_object_references: звертання до константи з основної програми - «(вне процедур)» з рядком."""
+        self.assertEqual(lines_with(F_WAREHOUSE, "Константы.ОсновнойСклад"), [21])
+        text = self.run_tool("find_object_references", object_type="Константа", object_name="ОсновнойСклад")
+        self.assertIn("## Код (2 строк в 2 процедурах, 2 модулях)", text)
+        self.assertIn("- **Справочник.Склады / МодульОбъекта**\n   - (вне процедур): стр. 21", text)
+        line = lines_with(F_ORDER, "Константы.ОсновнойСклад")[0]
+        self.assertIn(f"- **Документ.ЗаказКлиента / МодульОбъекта**\n   - ОбработкаЗаполнения: стр. {line}", text)
+
+
+# ============================================================================ пакет A: один обробник у двох формах
+class SameHandlerTwoFormsTest(_Base):
+    """ПриОткрытии є і в ФормаЭлемента, і в ФормаСписка Справочник.Номенклатура: інструменти не зливають їх."""
+
+    ELEM = ("МодульФормы_ФормаЭлемента", F_ITEM_FORM, 8, 11)
+    LIST = ("МодульФормы_ФормаСписка", F_ITEM_LIST_FORM, 3, 6)
+
+    def test_find_in_object_shows_both(self):
+        """З об'єктом без module_name - обидві процедури, кожна зі своїм файлом, рядками і кодом."""
+        text = self.run_tool("find_procedure_code", object_type="Справочник", object_name="Номенклатура",
+                             procedure_name="ПриОткрытии")
+        self.assertIn("Найдено: 2 совпадений для 'ПриОткрытии'", text)
+        self.assertIn("Имя встречается в нескольких модулях - для одного модуля передайте module_name.", text)
+        res = blocks(text, "=" * 60)
+        self.assertEqual(len(res), 2)
+        by_module = {re.search(r"Модуль: (\S+)", b).group(1): b for b in res}
+        for module, rel, lo, hi in (self.ELEM, self.LIST):
+            self.assertIn(f"Файл: {rel}, строки {lo}-{hi}", by_module[module])
+            self.assertEqual(code_block(by_module[module]), file_range(rel, lo, hi))
+
+    def test_module_name_selects_one(self):
+        """module_name форми списку - лише її процедура."""
+        module, rel, lo, hi = self.LIST
+        text = self.run_tool("find_procedure_code", object_type="Справочник", object_name="Номенклатура",
+                             procedure_name="ПриОткрытии", module_name=module)
+        self.assertIn("Найдено: 1 совпадений", text)
+        self.assertEqual(code_block(text), file_range(rel, lo, hi))
+        self.assertNotIn("ОбновитьЗаголовок", text)
+
+    def test_find_anywhere_lists_both_places(self):
+        """Без об'єкта - два місця з готовими викликами з module_name."""
+        text = self.run_tool("find_procedure_code", procedure_name="ПриОткрытии")
+        self.assertIn("Процедура/функция 'ПриОткрытии' - мест: 2 - укажите объект и модуль:", text)
+        for module, *_ in (self.ELEM, self.LIST):
+            self.assertIn(f'find_procedure_code(object_type="Справочник", object_name="Номенклатура", '
+                          f'procedure_name="ПриОткрытии", module_name="{module}")', text)
+
+    def test_search_procedures_direct_two_exact(self):
+        """search_procedures_direct: два точні збіги - з різних модулів форм, із власними рядками."""
+        text = self.run_tool("search_procedures_direct", query="ПриОткрытии")
+        self.assertIn("(по имени: 2)", text)
+        exact = re.findall(r"Результат \d+ \(точное совпадение имени\)\n=+\n📦 Объект: Справочник\.Номенклатура\n"
+                           r"📄 Модуль: (\S+)\n[\s\S]*?📍 Строки: (\d+)-(\d+)", text)
+        self.assertEqual(sorted(exact), sorted((m, str(lo), str(hi)) for m, _, lo, hi in (self.ELEM, self.LIST)))
+
+    def test_calls_per_form_module(self):
+        """analyze_procedure_calls: без module_name - просить уточнити (обидва модулі); з module_name - граф
+        саме цієї процедури (ФормаЭлемента викликає ОбновитьЗаголовок, ФормаСписка - нічого з модуля)."""
+        ask = self.run_tool("analyze_procedure_calls", object_type="Справочник", object_name="Номенклатура",
+                            procedure_name="ПриОткрытии", direction="callees")
+        self.assertIn("Процедура 'ПриОткрытии' есть в нескольких модулях Справочник.Номенклатура: "
+                      "МодульФормы_ФормаСписка, МодульФормы_ФормаЭлемента.", ask)
+        elem = self.run_tool("analyze_procedure_calls", object_type="Справочник", object_name="Номенклатура",
+                             procedure_name="ПриОткрытии", direction="callees", module_name=self.ELEM[0])
+        self.assertIn("Справочник.Номенклатура.МодульФормы_ФормаЭлемента.ПриОткрытии (стр. 8-11)", elem)
+        self.assertIn("→ Справочник.Номенклатура.МодульФормы_ФормаЭлемента.ОбновитьЗаголовок", elem)
+        lst = self.run_tool("analyze_procedure_calls", object_type="Справочник", object_name="Номенклатура",
+                            procedure_name="ПриОткрытии", direction="callees", module_name=self.LIST[0])
+        self.assertIn("Справочник.Номенклатура.МодульФормы_ФормаСписка.ПриОткрытии (стр. 3-6)", lst)
+        self.assertIn("Вызывает (0 вызовов, глубина 1)", lst)
+
+    def test_form_structure_of_list_form(self):
+        """get_form_structure ФормаСписка: подія ПриОткрытии, обробник елемента, реквізити, модуль форми."""
+        text = self.run_tool("get_form_structure", object_type="Справочник", object_name="Номенклатура",
+                             form_name="ФормаСписка")
+        self.assertIn("Модуль: МодульФормы_ФормаСписка", text)
+        self.assertIn("## События формы (1)\n- ПриОткрытии → ПриОткрытии", text)
+        self.assertIn("- ПолеВвода **ОтборАртикул** [ОтборАртикул]: ПриИзменении → ОтборАртикулПриИзменении", text)
+        self.assertIn("- Список: DynamicList (основной)", text)
+        self.assertNotIn("нет в модуле", text)
 
 
 if __name__ == "__main__":

@@ -74,9 +74,9 @@ class SearchObjectsTest(ToolTestCase):
         blocks = search_blocks(text)
         self.assertEqual(blocks[0][:2], ("точное совпадение имени", "Справочник.Номенклатура"))
         body = blocks[0][2]
-        self.assertIn("Всего строк кода: 132", body)
+        self.assertIn("Всего строк кода: 165", body)
         for module in ("МодульМенеджера (37 строк)", "МодульОбъекта (48 строк)",
-                       "МодульФормы_ФормаЭлемента (47 строк)"):
+                       "МодульФормы_ФормаСписка (33 строк)", "МодульФормы_ФормаЭлемента (47 строк)"):
             self.assertIn(module, body)
         self.assertIn("📖 «Справочник содержит перечень товаров и услуг", body)
         self.assertEqual(blocks[1][:2], ("имя/синоним начинается с запроса", "Справочник.Номенклатура_old"))
@@ -166,8 +166,8 @@ class ListMetadataObjectsTest(ToolTestCase):
         text = self.call_ok("list_metadata_objects", object_type="Справочник")
         self.assertIn("Справочник: 4 объект(ов)", text)
         items = re.findall(r"^- (.+)$", text, re.M)
-        self.assertEqual(items, ["Контрагенты (модулей: 1)", "Номенклатура (модулей: 3)",
-                                 "Номенклатура_old — Номенклатура (старая) (модулей: 1)", "Склады"])
+        self.assertEqual(items, ["Контрагенты (модулей: 1)", "Номенклатура (модулей: 4)",
+                                 "Номенклатура_old — Номенклатура (старая) (модулей: 1)", "Склады (модулей: 1)"])
 
     def test_name_filter_case_insensitive(self):
         """name_filter без урахування регістру, з типом і без (у зведенні - і за синонімом)."""
@@ -253,7 +253,7 @@ class GetObjectMetadataTest(ToolTestCase):
     def test_other_kinds(self):
         """Загальний модуль, підписка, регламентне завдання, константа, звіт."""
         text = self.call_ok("get_object_metadata", object_type="ОбщийМодуль", object_name="ОбщегоНазначения")
-        for line in ("**Серверный:** true", "**Глобальный:** false", "- Модуль (95 строк)"):
+        for line in ("**Серверный:** true", "**Глобальный:** false", "- Модуль (174 строк)"):
             self.assertIn(line, text)
         text = self.call_ok("get_object_metadata", object_type="ПодпискаНаСобытие",
                             object_name="ЗаказКлиентаПередЗаписью")
@@ -551,12 +551,13 @@ class ListObjectModulesTest(ToolTestCase):
         return m.group(1)
 
     def test_catalog_modules_match_fixture(self):
-        """Номенклатура: 3 модулі; рядки і процедури/функції пораховано з файлів фікстури."""
+        """Номенклатура: 4 модулі; рядки і процедури/функції пораховано з файлів фікстури."""
         text = self.call_ok("list_object_modules", object_type="Справочник", object_name="Номенклатура")
-        self.assertIn("Всего модулей: 3", text)
-        self.assertIn("Всего строк кода: 132", text)
+        self.assertIn("Всего модулей: 4", text)
+        self.assertIn("Всего строк кода: 165", text)
         files = {"МодульОбъекта": "Catalogs/Номенклатура/Ext/ObjectModule.bsl",
                  "МодульФормы_ФормаЭлемента": "Catalogs/Номенклатура/Forms/ФормаЭлемента/Ext/Form/Module.bsl",
+                 "МодульФормы_ФормаСписка": "Catalogs/Номенклатура/Forms/ФормаСписка/Ext/Form/Module.bsl",
                  "МодульМенеджера": "Catalogs/Номенклатура/Ext/ManagerModule.bsl"}
         for module, rel in files.items():
             lines = fixture_lines(rel)
@@ -581,8 +582,8 @@ class ListObjectModulesTest(ToolTestCase):
             self.assertIn(line, block)
 
     def test_object_without_modules(self):
-        """Склады без модулів - «Модули не найдены», без прикладу виклику з неіснуючим модулем."""
-        text = self.call_ok("list_object_modules", object_type="Справочник", object_name="Склады")
+        """Перечисление без модулів - «Модули не найдены», без прикладу виклику з неіснуючим модулем."""
+        text = self.call_ok("list_object_modules", object_type="Перечисление", object_name="СтатусыЗаказов")
         self.assertIn("Всего модулей: 0", text)
         self.assertIn("Модули не найдены", text)
         self.assertNotIn("Например:", text)
@@ -603,9 +604,9 @@ class DiagnoseDatabaseTest(ToolTestCase):
         """Без шаблону: колекції з кількістю точок, версія конфігурації, усі 17 об'єктів."""
         text = self.call_ok("diagnose_database")
         self.assertIn("✓ test_1c_objects_meta: 17 точек", text)
-        self.assertIn("✓ test_1c_modules_full: 11 точек", text)
+        self.assertIn("✓ test_1c_modules_full: 13 точек", text)
         self.assertNotIn("✗", text)
-        for line in ("Конфигурация: TestConf, версия 1.0.0.1", "Полный текст модулей: 11 из 11",
+        for line in ("Конфигурация: TestConf, версия 1.0.0.1", "Полный текст модулей: 13 из 13",
                      "Языки справки: ru", "Структура хранения: TestConf 1.0.0.1"):
             self.assertIn(line, text)
         listed = set(re.findall(r"^  • (\S+)$", text, re.M))
@@ -617,7 +618,7 @@ class DiagnoseDatabaseTest(ToolTestCase):
         self.assertIn("Найдено объектов с 'номенклатур': 3", text)
         self.assertEqual(set(re.findall(r"^  • (\S+)$", text, re.M)),
                          {"Справочник.Номенклатура", "Справочник.Номенклатура_old", "РегистрСведений.ЦеныНоменклатуры"})
-        self.assertRegex(text, r"• Справочник\.Номенклатура\n\s+Синоним: Номенклатура\n\s+Модулей: 3")
+        self.assertRegex(text, r"• Справочник\.Номенклатура\n\s+Синоним: Номенклатура\n\s+Модулей: 4")
         text = self.call_ok("diagnose_database", object_name_pattern="Цены номенклатуры")
         self.assertEqual(re.findall(r"^  • (\S+)$", text, re.M), ["РегистрСведений.ЦеныНоменклатуры"])
 
@@ -899,7 +900,7 @@ class GetFormStructureTest(ToolTestCase):
     def test_form_list(self):
         """Без form_name - список форм з кількістю елементів/обробників і відсутніх у модулі."""
         text = self.call_ok("get_form_structure", object_type="Справочник", object_name="Номенклатура")
-        self.assertIn("# Формы Справочник.Номенклатура: 1", text)
+        self.assertIn("# Формы Справочник.Номенклатура: 2", text)
         self.assertIn("- **ФормаЭлемента** (управляемая), основная: Объект; элементов 9, обработчиков 5, "
                       "нет в модуле: 1", text)
         text = self.call_ok("get_form_structure", object_type="Справочник", object_name="Склады")
@@ -918,7 +919,7 @@ class GetFormStructureTest(ToolTestCase):
         """Немає форми (з переліком), немає об'єкта, неправильний section."""
         text = self.call_ok("get_form_structure", object_type="Справочник", object_name="Номенклатура",
                             form_name="НетФормы")
-        self.assertIn("❌ Формы «НетФормы» у Справочник.Номенклатура нет. Формы: ФормаЭлемента", text)
+        self.assertIn("❌ Формы «НетФормы» у Справочник.Номенклатура нет. Формы: ФормаСписка, ФормаЭлемента", text)
         text = self.call_ok("get_form_structure", object_type="Справочник", object_name="Нет", form_name="Форма")
         self.assertIn("❌ Объект Справочник.Нет не найден", text)
         self.assertValidationError(call("get_form_structure", object_type="Справочник", object_name="Номенклатура",

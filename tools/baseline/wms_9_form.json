@@ -1,0 +1,2 @@
+[{"id": "form_T004_elements", "tool": "get_form_structure", "args": {"object_type": "Отчет", "object_name": "КвоДокументовПоПриходуНаПоставщика", "form_name": "ФормаОтчета", "section": "elements"}},
+ {"id": "form_T004", "tool": "get_form_structure", "args": {"object_type": "Отчет", "object_name": "КвоДокументовПоПриходуНаПоставщика", "form_name": "ФормаОтчета"}}]

@@ -53,10 +53,17 @@ qdrant-1c  (./qdrant_storage) ◄──────────── сеть m
 | Коллекция | Содержимое |
 |---|---|
 | `1c_objects_meta` | Метаданные объектов, мультивекторный поиск по 5 векторам |
-| `1c_modules_full` | Метаданные модулей, код восстанавливается из `1c_procedures` |
+| `1c_modules_full` | Метаданные модулей и полный текст модуля (`code`, для поиска по тексту) |
 | `1c_code_chunks` | Фрагменты кода для детального поиска |
-| `1c_procedures` | Полный код процедур/функций, сигнатуры, вызовы |
+| `1c_procedures` | Полный код процедур/функций, сигнатуры, вызовы 1С (`calls_to`) и SQL (`sql_calls`) |
 | `1c_syntax_help` | Синтакс-помощник платформы 1С |
+| `1c_meta` | Служебная: имя и версия конфигурации, даты разбора и загрузки индекса (показывает `diagnose_database`) |
+
+В `1c_objects_meta` кроме реквизитов хранятся реквизиты форм (управляемых и обычных), поля, параметры и
+тексты запросов СКД, регламентные задания и подписки на события. Для фильтров по `object_type`,
+`object_name`, `module_name`, `procedure_name`, `calls_to` созданы keyword payload-индексы.
+
+Образ Qdrant зафиксирован (`qdrant/qdrant:v1.20.0`): обновляйте его осознанно, сделав snapshot коллекций.
 
 ---
 
@@ -70,7 +77,9 @@ qdrant-1c  (./qdrant_storage) ◄──────────── сеть m
 | [INIT/](INIT/README.md) | Контейнеры загрузки данных: parser, loader, syntax-loader |
 | `qdrant_storage/` | Данные Qdrant (переносимы между машинами) |
 | [standards/](standards/) | Стандарты команды для `get_dev_standards` |
-| [projects/1c/](projects/1c/) | Папка с `.bsl`-файлами для `bslcheck_analyze` / `bslcheck_format` (монтируется как `/workspaces`) |
+| [specs/](specs/1c-specs-index.md) | Спецификации XML-формата выгрузки 1С для `get_format_spec` (индекс — `1c-specs-index.md`) |
+| [projects/](projects/) | **Единая папка выгрузок конфигурации**: `projects/<Имя>/Configuration.xml`. Её разбирает парсер (INIT, как `in_conf`), из неё MCP-сервер отдаёт файлы (`/config/...`) и проверяет `.bsl` (`/workspaces`) |
+| [tools/config-fetch.ps1](tools/config-fetch.ps1) | Скрипт для скилов: забирает файлы выгрузки с MCP-сервера в локальный кеш и печатает путь |
 | [standards/1C_DEVELOPMENT_RULES.md](standards/1C_DEVELOPMENT_RULES.md) | Правила разработки (отдаются через `get_dev_standards`, идут первыми). Лежат в `standards/`, отдельно не монтируются |
 | `docker-compose.yml`, `docker-compose.gpu.yml` | Базовый набор и GPU-оверлей для embedding-service |
 | `start.bat`/`stop.bat` (`start.sh`/`stop.sh`) | Запуск базового набора / остановка всего, включая INIT |
@@ -90,8 +99,10 @@ qdrant-1c  (./qdrant_storage) ◄──────────── сеть m
 
 1. **MCP SQL** — заполните `mssql-mcp/.env` (хост, база, SQL-логин с правами `db_datareader`),
    см. [mssql-mcp/README.md](mssql-mcp/README.md).
-2. **Папка проектов для проверки BSL** (опционально) — в `docker-compose.yml`, сервис `mcp-server`,
-   замените `./projects/1c:/workspaces:ro` на свой путь, например `d:/Projects/1C:/workspaces:ro`.
+2. **Выгрузка конфигурации** — распакуйте «Выгрузить конфигурацию в файлы» в `projects/<Имя>/`
+   (в корне папки — `Configuration.xml`). Другая папка — абсолютный путь в `CONFIG_ROOT`
+   (переменная окружения или одинаково в `.env` и `INIT/.env`), например `CONFIG_ROOT=D:/1C/Dumps`.
+   Несколько конфигураций в одной папке — `CONFIG_NAME=<Имя>` в `.env` (иначе берётся первая).
 
 ### Запуск
 
@@ -119,6 +130,19 @@ docker compose ps
 контейнерами **[INIT](INIT/README.md)**: после `start.bat` выполните `INIT\start.bat`, загрузите данные,
 затем `INIT\stop.bat`. Базовый набор и MCP-серверы при этом не перезапускаются. Для больших конфигураций
 загрузку лучше выполнять на машине с GPU.
+
+Без веб-интерфейса — из командной строки контейнера loader
+(подробнее — [INIT/loader/README.md](INIT/loader/README.md), раздел «Загрузка из командной строки»):
+
+```bat
+docker exec loader-1c python loader_cli.py /data/out_conf/<архив>.zip --incremental --yes
+docker exec loader-1c python backfill_index.py /data/out_conf/<архив>.zip
+```
+
+`backfill_index.py` дополняет уже загруженный индекс (полный текст модулей, payload-индексы, `1c_meta`)
+без пересчёта векторов. Изменение текста эмбеддинга процедур и `use_prompts: true` в
+`embeddings/config*.json` (префиксы `query:` / `passage:` модели e5) вступают в силу только после
+**полной переиндексации**.
 
 ---
 
@@ -174,30 +198,68 @@ claude mcp add --transport http --scope user mssql http://localhost:9001/mcp
 - **`search_1c_objects`** - Семантический поиск объектов по описанию
 - **`search_by_structure`** - Поиск по реквизитам/типам/ТЧ, в т.ч. по индексируемым полям (`indexed=True`)
 - **`search_by_relationship`** - Поиск по связям (владельцы, основания, движения)
-- **`find_object_references`** - Где используется объект: метаданные + обращения в коде
+- **`find_object_references`** - Где используется объект: метаданные (в т.ч. реквизиты форм, поля и параметры СКД, подписки на события) + обращения в коде
 
 ### MCP 1C — код
 
-- **`search_1c_code`** - Поиск в коде модулей
+- **`search_1c_code`** - Семантический поиск в коде модулей
+- **`search_code_text`** - Точный поиск по тексту кода всей конфигурации (замена Grep): подстрока, все слова или regex, с номерами строк; `scope="all|1c|sql"` — и по текстам SQL-объектов, если они загружены
 - **`search_procedures_direct`** - Прямой поиск процедур
 - **`search_1c_procedures`** - Поиск процедур и функций
-- **`find_procedure_code`** - Код процедуры
-- **`get_module_full_code`** - Полный код модуля
+- **`find_procedure_code`** - Код процедуры: точное имя, затем подстрока; `module_name` — если имя есть в нескольких модулях
+- **`get_module_outline`** - Оглавление модуля: процедуры, сигнатуры, строки, Экспорт — без кода
+- **`get_module_full_code`** - Код модуля целиком или частично (`procedures=[...]`, `from_line`/`to_line`); большой модуль — оглавление вместо кода
 - **`list_object_modules`** - Список модулей объекта
-- **`analyze_procedure_calls`** - Анализ зависимостей процедуры
+- **`analyze_procedure_calls`** - Граф вызовов по всей конфигурации: кто вызывает (`callers`) / что вызывает (`callees`), глубина `depth`; для процедуры модуля формы — к какому событию, элементу или кнопке формы она привязана
+- **`get_form_structure`** - Структура формы (управляемой и обычной): события, элементы с обработчиками, команды и кнопки, реквизиты, параметры, страницы, обработчики без процедуры в модуле, где форма открывается в коде, для чего она основная
+- **`find_sql_usage`** - Где используются объекты SQL: в коде 1С (`exec [dbo].[X]`, `dbo.udf_X(...)`, таблицы, обёртки `SQL_PROC_WRAPPERS`) и — если загружены SQL-объекты — в других процедурах SQL
+- **`get_sql_object_code`** - *(если загружены SQL-объекты базы, [INIT/sql_loader](INIT/sql_loader/README.md))* Текст процедуры/представления/функции/триггера/таблицы с номерами строк и связями: что вызывает, читает, изменяет, кто использует, таблица и поля 1С, копии
+- **`search_sql_objects`** - *(если загружены SQL-объекты)* Поиск объектов SQL по имени и смыслу
 - **`find_similar_procedures`** - Поиск похожих процедур
+
+Ответ любого инструмента ограничен `MAX_RESPONSE_CHARS` (40 000 символов): длиннее — обрезается с подсказкой,
+как сузить запрос. Больше ~60 тыс. символов Claude Code не принимает («exceeds maximum allowed tokens»).
 
 ### MCP 1C — проверка кода и стандарты
 
 - **`bslcheck_code`** - Проверка кода (текстом): BSL Language Server + проверки по стандартам
-- **`bslcheck_analyze`** - То же для `.bsl` файла из `projects/1c` (`/workspaces`), файл не изменяется
+- **`bslcheck_analyze`** - То же для `.bsl` файла из `projects` (`/workspaces`), например `./projects/WMS/CommonModules/X/Ext/Module.bsl`; файл не изменяется
 - **`bslcheck_format`** - Форматирование кода, результат возвращается текстом
 - **`get_dev_standards`** - Стандарты разработки: [1C_DEVELOPMENT_RULES.md](standards/1C_DEVELOPMENT_RULES.md) + [standards/](standards/)
 - MCP-ресурс `standards://<файл>` и MCP-промпт `develop_1c`
+- **`get_format_spec`** - Спецификации XML-формата выгрузки 1С из [specs/](specs/1c-specs-index.md) (формы, СКД, макеты, роли, подсистемы…), ресурс `specs://<файл>`
 
 ### MCP 1C — синтакс-помощник
 
 - **`bslsyntax_search_global_function`**, **`bslsyntax_search_method`**, **`bslsyntax_search_property`**, **`bslsyntax_get_details`**
+
+### Файлы выгрузки для скилов (HTTP, мимо контекста модели)
+
+Если скилу нужен сам файл (XML формы, `Form.bin`, роль, макет MXL, вся конфигурация для `load-config`),
+он забирает его скриптом, а не через MCP-инструмент: содержимое не попадает в контекст модели.
+
+| Маршрут | Что отдаёт |
+|---|---|
+| `GET /config/manifest?summary=1` | имя конфигурации и отпечаток (sha1 `ConfigDumpInfo.xml`) |
+| `GET /config/manifest?object=Справочник.Номенклатура` | список файлов объекта (или `?prefix=Catalogs/Номенклатура`) |
+| `GET /config/file/<путь>` | один файл как есть, например `/config/file/Catalogs/Адреса/Ext/ObjectModule.bsl` |
+| `GET /config/zip?object=Справочник.Номенклатура` | ZIP объекта: папка + `<Имя>.xml` (`?path=...` — любая папка) |
+| `GET /config/zip` | ZIP всей конфигурации (строится один раз на отпечаток, ~20 с; дальше — готовый файл) |
+
+Пути в архивах — от корня выгрузки, поэтому распакованный кеш можно передавать скриптам как `-ConfigPath`:
+
+```powershell
+$cfg = powershell -NoProfile -File tools\config-fetch.ps1 -Object "Справочник.Номенклатура,Документ.Счет"
+powershell -NoProfile -File tools\config-fetch.ps1 -Path "Catalogs/Адреса/Forms/ФормаСписка/Ext/Form.bin"
+powershell -NoProfile -File tools\config-fetch.ps1 -All
+```
+
+Кеш — папка `cache\<Имя>` в корне проекта, из которого запущен скрипт (ближайшая вверх папка с `.git` или
+`.claude`, иначе текущий каталог); очищается при смене отпечатка на сервере. В `cache\` скрипт кладёт
+`.gitignore` с `*`, поэтому кеш не попадает в git. Другая папка — `-CacheRoot` или переменная `RAG_FILES_CACHE`.
+Адрес сервера — `RAG_FILES_URL` (по умолчанию `http://localhost:9000`). Если сервер доступен из сети,
+задайте `FILES_TOKEN` в `.env`: тогда `/config/...` требует заголовок `X-Files-Token`
+(скрипт берёт его из `RAG_FILES_TOKEN`).
 
 ### MCP SQL
 

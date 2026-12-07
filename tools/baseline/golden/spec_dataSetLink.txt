@@ -1,0 +1,67 @@
+# get_format_spec {"topic": "dataSetLink"}
+
+# Спецификации: dataSetLink
+
+_Источник: 1c-dcs-spec.md → 5. Связи между наборами данных (dataSetLink)_
+
+## 5. Связи между наборами данных (dataSetLink)
+
+Позволяют передавать параметры из одного набора в другой:
+
+```xml
+<dataSetLink>
+  <sourceDataSet>Периоды</sourceDataSet>
+  <destinationDataSet>ДанныеТ13</destinationDataSet>
+  <sourceExpression>НачалоМесяца</sourceExpression>
+  <destinationExpression>Месяц</destinationExpression>
+  <parameter>НачалоМесяца</parameter>
+  <parameterListAllowed>false</parameterListAllowed>
+</dataSetLink>
+```
+
+| Элемент | Обязат. | Описание |
+|---|---|---|
+| `sourceDataSet` | да | Имя набора-источника |
+| `destinationDataSet` | да | Имя целевого набора |
+| `sourceExpression` | да | Выражение из источника (поле или формула) |
+| `destinationExpression` | да | Выражение для сопоставления в целевом наборе |
+| `parameter` | нет | Имя параметра для передачи значения |
+| `linkConditionExpression` | нет | Условие связи (выражение на языке 1С), например `НЕ Город = Значение(Справочник.СтруктурныеЕдиницы.ПустаяСсылка)` |
+| `required` | нет | `true` — обязательная связь (внутреннее соединение); на выгрузках всегда `false` |
+| `parameterListAllowed` | нет | Допустим ли список значений (`true`/`false`) |
+
+Порядок: `sourceDataSet`, `destinationDataSet`, `sourceExpression`, `destinationExpression`, затем `parameter` / `linkConditionExpression` / `required`, последним `parameterListAllowed`. Проверено на выгрузках 2.11 (383 связи, из них 8 внутри `nestedSchema/schema`): только четыре обязательных элемента — 328; `+ required` — 39 (`false`); `+ parameter, parameterListAllowed` — 15; `+ linkConditionExpression` — 1 (And `DataProcessors/Анд_ПанельБыстрогоЗапуска_ResourceManager`). Взаимный порядок `parameter`, `linkConditionExpression`, `required` не встречен (в одной связи вместе не бывают).
+
+---
+
+
+_Источник: 1c-dcs-spec.md → 2. Общая структура DataCompositionSchema_
+
+## 2. Общая структура DataCompositionSchema
+
+Элементы верхнего уровня (порядок фиксирован):
+
+```
+DataCompositionSchema
+├── dataSource*              — источники данных (раздел 3)
+├── dataSet*                 — наборы данных (раздел 4)
+├── dataSetLink*             — связи между наборами (раздел 5)
+├── calculatedField*         — вычисляемые поля (раздел 6)
+├── totalField*              — итоговые поля (раздел 7)
+├── parameter*               — параметры схемы (раздел 8)
+├── template*                — макеты областей (раздел 9)
+├── fieldTemplate*           — привязки макетов к полям (раздел 10.1)
+├── groupTemplate*           — привязки макетов группировок (раздел 10)
+├── groupHeaderTemplate*     — привязки макетов заголовков группировок (раздел 10)
+├── totalFieldsTemplate*     — макеты пересечения двух группировок (раздел 10.2)
+├── nestedSchema*            — вложенные схемы (раздел 10.3)
+├── settingsVariant*         — варианты настроек (раздел 11)
+```
+
+`*` — 0..N элементов.
+
+> Порядок `fieldTemplate`, `groupHeaderTemplate`, `totalFieldsTemplate`, `nestedSchema` проверен на выгрузках 2.11 (508 схем; противоречий порядку нет). `nestedSchema` в одной схеме с макетами (`template`, `*Template`) не встретилась — подтверждено только «после `parameter`, перед `settingsVariant`».
+
+Минимальная DCS содержит: 1 dataSource + 1 dataSet + 1 settingsVariant.
+
+---

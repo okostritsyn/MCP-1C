@@ -40,7 +40,9 @@ SEVERITY_ICON = {"Error": "❌", "Warning": "⚠️", "Information": "ℹ️", "
 # Проверки по стандартам разработки 1С, которых нет в BSL Language Server.
 # (регулярное выражение, код, сообщение с рекомендацией)
 STANDARD_CHECKS: List[Tuple[re.Pattern, str, str]] = [
-    (re.compile(r'\.ПолучитьОбъект\(\s*\)\s*\.\s*[А-Яа-яЁёA-Za-z_]', re.IGNORECASE),
+    # Только чтение реквизита: ПолучитьОбъект().Реквизит. Вызов метода объекта (.Записать(), .Удалить() ...) -
+    # корректное использование: объект открывается для записи
+    (re.compile(r'\.ПолучитьОбъект\s*\(\s*\)\s*\.\s*[А-Яа-яЁёA-Za-z_]\w*(?!\w|\s*\()', re.IGNORECASE),
      "GetObjectForAttribute",
      "Объект читается целиком ради одного реквизита. Используйте ОбщегоНазначения.ЗначениеРеквизитаОбъекта"
      "(Ссылка, \"Реквизит\") / ЗначенияРеквизитовОбъекта() или запрос (БСП)."),
@@ -64,7 +66,7 @@ def _convert_host_path_to_container(host_path: str) -> str:
 
     Примеры:
         YOUR_PATH/Проект/file.bsl -> /workspaces/Проект/file.bsl
-        ./projects/1c/Проект/file.bsl -> /workspaces/Проект/file.bsl
+        ./projects/Проект/file.bsl -> /workspaces/Проект/file.bsl
         /workspaces/Проект/file.bsl -> /workspaces/Проект/file.bsl (уже контейнерный путь)
 
     Примечание: Пути монтирования настраиваются через переменную окружения
@@ -90,7 +92,8 @@ def _convert_host_path_to_container(host_path: str) -> str:
         for mapping in WORKSPACES_MOUNT_PATHS.split(","):
             mapping = mapping.strip()
             if ":" in mapping:
-                host_prefix, container_prefix = mapping.split(":", 1)
+                # По последнему «:» - в пути хоста Windows есть буква диска (D:/1C/Projects:/workspaces)
+                host_prefix, container_prefix = mapping.rsplit(":", 1)
                 host_prefix = host_prefix.strip().replace("\\", "/")
                 container_prefix = container_prefix.strip()
                 mount_mappings.append((host_prefix, container_prefix))
@@ -98,7 +101,6 @@ def _convert_host_path_to_container(host_path: str) -> str:
     # Если переменная не задана, пробуем определить автоматически
     if not mount_mappings:
         common_mounts = [
-            ("./projects/1c", "/workspaces"),
             ("./projects", "/workspaces"),
         ]
         for host_prefix, container_prefix in common_mounts:
@@ -107,12 +109,13 @@ def _convert_host_path_to_container(host_path: str) -> str:
                 mount_mappings.append((host_prefix, container_prefix))
                 break
 
-    # Применяем маппинги
-    for host_prefix, container_prefix in mount_mappings:
-        normalized_host_prefix = host_prefix.replace("\\", "/")
+    # Применяем маппинги: сначала более длинные префиксы (вложенные папки)
+    for host_prefix, container_prefix in sorted(mount_mappings, key=lambda m: -len(m[0])):
+        normalized_host_prefix = host_prefix.replace("\\", "/").rstrip("/")
 
-        # Проверяем совпадение (case-insensitive для Windows путей)
-        if normalized_path.lower().startswith(normalized_host_prefix.lower()):
+        # Совпадение до границы папки: /projects не совпадает с /projects2 (регистр не важен - пути Windows)
+        path_lower, prefix_lower = normalized_path.lower(), normalized_host_prefix.lower()
+        if path_lower == prefix_lower or path_lower.startswith(prefix_lower + "/"):
             relative_path = normalized_path[len(normalized_host_prefix):].lstrip("/")
             container_path = container_prefix.rstrip("/") + "/" + relative_path
             logger.info(f"Конвертация пути: {host_path} -> {container_path}")
@@ -210,11 +213,54 @@ def _analyze_source(code: str, file_name: str = "Module.bsl") -> List[Dict[str, 
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+def _code_only_lines(code: str) -> List[str]:
+    """Строки кода без комментариев и содержимого литералов: «"…"» (с удвоенными кавычками и продолжением
+    на следующих строках через «|»), «'…'» (даты) - заменены пробелами, колонки не сдвигаются.
+    Так «//» в "http://..." не обрезает строку, а Сообщить() в тексте запроса или подсказке - не вызов."""
+    result, in_string = [], False
+    for line in code.splitlines():
+        if in_string:
+            stripped = line.lstrip()
+            if stripped.startswith("//"):  # закомментированная строка внутри многострочного литерала
+                result.append("")
+                continue
+            if stripped and not stripped.startswith("|"):  # продолжения нет - литерал не закрыт, дальше код
+                in_string = False
+        out, i, n = [], 0, len(line)
+        while i < n:
+            ch = line[i]
+            if in_string:
+                if ch == '"':
+                    if i + 1 < n and line[i + 1] == '"':  # "" - кавычка внутри строки
+                        out.append("  ")
+                        i += 2
+                        continue
+                    in_string = False
+                    out.append(ch)
+                else:
+                    out.append(" ")
+            elif ch == '"':
+                in_string = True
+                out.append(ch)
+            elif ch == "'":
+                end = line.find("'", i + 1)
+                end = n - 1 if end < 0 else end
+                out.append("'" + " " * (end - i - 1) + ("'" if end > i else ""))
+                i = end + 1
+                continue
+            elif line.startswith("//", i):
+                break
+            else:
+                out.append(ch)
+            i += 1
+        result.append("".join(out))
+    return result
+
+
 def _check_standards(code: str) -> List[Dict[str, Any]]:
-    """Проверки по стандартам 1С, которых нет в BSL Language Server (без учёта комментариев)."""
+    """Проверки по стандартам 1С, которых нет в BSL Language Server (без комментариев и текста литералов)."""
     diagnostics = []
-    for line_no, line in enumerate(code.splitlines(), 1):
-        code_part = line.split("//", 1)[0]
+    for line_no, code_part in enumerate(_code_only_lines(code), 1):
         if not code_part.strip():
             continue
         for pattern, rule_code, message in STANDARD_CHECKS:

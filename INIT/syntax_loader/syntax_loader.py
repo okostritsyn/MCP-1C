@@ -183,9 +183,26 @@ def process_json(uploaded_file, force_reindex: bool = False):
     try:
         import json
 
+        # Сначала читаем и проверяем structure.json и сервисы: коллекция пересоздаётся (старая удаляется)
+        # только когда загружать точно есть что - битый файл не должен оставлять её пустой
+        st.info("📖 Загрузка structure.json ...")
+        data = json.load(uploaded_file)
+
+        # Преобразуем структуру к плоскому виду перед индексацией
+        prepared = flatten_structure_for_indexing(data)
+        total = sum(len(prepared[k]) for k in ("global_functions", "object_methods", "object_properties"))
+        if not total:
+            st.error("❌ В structure.json нет ни функций, ни методов, ни свойств - коллекция не изменена")
+            return
+        st.success(f"✅ Распарсено:")
+        st.write(f"- Глобальных функций: {len(prepared['global_functions'])}")
+        st.write(f"- Методов объектов: {len(prepared['object_methods'])}")
+        st.write(f"- Свойств объектов: {len(prepared['object_properties'])}")
+
         # Подключение к Qdrant
         st.info("🔌 Подключение к Qdrant...")
         qdrant_client = QdrantClient(host=config.QDRANT_HOST, port=config.QDRANT_PORT)
+        qdrant_client.get_collections()  # Qdrant недоступен - ошибка до удаления коллекции
 
         # Получаем размер вектора
         st.info("🔍 Проверка сервиса эмбеддингов...")
@@ -193,20 +210,9 @@ def process_json(uploaded_file, force_reindex: bool = False):
         vector_size = len(test_emb)
         st.success(f"✅ Размер вектора: {vector_size}")
 
-        # Создание коллекции
+        # Пересоздание коллекции: полная перезагрузка с нуля
         st.info("🗃️ Создание коллекции...")
         create_syntax_collection(qdrant_client, config.COLLECTION_SYNTAX, vector_size)
-
-        # Загрузка готового JSON
-        st.info("📖 Загрузка structure.json ...")
-        data = json.load(uploaded_file)
-
-        # Преобразуем структуру к плоскому виду перед индексацией
-        prepared = flatten_structure_for_indexing(data)
-        st.success(f"✅ Распарсено:")
-        st.write(f"- Глобальных функций: {len(prepared['global_functions'])}")
-        st.write(f"- Методов объектов: {len(prepared['object_methods'])}")
-        st.write(f"- Свойств объектов: {len(prepared['object_properties'])}")
 
         # Индексация
         st.info("🚀 Индексация в Qdrant...")

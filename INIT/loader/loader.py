@@ -18,7 +18,6 @@ import json
 import csv
 import requests
 import re
-import numpy as np
 import pandas as pd
 from pathlib import Path
 from qdrant_client import QdrantClient
@@ -54,6 +53,35 @@ from config import (
     COLLECTION_OBJECTS, COLLECTION_MODULES, COLLECTION_CHUNKS, COLLECTION_PROCEDURES,
     CHUNK_SIZE, MIN_LINES_FOR_CHUNKING
 )
+from rag_extras import (
+    ensure_payload_indexes, procedure_comment, procedure_embedding_text, read_build_info, write_index_meta, now_utc,
+    PROC_EMBED_MAX_CHARS, CHUNK_WINDOW_OVERLAP, code_windows, window_embedding_text
+)
+from token_windows import fetch_tokenization, plan_items
+from help_indexer import load_help, COLLECTION_HELP
+
+
+def load_help_step(client, parsed_dir: Path, max_retries: int = 3, base_timeout: int = 180) -> Dict:
+    """Этап 5Б: справка из help.json -> 1c_help (инкрементально по страницам) + сведения в 1c_meta.
+    Ошибка справки не прерывает загрузку конфигурации."""
+    try:
+        bar = st.progress(0.0)
+        stats = load_help(
+            client, parsed_dir,
+            lambda texts: get_embeddings(texts, max_retries=max_retries, base_timeout=base_timeout),
+            log=lambda m: (st.info(m), logger.info(m)),
+            progress=lambda done, total: bar.progress(min(done / max(total, 1), 1.0)))
+        write_index_meta(client, {
+            "help_pages": stats.get("pages", 0),
+            "help_languages": ", ".join(stats.get("languages", [])) if stats.get("pages") else "",
+            "help_default_language": stats.get("default_language") or None,
+            "help_loaded_at": now_utc(),
+        })
+        return stats
+    except Exception as e:
+        st.warning(f"⚠️ Справка ({COLLECTION_HELP}) не загружена: {e}")
+        logger.exception("help load failed")
+        return {}
 
 # Checkpoint файл
 CHECKPOINT_FILE = Path("temp_extracted/.checkpoint.json")
@@ -627,7 +655,36 @@ def wait_for_embedding_service(max_wait: int = EMBEDDING_SERVICE_WAIT_SECONDS) -
     return False
 
 
-def get_embeddings(texts: List[str], task: str = "retrieval.passage", 
+EMBEDDING_QUEUE_WAIT_SECONDS = int(os.getenv("EMBEDDING_QUEUE_WAIT_SECONDS", "3600"))
+
+
+def wait_for_embedding_queue(max_wait: int = EMBEDDING_QUEUE_WAIT_SECONDS) -> bool:
+    """Е1: после таймаута запроса - ждать, пока сервис досчитает очередь (/health -> queue). Расчёт брошенного
+    запроса не прерывается и попадает в кеш сервиса: повтор после этого берёт результат из кеша, а не ставит
+    тот же батч в очередь второй раз. True - очередь пуста; False - сервис без поля queue (старая версия) или
+    не дождались."""
+    message = st.empty()
+    deadline = time.time() + max_wait
+    try:
+        while time.time() < deadline:
+            try:
+                queue = requests.get(f"{EMBEDDING_SERVICE_URL}/health", timeout=10).json().get("queue")
+            except Exception:
+                queue = {}
+            if queue is None:
+                return False
+            if queue and not queue.get("waiting_requests") and not queue.get("encoding_texts"):
+                return True
+            if queue:
+                message.info(f"⏳ Сервис эмбеддингов досчитывает очередь (в работе {queue.get('encoding_texts')} "
+                             f"текстов {queue.get('busy_seconds')}с, ждут {queue.get('waiting_texts')}), повтор - после")
+            time.sleep(15)
+        return False
+    finally:
+        message.empty()
+
+
+def get_embeddings(texts: List[str], task: str = "retrieval.passage",
                    max_retries: int = 3, base_timeout: int = 180) -> List[List[float]]:
     """
     Получение эмбеддингов с увеличенным таймаутом и retry логикой
@@ -672,9 +729,11 @@ def get_embeddings(texts: List[str], task: str = "retrieval.passage",
                 raise
             except requests.exceptions.ReadTimeout as e:
                 if attempt < max_retries - 1:
-                    wait_time = (attempt + 1) * 30
-                    st.warning(f"⏱️ Таймаут эмбеддингов ({attempt + 1}/{max_retries}). Повтор через {wait_time}с...")
-                    time.sleep(wait_time)
+                    # Е1: сервис продолжает считать брошенный запрос - повтор только когда очередь пуста
+                    # (результат уже в кеше сервиса); старая версия сервиса без очереди - пауза, как раньше
+                    st.warning(f"⏱️ Таймаут эмбеддингов ({attempt + 1}/{max_retries}). Повтор после очереди сервиса...")
+                    if not wait_for_embedding_queue():
+                        time.sleep((attempt + 1) * 30)
                 else:
                     raise
             except requests.HTTPError as e:
@@ -786,13 +845,25 @@ class EmbeddingBatcher:
         if verbose:
             st.info(f"📦 Обработка {len(self.texts)} текстов в {total_batches} батчах (размер батча: {self.batch_size})")
 
+        # Живая строка прогресса в UI (обновляется на месте, не засоряет страницу).
+        # Вызовы st.* здесь также дают Streamlit остановить этот запуск при rerun -
+        # иначе после переподключения браузера старый запуск шёл параллельно с новым.
+        live_status = st.empty()
+        process_start_time = time.time()
+        last_batch_info = ""
+        recent_batch_times: List[float] = []
+
         for batch_idx in range(total_batches):
             start_idx = batch_idx * self.batch_size
             end_idx = min(start_idx + self.batch_size, len(self.texts))
-            
+
             batch_texts = self.texts[start_idx:end_idx]
             batch_start_time = time.time()
-            
+
+            live_status.info(
+                f"🧠 Эмбеддинги: батч {batch_idx + 1}/{total_batches} "
+                f"({start_idx}/{len(self.texts)} текстов){last_batch_info}"
+            )
             if verbose:
                 st.write(f"⏳ Обработка батча {batch_idx + 1}/{total_batches} ({len(batch_texts)} текстов)...")
 
@@ -807,10 +878,22 @@ class EmbeddingBatcher:
             if verbose:
                 st.success(f"✅ Батч {batch_idx + 1}/{total_batches} обработан за {batch_time:.1f}с")
 
+            # ETA по последним батчам: батчи из кэша сервиса (после продолжения) идут за секунды
+            recent_batch_times = (recent_batch_times + [batch_time])[-5:]
+            avg = sum(recent_batch_times) / len(recent_batch_times)
+            eta_min = avg * (total_batches - batch_idx - 1) / 60
+            last_batch_info = (
+                f" · предыдущий батч {batch_time:.0f} с · осталось ~{eta_min:.0f} мин"
+            )
+
             # Прогресс
             if progress_callback:
                 progress_callback(end_idx, len(self.texts))
-        
+
+        live_status.success(
+            f"✅ Эмбеддинги: {len(self.texts)} текстов в {total_batches} батчах "
+            f"за {(time.time() - process_start_time) / 60:.1f} мин"
+        )
         return all_embeddings
     
     def get_embeddings_by_meta(self, embeddings: List[List[float]], 
@@ -869,151 +952,93 @@ def extract_module_context(code: str, max_lines: int = 50) -> str:
     return '\n'.join(context_lines) if context_lines else ''
 
 
-def chunk_by_procedures(code: str, parsed_items: Dict, max_chunk_lines: int = 500, 
+def plan_token_cuts(obj_type: str, obj_name: str, module_name: str, code: str, parsed: Dict) -> bool:
+    """Нарезка по токенам модели (A2): у процедур - 'embed_end' (символов кода в векторе процедуры) и
+    'token_windows' (окна хвоста), у модуля без процедур - parsed['module_token_windows'].
+    Один запрос /tokenize на модуль; False - сервис не дал токенов, chunk_by_procedures режет по символам."""
+    items = parsed.get('procedures', []) + parsed.get('functions', [])
+    base = f"{obj_type}.{obj_name}.{module_name}"
+    if items:
+        heads = [f"{base}.{it['name']}" for it in items]
+        codes = [it.get('full_code', '') or '' for it in items]
+    elif code.strip():
+        heads, codes = [base], [code]
+    else:
+        return True
+    tok = fetch_tokenization(EMBEDDING_SERVICE_URL, heads + codes)
+    if tok is None:
+        return False
+    plan = plan_items(tok, heads, codes, CHUNK_WINDOW_OVERLAP, whole=not items)
+    if not items:
+        parsed['module_token_windows'] = plan[0][1]
+        return True
+    for it, (end, windows) in zip(items, plan):
+        it['embed_end'] = end
+        it['token_windows'] = windows
+    return True
+
+
+def chunk_by_procedures(code: str, parsed_items: Dict, max_chunk_lines: int = 500,
                         overlap_lines: int = 50, max_context_lines: int = 50) -> List[Dict]:
     """
-    СЕМАНТИЧЕСКОЕ чанкование кода по процедурам/функциям.
-    
-    Стратегия:
-    1. Каждая процедура/функция = отдельный чанк
-    2. Длинные процедуры (>max_chunk_lines) разбиваются с overlap
-    3. Код вне процедур = отдельные чанки
-    4. К каждому чанку добавляется контекст модуля
-    
-    Args:
-        code: Полный код модуля
-        parsed_items: Словарь с ключами 'procedures' и 'functions' из modules_metadata.json
-        max_chunk_lines: Максимум строк в чанке процедуры
-        overlap_lines: Overlap для длинных процедур
-        max_context_lines: Размер контекста модуля (строки из начала)
-    
-    Returns:
-        Список чанков с метаданными
+    Фрагменты кода для 1c_code_chunks (5В-B): только то, чего нет в векторах процедур.
+
+    - Процедура не длиннее PROC_EMBED_MAX_CHARS - фрагментов нет (её целиком покрывает вектор в 1c_procedures).
+    - Длиннее - окна по хвосту (chunk_type "procedure_window"): ~CHUNK_WINDOW_CHARS символов с перекрытием
+      CHUNK_WINDOW_OVERLAP, границы по строкам, от конца «головы» процедуры до конца.
+    - Модуль без процедур - окна по всему коду (chunk_type "full").
+    Параметры max_chunk_lines / overlap_lines / max_context_lines оставлены для совместимости вызовов.
     """
-    lines = code.split('\n')
-    total_lines = len(lines)
     chunks = []
-    chunk_index = 0
-    
-    # Извлекаем контекст модуля (imports, переменные)
-    module_context = extract_module_context(code, max_context_lines)
-    
-    # Собираем все процедуры и функции в один список с позициями
-    all_items = []
-    
-    for proc in parsed_items.get('procedures', []):
-        all_items.append({
-            'type': 'Процедура',
-            'name': proc['name'],
-            'start_line': proc['start_line'],
-            'end_line': proc['end_line'],
-            'is_export': proc['is_export'],
-            'signature': proc['signature'],
-            'comments': proc.get('comments', ''),
-            'full_code': proc.get('full_code', ''),
-            'calls_to': proc.get('calls_to', [])
-        })
-    
-    for func in parsed_items.get('functions', []):
-        all_items.append({
-            'type': 'Функция',
-            'name': func['name'],
-            'start_line': func['start_line'],
-            'end_line': func['end_line'],
-            'is_export': func['is_export'],
-            'signature': func['signature'],
-            'comments': func.get('comments', ''),
-            'full_code': func.get('full_code', ''),
-            'calls_to': func.get('calls_to', [])
-        })
-    
-    # Сортируем по start_line
-    all_items.sort(key=lambda x: x['start_line'])
-    
-    # Обрабатываем каждую процедуру/функцию
-    for item in all_items:
-        proc_lines = item['end_line'] - item['start_line'] + 1
-        
-        # Если процедура короткая - один чанк
-        if proc_lines <= max_chunk_lines:
-            # Код БЕЗ контекста модуля (переменные не нужны)
-            chunk_code = item['full_code']
-            
+    items = ([dict(p, type=p.get('type', 'Процедура')) for p in parsed_items.get('procedures', [])]
+             + [dict(f, type=f.get('type', 'Функция')) for f in parsed_items.get('functions', [])])
+    items.sort(key=lambda x: x.get('start_line', 0))
+
+    for item in items:
+        proc_code = item.get('full_code', '') or ''
+        if 'token_windows' in item:  # нарезка по токенам (plan_token_cuts)
+            windows = item['token_windows']
+        elif len(proc_code) <= PROC_EMBED_MAX_CHARS:
+            continue
+        else:
+            windows = code_windows(proc_code, PROC_EMBED_MAX_CHARS - CHUNK_WINDOW_OVERLAP)
+        for part_index, (cs, ce) in enumerate(windows):
+            first_line = item['start_line'] + proc_code.count(chr(10), 0, cs)
+            text = proc_code[cs:ce]
             chunks.append({
-                "chunk_index": chunk_index,
-                "chunk_type": "procedure",
-                "start_line": item['start_line'],
-                "end_line": item['end_line'],
-                "code": chunk_code,
-                "context": module_context,
+                "chunk_type": "procedure_window",
+                "start_line": first_line,
+                "end_line": first_line + text.rstrip(chr(10)).count(chr(10)),
+                "code": text,
                 "procedure_name": item['name'],
                 "procedure_type": item['type'],
-                "procedure_signature": item['signature'],
-                "is_export": item['is_export'],
-                "comments": item['comments'],
-                "calls_to": item['calls_to'],
-                "is_partial": False
+                "procedure_signature": item.get('signature', ''),
+                "is_export": item.get('is_export', False),
+                "is_partial": True,
+                "part_index": part_index,
+                "total_parts": len(windows),
             })
-            chunk_index += 1
-        else:
-            # Длинная процедура - разбиваем на части с overlap
-            proc_start = item['start_line'] - 1  # 0-based
-            proc_end = item['end_line']  # 1-based, exclusive при slice
-            
-            part_index = 0
-            current_pos = proc_start
-            
-            while current_pos < proc_end:
-                part_end = min(current_pos + max_chunk_lines, proc_end)
-                
-                part_code = '\n'.join(lines[current_pos:part_end])
-                
-                # Контекст модуля НЕ добавляем (переменные не нужны)
-                
-                chunks.append({
-                    "chunk_index": chunk_index,
-                    "chunk_type": "procedure_part",
-                    "start_line": current_pos + 1,
-                    "end_line": part_end,
-                    "code": part_code,
-                    "context": module_context if part_index == 0 else "",
-                    "procedure_name": item['name'],
-                    "procedure_type": item['type'],
-                    "procedure_signature": item['signature'],
-                    "is_export": item['is_export'],
-                    "is_partial": True,
-                    "part_index": part_index,
-                    "total_parts": 0  # Обновим после
-                })
-                chunk_index += 1
-                part_index += 1
-                
-                # Overlap для следующей части
-                current_pos = part_end - overlap_lines if part_end < proc_end else part_end
-            
-            # Обновляем total_parts
-            for i in range(len(chunks) - part_index, len(chunks)):
-                chunks[i]["total_parts"] = part_index
-    
-    # Если нет процедур вообще - весь код одним чанком
-    if not all_items:
-        chunks.append({
-            "chunk_index": 0,
-            "chunk_type": "full",
-            "start_line": 1,
-            "end_line": total_lines,
-            "code": code,
-            "context": "",
-            "procedure_name": None,
-            "procedure_type": None,
-            "is_export": False
-        })
-    
-    # Обновляем total_chunks
-    total_chunks = len(chunks)
-    for chunk in chunks:
-        chunk["total_chunks"] = total_chunks
-    
+
+    if not items and code.strip():
+        windows = parsed_items.get('module_token_windows') or code_windows(code, 0)
+        for part_index, (cs, ce) in enumerate(windows):
+            first_line = 1 + code.count(chr(10), 0, cs)
+            text = code[cs:ce]
+            chunks.append({
+                "chunk_type": "full",
+                "start_line": first_line,
+                "end_line": first_line + text.rstrip(chr(10)).count(chr(10)),
+                "code": text,
+                "procedure_name": None,
+                "procedure_type": None,
+                "is_export": False,
+                "part_index": part_index,
+                "total_parts": len(windows),
+            })
+
+    for i, chunk in enumerate(chunks):
+        chunk["chunk_index"] = i
+        chunk["total_chunks"] = len(chunks)
     return chunks
 
 
@@ -1153,7 +1178,27 @@ def create_structure_text(metadata: Dict) -> str:
         dim_type = dim.get('Тип', dim.get('type', ''))
         parts.append(f"Измерение {dim_name} ({dim_syn}): {dim_type}")
     
-    return " | ".join(parts) if parts else "Структура не определена"
+    # Поля и параметры СКД (отчёты, обработки с макетами компоновки)
+    for dcs in metadata.get('СКД', []):
+        names = [f.get('Имя', '') for f in dcs.get('Поля', [])][:60]
+        if names:
+            parts.append(f"Поля СКД {dcs.get('Макет', '')}: " + ", ".join(names))
+        params = [f.get('Имя', '') for f in dcs.get('Параметры', [])][:30]
+        if params:
+            parts.append("Параметры СКД: " + ", ".join(params))
+
+    # D8: без структуры - имя, синоним и комментарий вместо заглушки «Структура не определена»
+    # (заглушка одинакова у всех таких объектов и давала ложные совпадения в RRF)
+    return " | ".join(parts) if parts else _object_identity_text(metadata)
+
+
+def _object_identity_text(metadata: Dict) -> str:
+    obj_type = metadata.get('ТипОбъекта', '')
+    name = metadata.get('ИмяОбъекта', '')
+    synonym = metadata.get('Синоним', '') or name
+    comment = metadata.get('Комментарий', '')
+    text = f"{obj_type} {name}: {synonym}"
+    return f"{text}. {comment}" if comment else text
 
 
 def create_relationships_text(metadata: Dict) -> str:
@@ -1178,7 +1223,15 @@ def create_relationships_text(metadata: Dict) -> str:
     if register_records:
         parts.append("Движения регистров: " + ", ".join(register_records))
     
-    return " | ".join(parts) if parts else "Нет связей"
+
+    # Регламентные задания и подписки: обработчик и источники
+    if metadata.get('Обработчик'):
+        parts.append("Обработчик: " + metadata['Обработчик'])
+    if metadata.get('Источники'):
+        parts.append(f"Подписка на {metadata.get('Событие', 'событие')}: " + ", ".join(metadata['Источники']))
+
+    # D8: без связей - имя и синоним вместо заглушки «Нет связей»
+    return " | ".join(parts) if parts else _object_identity_text(metadata)
 
 
 def extract_all_types(metadata: Dict) -> List[str]:
@@ -1307,7 +1360,8 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
                     "relationships": VectorParams(size=vector_size, distance=Distance.COSINE)
                 },
                 optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=0  # Отключить индексацию во время загрузки
+                    indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
                 )
             )
             st.success(f"✅ Коллекция {COLLECTION_OBJECTS} пересоздана (5 векторов, индексация отключена)")
@@ -1324,7 +1378,8 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
                 "relationships": VectorParams(size=vector_size, distance=Distance.COSINE)
             },
             optimizers_config=OptimizersConfigDiff(
-                indexing_threshold=0  # Отключить индексацию во время загрузки
+                indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
             )
         )
         st.success(f"✅ Коллекция {COLLECTION_OBJECTS} создана (5 векторов, индексация отключена)")
@@ -1335,11 +1390,10 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
             client.delete_collection(COLLECTION_MODULES)
             client.create_collection(
                 collection_name=COLLECTION_MODULES,
-                vectors_config={
-                    "code": VectorParams(size=vector_size, distance=Distance.COSINE)
-                },
+                vectors_config={},  # без вектора: код и состав модуля для MCP, поиск - по процедурам и чанкам
                 optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=0  # Отключить индексацию во время загрузки
+                    indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
                 )
             )
             st.success(f"✅ Коллекция {COLLECTION_MODULES} пересоздана (индексация отключена)")
@@ -1348,11 +1402,10 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
     else:
         client.create_collection(
             collection_name=COLLECTION_MODULES,
-            vectors_config={
-                "code": VectorParams(size=vector_size, distance=Distance.COSINE)
-            },
+            vectors_config={},  # без вектора: код и состав модуля для MCP, поиск - по процедурам и чанкам
             optimizers_config=OptimizersConfigDiff(
-                indexing_threshold=0  # Отключить индексацию во время загрузки
+                indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
             )
         )
         st.success(f"✅ Коллекция {COLLECTION_MODULES} создана (индексация отключена)")
@@ -1367,7 +1420,8 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
                     "code": VectorParams(size=vector_size, distance=Distance.COSINE)
                 },
                 optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=0  # Отключить индексацию во время загрузки
+                    indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
                 )
             )
             st.success(f"✅ Коллекция {COLLECTION_CHUNKS} пересоздана (индексация отключена)")
@@ -1380,7 +1434,8 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
                 "code": VectorParams(size=vector_size, distance=Distance.COSINE)
             },
             optimizers_config=OptimizersConfigDiff(
-                indexing_threshold=0  # Отключить индексацию во время загрузки
+                indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
             )
         )
         st.success(f"✅ Коллекция {COLLECTION_CHUNKS} создана (индексация отключена)")
@@ -1395,7 +1450,8 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
                     "code": VectorParams(size=vector_size, distance=Distance.COSINE)
                 },
                 optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=0  # Отключить индексацию во время загрузки
+                    indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
                 )
             )
             st.success(f"✅ Коллекция {COLLECTION_PROCEDURES} пересоздана (индексация отключена)")
@@ -1408,10 +1464,38 @@ def create_collections(client: QdrantClient, vector_size: int = 768, incremental
                 "code": VectorParams(size=vector_size, distance=Distance.COSINE)
             },
             optimizers_config=OptimizersConfigDiff(
-                indexing_threshold=0  # Отключить индексацию во время загрузки
+                indexing_threshold=0,  # Отключить индексацию во время загрузки
+                    default_segment_number=2
             )
         )
         st.success(f"✅ Коллекция {COLLECTION_PROCEDURES} создана (индексация отключена)")
+
+
+INDEXING_THRESHOLD = 20000
+
+
+def restore_indexing(client: QdrantClient, log=None) -> List[str]:
+    """A7: коллекциям с отключённой индексацией (indexing_threshold == 0 - так их создаёт create_collections на время
+    загрузки) вернуть порог. Вызывается в начале и в конце любого запуска: лечит оборванные загрузки и коллекции,
+    созданные инкрементальной загрузкой. Ошибки не прерывают загрузку."""
+    restored = []
+    try:
+        names = [c.name for c in client.get_collections().collections]
+    except Exception as e:
+        logger.warning(f"restore_indexing: список коллекций: {e}")
+        return restored
+    for name in names:
+        try:
+            cfg = client.get_collection(name).config.optimizer_config
+            if cfg is not None and cfg.indexing_threshold == 0:
+                client.update_collection(collection_name=name, optimizers_config=OptimizersConfigDiff(
+                    indexing_threshold=INDEXING_THRESHOLD))
+                restored.append(name)
+        except Exception as e:
+            logger.warning(f"restore_indexing: {name}: {e}")
+    if restored:
+        (log or logger.info)(f"🔧 Индексация включена (indexing_threshold={INDEXING_THRESHOLD}): {', '.join(restored)}")
+    return restored
 
 
 def load_modules_metadata(metadata_dir: Path) -> Optional[Dict]:
@@ -1567,7 +1651,7 @@ def process_object_modules(
                 proc_code = '\n'.join(proc_code_lines)
                 
                 # Создаем signature из name и params
-                params_str = ', '.join(proc.get('params', []))
+                params_str = ', '.join(proc.get('params_decl') or proc.get('params', []))  # со значениями по умолчанию
                 signature = f"{proc['name']}({params_str})"
                 
                 parsed['procedures'].append({
@@ -1578,9 +1662,10 @@ def process_object_modules(
                     'start_line': start_line,
                     'end_line': end_line,
                     'signature': signature,
-                    'comments': '',  # Комментарии уже включены в start_line
+                    'comments': procedure_comment(lines, start_line),  # Г2: шапка // (входит в start_line)
                     'full_code': proc_code,
-                    'calls_to': proc.get('calls_to', [])  # Берем из JSON, если есть
+                    'calls_to': proc.get('calls_to', []),  # Берем из JSON, если есть
+                    'sql_calls': proc.get('sql_calls', [])
                 })
             
             # Обрабатываем функции
@@ -1593,7 +1678,7 @@ def process_object_modules(
                 func_code = '\n'.join(func_code_lines)
                 
                 # Создаем signature из name и params
-                params_str = ', '.join(func.get('params', []))
+                params_str = ', '.join(func.get('params_decl') or func.get('params', []))  # со значениями по умолчанию
                 signature = f"{func['name']}({params_str})"
                 
                 parsed['functions'].append({
@@ -1604,11 +1689,15 @@ def process_object_modules(
                     'start_line': start_line,
                     'end_line': end_line,
                     'signature': signature,
-                    'comments': '',  # Комментарии уже включены в start_line
+                    'comments': procedure_comment(lines, start_line),  # Г2: шапка // (входит в start_line)
                     'full_code': func_code,
-                    'calls_to': func.get('calls_to', [])  # Берем из JSON, если есть
+                    'calls_to': func.get('calls_to', []),  # Берем из JSON, если есть
+                    'sql_calls': func.get('sql_calls', [])
                 })
             
+            # Сколько кода идёт в вектор процедуры и окна хвостов - по токенам модели (A2); без /tokenize - по символам
+            plan_token_cuts(obj_type, obj_name, module_display_name, module_code, parsed)
+
             # Семантическое чанкование с настраиваемыми параметрами
             code_chunks = chunk_by_procedures(module_code, parsed, max_chunk_lines, overlap_lines, max_context_lines)
             
@@ -1801,17 +1890,15 @@ def process_objects_chunk_streaming(
         for mod in mod_data.get('modules', []):
             module_key = f"{obj_key}.{mod['module_name']}"
             module_id = generate_deterministic_id(module_key)
+            if mod.get('skip_vectors'):
+                # Модуль не изменился: точки модуля, чанков и процедур в Qdrant остаются как есть
+                modules_info.append({"type": mod['module_type'], "name": mod['module_name'],
+                                     "module_id": module_id, "lines": mod['lines_count']})
+                continue
             module_content_hash = calculate_module_hash(mod)
-            
-            # Получаем эмбеддинги чанков
+
+            # Индексы эмбеддингов чанков модуля
             chunk_indices = chunk_embedding_indices.get(module_key, [])
-            chunk_embeddings = [all_embeddings[i] for i in chunk_indices if i is not None]
-            
-            # Эмбеддинг модуля (среднее по чанкам)
-            if chunk_embeddings:
-                module_embedding = np.mean(chunk_embeddings, axis=0).tolist()
-            else:
-                module_embedding = [0.0] * vector_size
             
             # Создаем точки для чанков (пропускаем preamble/gap/epilogue)
             skipped_chunk_types = {'preamble', 'gap', 'epilogue'}
@@ -1909,6 +1996,7 @@ def process_objects_chunk_streaming(
                         "full_code": proc.get('full_code', ''),
                         "comments": proc.get('comments', ''),
                         "calls_to": proc.get('calls_to', []),
+                        "sql_calls": proc.get('sql_calls', []),
                         "content_hash": procedure_content_hash,
                         "last_updated": current_timestamp
                     }
@@ -1917,7 +2005,7 @@ def process_objects_chunk_streaming(
             # Создаем точку модуля
             modules_points.append(PointStruct(
                 id=module_id,
-                vector={"code": module_embedding},
+                vector={},  # 1c_modules_full - хранилище кода, без вектора
                 payload={
                     "object_type": obj_type,
                     "object_name": obj_name,
@@ -1926,6 +2014,8 @@ def process_objects_chunk_streaming(
                     "module_name": mod['module_name'],
                     "file_path": mod['file_path'],
                     "lines_count": mod['lines_count'],
+                    # Полный текст модуля: Перем, код вне процедур, номера строк как в файле (этап C1)
+                    "code": mod['code'],
                     "export_methods": [p['name'] for p in mod['parsed'].get('procedures', []) if p.get('is_export')] + 
                                     [f['name'] for f in mod['parsed'].get('functions', []) if f.get('is_export')],
                     "has_server_code": '&НаСервере' in mod['code'] or '&AtServer' in mod['code'],
@@ -1942,6 +2032,7 @@ def process_objects_chunk_streaming(
                             "start_line": p["start_line"],
                             "end_line": p["end_line"],
                             "calls_to": p.get("calls_to", []),
+                            "sql_calls": p.get("sql_calls", []),
                             "comments": p.get("comments", "")
                         }
                         for p in mod['parsed'].get('procedures', [])
@@ -1956,6 +2047,7 @@ def process_objects_chunk_streaming(
                             "start_line": f["start_line"],
                             "end_line": f["end_line"],
                             "calls_to": f.get("calls_to", []),
+                            "sql_calls": f.get("sql_calls", []),
                             "comments": f.get("comments", "")
                         }
                         for f in mod['parsed'].get('functions', [])
@@ -2027,6 +2119,18 @@ def process_objects_chunk_streaming(
                         "standard_attributes": standard_attributes,
                         "attributes": attributes,
                         "tabular_sections": tabular_sections,
+                        # Значения перечисления в порядке выгрузки: индекс в списке = _EnumOrder в базе
+                        "enum_values": metadata.get('Значения', metadata.get('enum_values', [])),
+                        # Этап D: реквизиты форм, СКД, регл. задания и подписки
+                        "form_attributes": metadata.get('РеквизитыФорм', []),
+                        # Этап 5: структура форм (события, элементы, команды, реквизиты), формы по умолчанию
+                        "form_structures": metadata.get('СтруктураФорм', []),
+                        "default_forms": metadata.get('ФормыПоУмолчанию', {}),
+                        "dcs": metadata.get('СКД', []),
+                        "handler": metadata.get('Обработчик', ''),
+                        "sources": metadata.get('Источники', []),
+                        "event": metadata.get('Событие', ''),
+                        "properties": metadata.get('Свойства', {}),
                         "register_info": {
                             "periodicity": periodicity,
                             "write_mode": write_mode,
@@ -2113,7 +2217,9 @@ def process_objects_chunk_with_embeddings(
     embedding_batch_size: int,
     max_retries: int,
     base_timeout: int,
-    show_progress: bool = True
+    show_progress: bool = True,
+    before_write=None,
+    written: Optional[Dict] = None,
 ) -> Tuple[int, int, int, int, int]:
     """
     Обработка чанка объектов с генерацией эмбеддингов и загрузкой в Qdrant.
@@ -2140,7 +2246,11 @@ def process_objects_chunk_with_embeddings(
         max_retries: Максимальное количество повторных попыток
         base_timeout: Базовый таймаут для запросов
         show_progress: Показывать ли детальный прогресс
-    
+        before_write: вызывается перед первой записью в Qdrant (A3: полная загрузка пересоздаёт коллекции
+            только после успешных эмбеддингов первого чанка)
+        written: A8 - сюда собираются id записанных модулей ("modules") и id построенных точек окон / процедур
+            по module_id ("children": {module_id: set(id)}), чтобы после записи удалить лишь устаревшие точки
+
     Returns:
         Tuple[objects, modules, chunks, procedures, reused_embeddings]: Количество загруженных точек и переиспользованных эмбеддингов
     """
@@ -2189,19 +2299,23 @@ def process_objects_chunk_with_embeddings(
     for obj_data in objects_chunk:
         obj_key = f"{obj_data['obj_type']}.{obj_data['obj_name']}"
         mod_data = modules_data.get(obj_key, {})
-        
+
         for mod in mod_data.get('modules', []):
             module_key = f"{obj_key}.{mod['module_name']}"
-            
-            # Сначала собираем эмбеддинги для процедур
+            if mod.get('skip_vectors'):
+                continue  # модуль не изменился (изменились только метаданные объекта)
+
+# Сначала собираем эмбеддинги для процедур
             proc_indices = []
             for proc in mod['parsed'].get('procedures', []):
-                proc_idx = batcher.add(proc.get('full_code', ''), {'type': 'procedure', 'module_key': module_key, 'proc_name': proc['name']})
+                proc_idx = batcher.add(procedure_embedding_text(obj_data['obj_type'], obj_data['obj_name'], mod['module_name'], proc),
+                                       {'type': 'procedure', 'module_key': module_key, 'proc_name': proc['name']})
                 proc_indices.append(proc_idx)
                 procedure_name_to_emb_idx[(module_key, proc['name'])] = proc_idx
             
             for func in mod['parsed'].get('functions', []):
-                func_idx = batcher.add(func.get('full_code', ''), {'type': 'function', 'module_key': module_key, 'func_name': func['name']})
+                func_idx = batcher.add(procedure_embedding_text(obj_data['obj_type'], obj_data['obj_name'], mod['module_name'], func),
+                                       {'type': 'function', 'module_key': module_key, 'func_name': func['name']})
                 proc_indices.append(func_idx)
                 procedure_name_to_emb_idx[(module_key, func['name'])] = func_idx
             
@@ -2231,7 +2345,7 @@ def process_objects_chunk_with_embeddings(
                         continue
                 
                 # Для остальных чанков генерируем новый эмбеддинг
-                chunk_idx = batcher.add(chunk['code'], {'type': 'chunk', 'module_key': module_key})
+                chunk_idx = batcher.add(window_embedding_text(obj_data['obj_type'], obj_data['obj_name'], mod['module_name'], proc_name, chunk['code']), {'type': 'chunk', 'module_key': module_key})
                 chunk_indices.append(chunk_idx)
             
             chunk_embedding_indices[module_key] = chunk_indices
@@ -2281,17 +2395,15 @@ def process_objects_chunk_with_embeddings(
         for mod in mod_data.get('modules', []):
             module_key = f"{obj_key}.{mod['module_name']}"
             module_id = generate_deterministic_id(module_key)
+            if mod.get('skip_vectors'):
+                # Модуль не изменился: точки модуля, чанков и процедур в Qdrant остаются как есть
+                modules_info.append({"type": mod['module_type'], "name": mod['module_name'],
+                                     "module_id": module_id, "lines": mod['lines_count']})
+                continue
             module_content_hash = calculate_module_hash(mod)
-            
-            # Получаем эмбеддинги чанков
+
+            # Индексы эмбеддингов чанков модуля
             chunk_indices = chunk_embedding_indices.get(module_key, [])
-            chunk_embeddings = [all_embeddings[i] for i in chunk_indices if i is not None]
-            
-            # Эмбеддинг модуля (среднее по чанкам)
-            if chunk_embeddings:
-                module_embedding = np.mean(chunk_embeddings, axis=0).tolist()
-            else:
-                module_embedding = [0.0] * vector_size
             
             # Создаем точки для чанков (пропускаем preamble/gap/epilogue)
             skipped_chunk_types = {'preamble', 'gap', 'epilogue'}
@@ -2314,12 +2426,14 @@ def process_objects_chunk_with_embeddings(
                 # Находим процедуры/функции в чанке
                 proc_in_chunk = []
                 for proc in mod['parsed'].get('procedures', []):
-                    if chunk.get('start_line', 0) <= proc.get('start_line', 0) <= chunk.get('end_line', 0):
+                    if (proc.get('name') == chunk.get('procedure_name') if chunk.get('procedure_name') else
+                            chunk.get('start_line', 0) <= proc.get('start_line', 0) <= chunk.get('end_line', 0)):
                         proc_in_chunk.append(proc)
                 
                 func_in_chunk = []
                 for func in mod['parsed'].get('functions', []):
-                    if chunk.get('start_line', 0) <= func.get('start_line', 0) <= chunk.get('end_line', 0):
+                    if (func.get('name') == chunk.get('procedure_name') if chunk.get('procedure_name') else
+                            chunk.get('start_line', 0) <= func.get('start_line', 0) <= chunk.get('end_line', 0)):
                         func_in_chunk.append(func)
                 
                 chunk_content_hash = calculate_content_hash(chunk.get('code', ''))
@@ -2340,6 +2454,12 @@ def process_objects_chunk_with_embeddings(
                         "code": chunk.get('code', ''),
                         "chunk_type": chunk.get('chunk_type', 'unknown'),
                         "procedure_name": chunk.get('procedure_name'),
+                        # Г1: ключ для group_by - окна одной процедуры (у "full" - модуля) в одну группу;
+                        # совпадает с ключом точки процедуры в 1c_procedures
+                        "procedure_key": (f"{module_key}.{chunk['procedure_name']}"
+                                          if chunk.get('procedure_name') else module_key),
+                        "part_index": chunk.get('part_index'),
+                        "total_parts": chunk.get('total_parts'),
                         "procedures_in_chunk": [
                             {
                                 "name": p["name"],
@@ -2389,6 +2509,7 @@ def process_objects_chunk_with_embeddings(
                         "full_code": proc.get('full_code', ''),
                         "comments": proc.get('comments', ''),
                         "calls_to": proc.get('calls_to', []),
+                        "sql_calls": proc.get('sql_calls', []),
                         "content_hash": procedure_content_hash,
                         "last_updated": current_timestamp
                     }
@@ -2397,7 +2518,7 @@ def process_objects_chunk_with_embeddings(
             # Создаем точку модуля
             modules_points.append(PointStruct(
                 id=module_id,
-                vector={"code": module_embedding},
+                vector={},  # 1c_modules_full - хранилище кода, без вектора
                 payload={
                     "object_type": obj_type,
                     "object_name": obj_name,
@@ -2406,6 +2527,8 @@ def process_objects_chunk_with_embeddings(
                     "module_name": mod['module_name'],
                     "file_path": mod['file_path'],
                     "lines_count": mod['lines_count'],
+                    # Полный текст модуля: Перем, код вне процедур, номера строк как в файле (этап C1)
+                    "code": mod['code'],
                     "export_methods": [p['name'] for p in mod['parsed'].get('procedures', []) if p.get('is_export')] + 
                                     [f['name'] for f in mod['parsed'].get('functions', []) if f.get('is_export')],
                     "has_server_code": '&НаСервере' in mod['code'] or '&AtServer' in mod['code'],
@@ -2422,6 +2545,7 @@ def process_objects_chunk_with_embeddings(
                             "start_line": p["start_line"],
                             "end_line": p["end_line"],
                             "calls_to": p.get("calls_to", []),
+                            "sql_calls": p.get("sql_calls", []),
                             "comments": p.get("comments", "")
                         }
                         for p in mod['parsed'].get('procedures', [])
@@ -2436,6 +2560,7 @@ def process_objects_chunk_with_embeddings(
                             "start_line": f["start_line"],
                             "end_line": f["end_line"],
                             "calls_to": f.get("calls_to", []),
+                            "sql_calls": f.get("sql_calls", []),
                             "comments": f.get("comments", "")
                         }
                         for f in mod['parsed'].get('functions', [])
@@ -2507,6 +2632,18 @@ def process_objects_chunk_with_embeddings(
                         "standard_attributes": standard_attributes,
                         "attributes": attributes,
                         "tabular_sections": tabular_sections,
+                        # Значения перечисления в порядке выгрузки: индекс в списке = _EnumOrder в базе
+                        "enum_values": metadata.get('Значения', metadata.get('enum_values', [])),
+                        # Этап D: реквизиты форм, СКД, регл. задания и подписки
+                        "form_attributes": metadata.get('РеквизитыФорм', []),
+                        # Этап 5: структура форм (события, элементы, команды, реквизиты), формы по умолчанию
+                        "form_structures": metadata.get('СтруктураФорм', []),
+                        "default_forms": metadata.get('ФормыПоУмолчанию', {}),
+                        "dcs": metadata.get('СКД', []),
+                        "handler": metadata.get('Обработчик', ''),
+                        "sources": metadata.get('Источники', []),
+                        "event": metadata.get('Событие', ''),
+                        "properties": metadata.get('Свойства', {}),
                         "register_info": {
                             "periodicity": periodicity,
                             "write_mode": write_mode,
@@ -2542,7 +2679,14 @@ def process_objects_chunk_with_embeddings(
     
     # Таймер загрузки в Qdrant
     qdrant_start_time = time.time()
-    
+
+    if before_write is not None:
+        before_write()
+    if written is not None:
+        # Окна и процедуры - все построенные id: при неудачном батче старые точки с теми же id остаются
+        for pt in chunks_points + procedures_points:
+            written.setdefault("children", {}).setdefault(pt.payload.get("module_id"), set()).add(pt.id)
+
     # Загружаем объекты
     if objects_points:
         for i in range(0, len(objects_points), upload_batch_size):
@@ -2560,6 +2704,8 @@ def process_objects_chunk_with_embeddings(
             batch = modules_points[i:i + upload_batch_size]
             if upsert_with_retry(client, COLLECTION_MODULES, batch):
                 uploaded_counts[1] += len(batch)
+                if written is not None:
+                    written.setdefault("modules", set()).update(pt.id for pt in batch)
     
     # Загружаем чанки
     if chunks_points:
@@ -2739,7 +2885,9 @@ def process_uploaded_data(
     
     if not csv_file.exists():
         st.error("❌ Файл objects.csv не найден")
-        return
+        st.session_state.loading_started = False
+        st.session_state.loading_params = None
+        st.stop()
     
     if not modules_dir.exists():
         st.warning("⚠️ Папка modules не найдена")
@@ -2764,6 +2912,8 @@ def process_uploaded_data(
     # Подключение к Qdrant
     st.info("🔌 Подключение к Qdrant...")
     client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, timeout=600)
+    # A7: индексация, оставшаяся выключенной после прошлого оборванного запуска
+    restore_indexing(client, log=st.info)
     
     # Получаем размер вектора
     test_embedding = get_embeddings(["тест"])[0]
@@ -2784,8 +2934,19 @@ def process_uploaded_data(
             st.session_state.loading_params = None
             st.stop()
     
-    # Создание коллекций (с учётом режима)
-    create_collections(client, vector_size, incremental=incremental_mode)
+    # Создание коллекций (с учётом режима). A3: полная загрузка удаляет и создаёт коллекции не здесь, а перед первой
+    # записью (после эмбеддингов первого чанка) - обрыв на сборе данных или эмбеддингах не оставляет индекс пустым
+    collections_ready = [False]
+
+    def prepare_collections():
+        if not collections_ready[0]:
+            create_collections(client, vector_size, incremental=incremental_mode)
+            collections_ready[0] = True
+
+    if incremental_mode:
+        prepare_collections()
+    else:
+        st.info("🔧 Коллекции будут пересозданы перед первой записью (после эмбеддингов первого чанка)")
     
     changes_info = None
     existing_objects_hashes = {}
@@ -2927,7 +3088,7 @@ def process_uploaded_data(
                     progress_bar.progress(0.3 + (completed / total) * 0.2)  # 30-50% прогресса
                     status_text.text(f"Обработано модулей: {completed}/{total}")
                 except Exception as e:
-                    st.warning(f"⚠️ Ошибка обработки модулей {obj['obj_type']}.{obj['obj_name']}: {e}")
+                    st.error(f"❌ Ошибка обработки модулей {obj['obj_type']}.{obj['obj_name']}: {e}")
         
         # Сохраняем modules_data в кеш
         st.session_state[f'modules_data_{archive_hash}'] = modules_data
@@ -2941,6 +3102,10 @@ def process_uploaded_data(
     # Отладочная информация о найденных данных
     total_modules = sum(len(m.get('modules', [])) for m in modules_data.values())
     st.info(f"📊 Найдено в архиве: объектов={len(all_objects_data)}, модулей={total_modules}")
+    # A6: модули, которые не удалось разобрать, в индекс не попадут - это ошибка запуска (CLI вернёт код 1)
+    module_errors = sum(len(m.get('processing_errors') or {}) for m in modules_data.values())
+    if module_errors:
+        st.error(f"❌ Ошибок обработки модулей: {module_errors} (эти модули не попадут в индекс)")
     
     # Показываем предупреждения о несоответствии с детальной информацией
     if warnings_count > 0:
@@ -3015,7 +3180,7 @@ def process_uploaded_data(
                     render_changes_report(changes_info, key_prefix="changes_confirmed")
             
             all_objects_data = objects_to_process_all
-            
+
             # КРИТИЧЕСКОЕ ИСПРАВЛЕНИЕ: Фильтруем modules_data - оставляем только изменённые объекты
             filtered_modules_data = {}
             for obj in objects_to_process_all:
@@ -3023,6 +3188,22 @@ def process_uploaded_data(
                 if obj_key in modules_data:
                     filtered_modules_data[obj_key] = modules_data[obj_key]
             modules_data = filtered_modules_data
+
+            # Изменились только метаданные объекта - его неизменённые модули не векторизуем заново
+            # (раньше пересчитывались все модули объекта: часы работы при правке одного реквизита)
+            changed_module_keys = {f"{m['object_type']}.{m['object_name']}.{m['module_name']}"
+                                   for m in changes_info.get('changed_modules', []) if m.get('new_hash') != 'deleted'}
+            new_object_keys = {f"{o['obj_type']}.{o['obj_name']}" for o in changes_info['new_objects']}
+            skipped_modules = 0
+            for obj_key, mod_data in modules_data.items():
+                if obj_key in new_object_keys:
+                    continue
+                for mod in mod_data.get('modules', []):
+                    if f"{obj_key}.{mod['module_name']}" not in changed_module_keys:
+                        mod['skip_vectors'] = True
+                        skipped_modules += 1
+            if skipped_modules:
+                st.info(f"⏭️ Модулей без изменений (векторы не пересчитываются): {skipped_modules}")
             
             # Сохраняем информацию для пропуска обновления объектов
             # (используется в фазе 3 для пропуска создания точек объектов)
@@ -3075,7 +3256,9 @@ def process_uploaded_data(
                             len(changes_info['deleted_object_ids']))
             
             if total_changes == 0:
-                st.warning("⚠️ Изменений не обнаружено. Загрузка не требуется.")
+                # Справка не входит в хеши объектов - обновляется отдельно и без векторов объектов
+                load_help_step(client, temp_dir, max_retries, base_timeout)
+                st.warning("⚠️ Изменений в объектах и модулях не обнаружено. Загрузка не требуется.")
                 st.info("💡 Если вы хотите обновить все данные, отключите инкрементальное обновление.")
                 st.stop()
             
@@ -3155,11 +3338,12 @@ def process_uploaded_data(
             except Exception as e:
                 st.warning(f"⚠️ Ошибка удаления модулей: {e}")
         
-        # Объединяем ID удалённых и изменённых модулей для удаления их чанков/процедур
-        modules_to_cleanup = (changes_info.get('deleted_module_ids', []) + 
-                             changes_info.get('changed_module_ids', []))
+        # Чанки и процедуры удалённых модулей - сразу. A8: у изменённых - после записи новых точек (id
+        # детерминированные - upsert перезапишет, удаляются лишь лишние), обрыв не оставляет модуль без точек
+        modules_to_cleanup = list(changes_info.get('deleted_module_ids', []))
+        changed_module_ids = list(changes_info.get('changed_module_ids', []))
         
-        # Удаляем связанные чанки и процедуры для удалённых и изменённых модулей
+        # Удаляем связанные чанки и процедуры для удалённых модулей
         if modules_to_cleanup:
             st.info(f"🗑️ Удаление чанков и процедур для {len(modules_to_cleanup)} модулей...")
             try:
@@ -3208,6 +3392,9 @@ def process_uploaded_data(
     # Счётчики для статистики
     total_uploaded = [0, 0, 0, 0]  # objects, modules, chunks, procedures
     total_reused_embeddings = 0  # Переиспользованные эмбеддинги
+    written = {}  # A8: записанные модули и построенные точки окон / процедур
+    if not (incremental_mode and changes_info):
+        changed_module_ids = []
     
     # Получаем процесс для метрик памяти (опционально)
     process = psutil.Process() if PSUTIL_AVAILABLE else None
@@ -3238,7 +3425,9 @@ def process_uploaded_data(
             embedding_batch_size=embedding_batch_size,
             max_retries=max_retries,
             base_timeout=base_timeout,
-            show_progress=False
+            show_progress=False,
+            before_write=prepare_collections,
+            written=written,
         )
         
         # Обновляем счётчики
@@ -3298,37 +3487,38 @@ def process_uploaded_data(
     
     status_text.text("✅ Загрузка завершена!")
     
-    # Включаем индексацию обратно после загрузки всех данных
-    if not incremental_mode:
-        st.info("🔧 Включение индексации и оптимизация коллекций...")
-        try:
-            client.update_collection(
-                collection_name=COLLECTION_OBJECTS,
-                optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=20000  # Включить индексацию обратно
-                )
-            )
-            client.update_collection(
-                collection_name=COLLECTION_MODULES,
-                optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=20000
-                )
-            )
-            client.update_collection(
-                collection_name=COLLECTION_CHUNKS,
-                optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=20000
-                )
-            )
-            client.update_collection(
-                collection_name=COLLECTION_PROCEDURES,
-                optimizers_config=OptimizersConfigDiff(
-                    indexing_threshold=20000
-                )
-            )
-            st.success("✅ Индексация включена для всех коллекций")
-        except Exception as e:
-            st.warning(f"⚠️ Ошибка при включении индексации: {e}")
+    prepare_collections()  # полная загрузка без объектов - коллекции всё равно пересоздаются
+
+    # A8: у изменённых модулей - удалить окна и процедуры, которых нет среди записанных в этом запуске
+    stale_modules = [mid for mid in changed_module_ids if mid in written.get("modules", set())]
+    if stale_modules:
+        stale_removed = 0
+        for collection_name in (COLLECTION_CHUNKS, COLLECTION_PROCEDURES):
+            for mid in stale_modules:
+                keep = written.get("children", {}).get(mid, set())
+                try:
+                    old_ids = []
+                    offset = None
+                    while True:
+                        pts, offset = client.scroll(collection_name, scroll_filter=Filter(
+                            must=[FieldCondition(key="module_id", match=MatchValue(value=mid))]),
+                            limit=1000, offset=offset, with_payload=False, with_vectors=False)
+                        old_ids += [pt.id for pt in pts if pt.id not in keep]
+                        if offset is None:
+                            break
+                    if old_ids:
+                        client.delete(collection_name=collection_name, points_selector=old_ids)
+                        stale_removed += len(old_ids)
+                except Exception as e:
+                    st.warning(f"⚠️ Ошибка удаления устаревших точек {collection_name} (module_id={mid}): {e}")
+        st.info(f"🗑️ Изменённые модули: {len(stale_modules)}, удалено устаревших окон и процедур: {stale_removed}")
+    not_written = len(changed_module_ids) - len(stale_modules)
+    if not_written:
+        st.warning(f"⚠️ Изменённых модулей без записанной точки модуля: {not_written} - их старые окна и процедуры "
+                   f"оставлены")
+
+    # A7: включить индексацию (полная загрузка создаёт коллекции с indexing_threshold=0, инкрементальная - новые)
+    restore_indexing(client, log=st.success)
     
     # Статистика
     total_time = time.time() - (phase1_start)
@@ -3384,6 +3574,27 @@ def process_uploaded_data(
     if incremental_mode and st.session_state.get('last_changes_info'):
         with st.expander("📋 Отчёт об изменениях этого запуска", expanded=False):
             render_changes_report(st.session_state.last_changes_info, key_prefix="changes_final")
+
+    # Встроенная справка (этап 5Б): отдельная коллекция, изменённые страницы
+    load_help_step(client, temp_dir, max_retries, base_timeout)
+
+    # Payload-индексы и версия конфигурации в индексе (этап C2, C5)
+    try:
+        ensure_payload_indexes(client, log=logger.info)
+        build_info = read_build_info(temp_dir)
+        meta = write_index_meta(client, {
+            "config_name": build_info.get("config_name"),
+            "config_version": build_info.get("config_version"),
+            "parsed_at": build_info.get("parsed_at"),
+            "archive_md5": archive_hash,
+            "loaded_at": now_utc(),
+            "load_mode": "инкрементальная" if incremental_mode else "полная",
+            "modules_code_md5": build_info.get("modules_code_md5"),
+        })
+        st.success(f"✅ Версия индекса записана: {meta.get('config_name')} {meta.get('config_version') or ''}, "
+                   f"загрузка {meta.get('loaded_at')}")
+    except Exception as e:
+        st.warning(f"⚠️ Не удалось записать индексы/версию индекса: {e}")
 
     # Очистка
     import shutil
@@ -3711,6 +3922,14 @@ def main():
         """
     )
     
+    if not incremental_mode:
+        # A3: Streamlit останавливает запуск при закрытии / переподключении вкладки
+        st.warning(
+            "⚠️ Полная загрузка большой конфигурации идёт часами: не закрывайте и не перезагружайте вкладку - "
+            "загрузка оборвётся. Надёжнее - из командной строки в фоне:\n\n"
+            "`docker exec -d loader-1c sh -c \"python loader_cli.py /app/<архив>.zip --yes > /app/load_full.log 2>&1\"`"
+            "\n\nпрогресс - `docker exec loader-1c tail -f /app/load_full.log`")
+    
     # === ОПЦИИ ===
     with st.expander("⚙️ Дополнительные опции"):
         force_restart = st.checkbox(
@@ -3768,6 +3987,8 @@ def main():
             st.error(f"❌ Ошибка при загрузке: {e}")
             import traceback
             st.code(traceback.format_exc())
+            # A7: оборванная загрузка не оставляет коллекции без индексации
+            restore_indexing(QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, timeout=60), log=st.info)
             
             st.session_state.loading_started = False
             st.session_state.loading_params = None

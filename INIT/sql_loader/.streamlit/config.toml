@@ -1,0 +1,4 @@
+[server]
+# in_sql/out_sql можуть містити сотні файлів: watchdog по змонтованій папці Windows гальмує
+fileWatcherType = "poll"
+folderWatchBlacklist = ["in_sql", "out_sql"]

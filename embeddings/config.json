@@ -4,7 +4,7 @@
         "name": "intfloat/multilingual-e5-large",
         "trust_remote_code": false,
         "default_task": "retrieval.passage",
-        "use_prompts": false,
+        "use_prompts": true,
         "openai": {
             "base_url": "https://api.openai.com/v1",
             "dimensions": null,

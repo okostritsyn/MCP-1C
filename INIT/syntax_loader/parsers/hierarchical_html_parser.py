@@ -103,7 +103,7 @@ class HierarchicalHTMLParser:
             title = re.sub(r'\s*\([^)]+\)\s*$', '', title).strip()
             return title
         
-        title_tag = soup.find('p', class_='V8SH_title')
+        title_tag = soup.find(class_='V8SH_title')
         if title_tag:
             title = title_tag.get_text(strip=True)
             title = re.sub(r'\s*\([^)]+\)\s*$', '', title).strip()
@@ -124,7 +124,7 @@ class HierarchicalHTMLParser:
     
     def _extract_name(self, soup: BeautifulSoup) -> str:
         """Извлечение названия элемента"""
-        heading = soup.find('p', class_='V8SH_heading')
+        heading = soup.find(class_='V8SH_heading')
         if heading:
             name = heading.get_text(strip=True)
             name = re.sub(r'\s*\([^)]+\)\s*$', '', name).strip()
@@ -133,7 +133,7 @@ class HierarchicalHTMLParser:
     
     def _extract_name_en(self, soup: BeautifulSoup) -> str:
         """Извлечение английского названия элемента"""
-        heading = soup.find('p', class_='V8SH_heading')
+        heading = soup.find(class_='V8SH_heading')
         if heading:
             name = heading.get_text(strip=True)
             match = re.search(r'\(([^)]+)\)', name)
@@ -154,7 +154,7 @@ class HierarchicalHTMLParser:
     
     def _extract_usage(self, soup: BeautifulSoup) -> str:
         """Извлечение использования (чтение/запись)"""
-        chapters = soup.find_all('p', class_='V8SH_chapter')
+        chapters = soup.find_all(class_='V8SH_chapter')
         for chapter in chapters:
             if 'Использование:' in chapter.get_text():
                 next_elem = chapter.next_sibling
@@ -168,7 +168,7 @@ class HierarchicalHTMLParser:
     
     def _extract_description(self, soup: BeautifulSoup) -> str:
         """Извлечение описания"""
-        chapters = soup.find_all('p', class_='V8SH_chapter')
+        chapters = soup.find_all(class_='V8SH_chapter')
         for chapter in chapters:
             if 'Описание:' in chapter.get_text():
                 desc_parts = []
@@ -176,7 +176,10 @@ class HierarchicalHTMLParser:
                 while next_elem:
                     # Останавливаемся на следующем заголовке раздела
                     if (hasattr(next_elem, 'get') and hasattr(next_elem, 'name') and
-                        next_elem.name == 'p' and next_elem.get('class') == ['V8SH_chapter']):
+                        next_elem.name in ('p', 'div') and next_elem.get('class') == ['V8SH_chapter']):
+                        break
+                    # <HR> отделяет ссылку "Методическая информация" в конце страницы
+                    if getattr(next_elem, 'name', None) == 'hr':
                         break
                     
                     if hasattr(next_elem, 'get_text'):
@@ -199,14 +202,14 @@ class HierarchicalHTMLParser:
     
     def _extract_syntax(self, soup: BeautifulSoup) -> str:
         """Извлечение синтаксиса"""
-        chapters = soup.find_all('p', class_='V8SH_chapter')
+        chapters = soup.find_all(class_='V8SH_chapter')
         for chapter in chapters:
             if 'Синтаксис:' in chapter.get_text():
                 next_elem = chapter.next_sibling
                 while next_elem:
                     # Проверяем, не дошли ли до следующего раздела
                     if (hasattr(next_elem, 'name') and hasattr(next_elem, 'get') and
-                        next_elem.name == 'p' and next_elem.get('class') == ['V8SH_chapter']):
+                        next_elem.name in ('p', 'div') and next_elem.get('class') == ['V8SH_chapter']):
                         break
                     
                     # Синтаксис может быть текстовым узлом (NavigableString) сразу после заголовка
@@ -240,7 +243,7 @@ class HierarchicalHTMLParser:
         parameters = []
         
         # Находим раздел "Параметры:"
-        chapters = soup.find_all('p', class_='V8SH_chapter')
+        chapters = soup.find_all(class_='V8SH_chapter')
         params_chapter = None
         
         for chapter in chapters:
@@ -257,7 +260,7 @@ class HierarchicalHTMLParser:
         
         while current:
             # Останавливаемся на следующем разделе
-            if (hasattr(current, 'name') and current.name == 'p' and 
+            if (hasattr(current, 'name') and current.name in ('p', 'div') and 
                 hasattr(current, 'get') and current.get('class') == ['V8SH_chapter']):
                 break
             
@@ -288,7 +291,7 @@ class HierarchicalHTMLParser:
                 if hasattr(next_elem, 'name') and next_elem.name:
                     if next_elem.name == 'div' and next_elem.get('class') == ['V8SH_rubric']:
                         should_stop = True
-                    elif next_elem.name == 'p' and next_elem.get('class') == ['V8SH_chapter']:
+                    elif next_elem.name in ('p', 'div') and next_elem.get('class') == ['V8SH_chapter']:
                         should_stop = True
                 
                 if should_stop:
@@ -322,14 +325,17 @@ class HierarchicalHTMLParser:
     
     def _extract_availability(self, soup: BeautifulSoup) -> str:
         """Извлечение доступности"""
-        chapters = soup.find_all('p', class_='V8SH_chapter')
+        chapters = soup.find_all(class_='V8SH_chapter')
         for chapter in chapters:
             if 'Доступность:' in chapter.get_text():
                 avail_parts = []
                 next_elem = chapter.next_sibling
                 while next_elem:
                     if (hasattr(next_elem, 'get') and hasattr(next_elem, 'name') and
-                        next_elem.name == 'p' and next_elem.get('class') == ['V8SH_chapter']):
+                        next_elem.name in ('p', 'div') and next_elem.get('class') == ['V8SH_chapter']):
+                        break
+                    # <HR> отделяет ссылку "Методическая информация" в конце страницы
+                    if getattr(next_elem, 'name', None) == 'hr':
                         break
                     
                     if hasattr(next_elem, 'get_text'):
@@ -360,7 +366,7 @@ class HierarchicalHTMLParser:
             [{"name": "...", "name_en": "...", "link": "...", "path": "..."}, ...]
         """
         links = []
-        chapters = soup.find_all('p', class_='V8SH_chapter')
+        chapters = soup.find_all(class_='V8SH_chapter')
         
         for i, chapter in enumerate(chapters):
             chapter_text = chapter.get_text(strip=True)
@@ -376,7 +382,7 @@ class HierarchicalHTMLParser:
                     if next_chapter and current == next_chapter:
                         break
                     if (hasattr(current, 'name') and hasattr(current, 'get') and
-                        current.name == 'p' and current.get('class') == ['V8SH_chapter']):
+                        current.name in ('p', 'div') and current.get('class') == ['V8SH_chapter']):
                         break
                     
                     # Проверяем, является ли это прямой ссылкой <a>
@@ -436,7 +442,7 @@ class HierarchicalHTMLParser:
     def _extract_examples(self, soup: BeautifulSoup) -> List[str]:
         """Извлечение примеров кода"""
         examples = []
-        chapters = soup.find_all('p', class_='V8SH_chapter')
+        chapters = soup.find_all(class_='V8SH_chapter')
         
         for chapter in chapters:
             chapter_text = chapter.get_text(strip=True)
@@ -450,7 +456,7 @@ class HierarchicalHTMLParser:
             
             if table:
                 # Проверяем, что таблица не слишком далеко (не за следующим разделом)
-                next_chapter = chapter.find_next('p', class_='V8SH_chapter')
+                next_chapter = chapter.find_next(class_='V8SH_chapter')
                 
                 # Если следующий раздел существует, проверяем порядок элементов
                 if next_chapter and next_chapter != chapter:
@@ -512,7 +518,7 @@ class HierarchicalHTMLParser:
                     break
                 
                 # Если нашли следующий раздел - останавливаемся
-                if current.name == 'p' and current.get('class') == ['V8SH_chapter']:
+                if current.name in ('p', 'div') and current.get('class') == ['V8SH_chapter']:
                     break
                 
                 # Если нашли таблицу - извлекаем текст

@@ -1,0 +1,16 @@
+[
+ {"id": "calls_noobj_ОтменитьДвижениеТовара", "tool": "analyze_procedure_calls", "args": {"procedure_name": "ОтменитьДвижениеТовара", "direction": "callers"}},
+ {"id": "calls_noobj_ПередЗаписью", "tool": "analyze_procedure_calls", "args": {"procedure_name": "ПередЗаписью", "direction": "callers"}},
+ {"id": "calls_Разукомплектация", "tool": "analyze_procedure_calls", "args": {"object_type": "Обработка", "object_name": "Разукомплектация", "procedure_name": "ЗаполнитьТЧРазукомплектации", "direction": "callers", "depth": 2}},
+ {"id": "sqlcode_ОтменитьДвижениеТовара", "tool": "get_sql_object_code", "args": {"name": "ОтменитьДвижениеТовара", "end_line": 20}},
+ {"id": "sqlcode_Раскладки_975", "tool": "get_sql_object_code", "args": {"name": "ЭкспортСтатистикаРаскладки", "start_line": 975, "end_line": 1000}},
+ {"id": "text_бонус", "tool": "search_code_text", "args": {"text": "бонус", "limit": 40}},
+ {"id": "text_бонус_ctx2", "tool": "search_code_text", "args": {"text": "Бонусы.Списать", "scope": "sql", "context": 2, "limit": 10}},
+ {"id": "text_бонус_off", "tool": "search_code_text", "args": {"text": "бонус", "scope": "sql", "limit": 10, "offset": 10}},
+ {"id": "full_АРМУпаковки_195", "tool": "get_module_full_code", "args": {"object_type": "Обработка", "object_name": "АРМУпаковки", "module_name": "МодульМенеджера", "from_line": 195, "to_line": 291}},
+ {"id": "sso_бонус", "tool": "search_sql_objects", "args": {"query": "бонус мотивация премия сборка сотрудников расчет", "limit": 8}},
+ {"id": "sso_статистика_бонус", "tool": "search_sql_objects", "args": {"query": "бонус сборка статистика", "limit": 10}},
+ {"id": "sso_возврат", "tool": "search_sql_objects", "args": {"query": "возврат клиента", "limit": 10}},
+ {"id": "spd_возврат", "tool": "search_procedures_direct", "args": {"query": "возврат товара от клиента", "limit": 8}},
+ {"id": "spd_блок", "tool": "search_procedures_direct", "args": {"query": "заблокирован входящий счет заданием приймання другого сотрудника", "limit": 5}}
+]

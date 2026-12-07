@@ -60,8 +60,9 @@ def parse_st_file(file_path: str) -> Optional[Dict[str, str]]:
         Словарь с шаблонами: {"ru": "...", "en": "..."} или None при ошибке
     """
     try:
-        with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-            content = f.read().strip()
+        # utf-8-sig: .st файлы начинаются с BOM, иначе startswith('{') не срабатывает
+        with open(file_path, 'r', encoding='utf-8-sig', errors='ignore') as f:
+            content = f.read().lstrip('﻿').strip()
     except Exception as e:
         logger.warning(f"Ошибка чтения {file_path}: {e}")
         return None

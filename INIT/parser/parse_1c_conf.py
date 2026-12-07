@@ -11,10 +11,36 @@ import csv
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, asdict, field
 
-from form_bin_reader import read_form_module
+from form_bin_reader import read_form_module, read_form_description
+from config_extras import (
+    DECL_START_RE, END_RE, parse_declaration, extract_sql_calls, build_type_id_map,
+    ordinary_form_references, managed_form_attributes, template_type, parse_dcs, dcs_queries_module,
+    parse_scheduled_job, parse_event_subscription, form_event_handlers, build_all_type_id_map
+)
+from form_bin_parser import parse_ordinary_form
+from form_xml_parser import parse_managed_form
+from form_codes import DEFAULT_FORM_PROPERTIES
+from help_parser import collect_help, page_file_name
+
+# Вложенные объекты внешнего источника данных: <Источник>/Tables/<T>, Cubes/<К>, Cubes/<К>/DimensionTables/<И>
+NESTED_FOLDERS = ("Tables", "Cubes", "DimensionTables")
+
+
+def nested_prefix(parts) -> str:
+    """Имена вложенных объектов в пути: .../Tables/T/Ext/... -> "T", .../Cubes/К/DimensionTables/И/... -> "К.И"."""
+    parts = list(parts)
+    return ".".join(parts[i + 1] for i, p in enumerate(parts[:-1]) if p in NESTED_FOLDERS)
+
+
+def form_module_name(form: str) -> str:
+    """Имя модуля формы в индексе по имени формы из структуры: "ФормаЭлемента" -> "МодульФормы_ФормаЭлемента";
+    форма таблицы внешнего источника "T.ФормаСписка" -> "T.МодульФормы_ФормаСписка" (как у модулей таблицы:
+    префикс вложенного объекта). Та же функция - в mcp_server.py (form_module_name / form_of_module)."""
+    nested, _, name = form.rpartition(".")
+    return f"{nested}.МодульФормы_{name}" if nested else f"МодульФормы_{name}"
 
 
 @dataclass
@@ -44,6 +70,8 @@ class ModuleInfo:
     has_client_code: bool
     procedures: List[Dict] = field(default_factory=list)
     functions: List[Dict] = field(default_factory=list)
+    # Имя файла модуля в выгрузке парсера для «виртуальных» модулей (Макет_X, СКД_X, модули конфигурации)
+    target_name: str = ""
 
 
 @dataclass
@@ -71,6 +99,15 @@ class ObjectInfo:
     dimensions: List[Dict] = field(default_factory=list)  # Измерения регистра
     enum_values: List[Dict] = field(default_factory=list)  # Значения перечисления
     properties: Dict[str, str] = field(default_factory=dict)
+    # Этап D: реквизиты форм и поля СКД со ссылочными типами, обработчик регл. задания/подписки
+    form_attributes: List[Dict] = field(default_factory=list)  # [{form, name, type}]
+    dcs: List[Dict] = field(default_factory=list)  # [{template, fields:[{name,type}], parameters:[...]}]
+    handler: str = ""  # ОбщийМодуль.X.Процедура
+    sources: List[str] = field(default_factory=list)  # источники подписки на событие
+    event: str = ""  # событие подписки
+    # Этап 5: структура форм (события, элементы, команды, реквизиты) и формы по умолчанию
+    form_structures: List[Dict] = field(default_factory=list)
+    default_forms: Dict[str, str] = field(default_factory=dict)  # назначение -> форма
 
     
 
@@ -89,7 +126,57 @@ class Config1CParser:
         'ChartsOfCharacteristicTypes': 'ПланВидовХарактеристик',
         'DataProcessors': 'Обработка',
         'Reports': 'Отчет',
-        'CommonForms': 'ОбщаяФорма'
+        'CommonForms': 'ОбщаяФорма',
+        'ScheduledJobs': 'РегламентноеЗадание',
+        'EventSubscriptions': 'ПодпискаНаСобытие',
+        'WebServices': 'WebСервис',
+        # Остальные виды верхнего уровня (метаданные, модули и формы - где они есть)
+        'ChartsOfAccounts': 'ПланСчетов',
+        'ChartsOfCalculationTypes': 'ПланВидовРасчета',
+        'ExchangePlans': 'ПланОбмена',
+        'AccountingRegisters': 'РегистрБухгалтерии',
+        'CalculationRegisters': 'РегистрРасчета',
+        'BusinessProcesses': 'БизнесПроцесс',
+        'Tasks': 'Задача',
+        'DocumentJournals': 'ЖурналДокументов',
+        'Sequences': 'Последовательность',
+        'DocumentNumerators': 'НумераторДокументов',
+        'FilterCriteria': 'КритерийОтбора',
+        'SettingsStorages': 'ХранилищеНастроек',
+        'HTTPServices': 'HTTPСервис',
+        'IntegrationServices': 'СервисИнтеграции',
+        'WSReferences': 'WSСсылка',
+        'XDTOPackages': 'ПакетXDTO',
+        'ExternalDataSources': 'ВнешнийИсточникДанных',
+        'Bots': 'Бот',
+        'WebSocketClients': 'WebSocketКлиент',
+        'CommonCommands': 'ОбщаяКоманда',
+        'CommandGroups': 'ГруппаКоманд',
+        'CommonTemplates': 'ОбщийМакет',
+        'CommonAttributes': 'ОбщийРеквизит',
+        'SessionParameters': 'ПараметрСеанса',
+        'FunctionalOptions': 'ФункциональнаяОпция',
+        'FunctionalOptionsParameters': 'ПараметрФункциональныхОпций',
+        'DefinedTypes': 'ОпределяемыйТип',
+        'Subsystems': 'Подсистема',
+        'Roles': 'Роль',
+        'CommonPictures': 'ОбщаяКартинка',
+        'Interfaces': 'Интерфейс',
+        'Styles': 'Стиль',
+        'StyleItems': 'ЭлементСтиля',
+        'Languages': 'Язык',
+        'PaletteColors': 'ЦветПалитры',
+    }
+
+    # Папки выгрузки, которые не являются видами метаданных (не попадают в предупреждение)
+    SERVICE_DIRS = {'Ext', 'ConfigDumpInfo'}
+
+    # Модули конфигурации (Ext/*.bsl в корне выгрузки) -> имя модуля в индексе
+    CONFIG_MODULES = {
+        'SessionModule.bsl': 'МодульСеанса',
+        'OrdinaryApplicationModule.bsl': 'МодульОбычногоПриложения',
+        'ManagedApplicationModule.bsl': 'МодульУправляемогоПриложения',
+        'ExternalConnectionModule.bsl': 'МодульВнешнегоСоединения',
     }
 
     def __init__(self, config_dir: str, output_dir: str):
@@ -109,6 +196,17 @@ class Config1CParser:
         # Модули обычных форм, извлечённые из Ext/Form.bin: {виртуальный путь Ext/Form/Module.bsl: код}
         self.form_bin_modules: Dict[str, str] = {}
         self.form_bin_stats = {'forms': 0, 'modules': 0, 'empty': 0, 'errors': 0}
+        # Тексты «виртуальных» модулей (запросы СКД): {виртуальный путь: код}; разобранные СКД по пути макета
+        self.virtual_modules: Dict[str, str] = {}
+        self._dcs_cache: Dict[str, Dict] = {}
+        self._type_id_map: Dict[str, str] = {}
+        self._all_type_ids: Dict[str, str] = {}
+        self.form_stats = {'managed': 0, 'ordinary': 0, 'errors': 0, 'unknown': {}}
+        self.config_name = ""
+        self.config_synonym = ""
+        # Этап 5Б: встроенная справка (Ext/Help.xml + Ext/Help/<язык>.html) -> help.json и help/*.md
+        self.help_pages: List[Dict] = []
+        self.help_stats: Dict[str, int] = {}
 
     @staticmethod
     def _detect_module_type(file_name: str, file_path: Path, eng_type: str) -> str:
@@ -124,12 +222,20 @@ class Config1CParser:
             return "CommandModule"
         if eng_type == "CommonModules":
             return "CommonModule"
+        if eng_type == "WebServices":
+            return "WebServiceModule"
+        if file_name == "Module.bsl" and eng_type in ("HTTPServices", "IntegrationServices", "Bots",
+                                                      "WebSocketClients"):
+            return {"HTTPServices": "HTTPServiceModule", "IntegrationServices": "IntegrationServiceModule",
+                    "Bots": "BotModule", "WebSocketClients": "WebSocketClientModule"}[eng_type]
         if "RecordSetModule.bsl" in file_name:
             # Модуль набора записей для регистров (находится в папке Ext)
             return "RecordSetModule"
-        if "Form" in str(file_path.parent):
+        # file_path, а не file_name: для Form.bin путь виртуальный (.../Ext/Form/Module.bsl)
+        if file_path.parent.name == "Form" and file_path.name == "Module.bsl":
             return "FormModule.Ext"
-        return "Unknown"
+        # Неизвестный модуль: тип по имени файла (а не «Unknown»), чтобы он не сливался с другими
+        return Path(file_name).stem
 
     def _iter_module_files(self, obj_dir: Path, eng_type: str):
         """Модули объекта: файлы *.bsl и модули обычных форм из Ext/Form.bin.
@@ -155,6 +261,8 @@ class Config1CParser:
                 else:
                     continue
 
+                if file == "Template.txt" or "Templates" in file_path.parts:
+                    continue  # макеты обрабатываются ниже
                 module_type = self._detect_module_type(file, file_path, eng_type)
 
                 # Для модулей форм ищем XML файл с событиями: Forms/ИмяФормы/Ext/Form.xml
@@ -166,6 +274,36 @@ class Config1CParser:
                         form_xml_path = form_xml
 
                 yield file_path, module_type, form_xml_path
+
+        # Макеты: текстовые (код через Выполнить()) - D6, схемы компоновки - тексты запросов, D3.
+        # Имя модуля (Макет_X / СКД_X) - по папке над Ext: Templates/X/Ext или CommonTemplates/X/Ext
+        for _name, kind, tmpl_dir in self._object_templates(obj_dir, eng_type):
+            if kind == "TextDocument" and (tmpl_dir / "Template.txt").exists():
+                yield tmpl_dir / "Template.txt", "TextTemplate", None
+            elif kind == "DataCompositionSchema" and (tmpl_dir / "Template.xml").exists():
+                dcs = self._get_dcs(tmpl_dir / "Template.xml")
+                if dcs and dcs.get("queries"):
+                    virtual = tmpl_dir / "Template.dcs.bsl"
+                    self.virtual_modules[str(virtual)] = dcs_queries_module(dcs["queries"])
+                    yield virtual, "DCSQuery", None
+
+    @staticmethod
+    def _object_templates(obj_dir: Path, eng_type: str):
+        """(имя, TemplateType, папка Ext с телом) - макеты объекта (Templates/<X>.xml + Templates/<X>/Ext)
+        или сам общий макет (CommonTemplates/<X>.xml + CommonTemplates/<X>/Ext)."""
+        if eng_type == "CommonTemplates":
+            yield obj_dir.name, template_type(obj_dir.parent / f"{obj_dir.name}.xml"), obj_dir / "Ext"
+            return
+        templates_dir = obj_dir / "Templates"
+        if templates_dir.is_dir():
+            for tmpl_xml in sorted(templates_dir.glob("*.xml")):
+                yield tmpl_xml.stem, template_type(tmpl_xml), templates_dir / tmpl_xml.stem / "Ext"
+
+    def _get_dcs(self, template_xml: Path) -> Dict:
+        key = str(template_xml)
+        if key not in self._dcs_cache:
+            self._dcs_cache[key] = parse_dcs(template_xml, self.normalize_type) or {}
+        return self._dcs_cache[key]
 
     def _load_form_bin(self, bin_path: Path, virtual_path: Path) -> bool:
         """Извлечь модуль обычной формы из Form.bin. False — модуля нет или ошибка."""
@@ -189,6 +327,8 @@ class Config1CParser:
     def _read_module_code(self, module_file: Path) -> str:
         """Код модуля: из файла или из извлечённого Form.bin"""
         code = self.form_bin_modules.get(str(module_file))
+        if code is None:
+            code = self.virtual_modules.get(str(module_file))
         if code is not None:
             return code
         with open(module_file, 'r', encoding='utf-8-sig') as f:
@@ -202,6 +342,19 @@ class Config1CParser:
         print("📋 Проход 1: Сбор всех процедур и функций...")
         # Кеш для кода модулей между проходами (оптимизация - не читать файлы дважды)
         modules_cache = {}  # {(file_path, obj_name, module_type): {'code': str, 'form_events': dict}}
+
+        # Имя конфигурации и TypeId ссылочных типов (по ним обычные формы хранят типы реквизитов)
+        self._read_configuration_props()
+        self._type_id_map = build_type_id_map(self.config_dir, self.normalize_type)
+        self._all_type_ids = build_all_type_id_map(self.config_dir, self.normalize_type)
+        print(f"TypeId ссылочных типов: {len(self._type_id_map)}")
+
+        # Модули конфигурации (модуль сеанса, приложения, внешнего соединения) - D5
+        config_modules = self._config_module_files()
+        for file_path, module_type in config_modules:
+            code, form_events = self._collect_procedures_functions(file_path, 'Конфигурация', self.config_name,
+                                                                   module_type)
+            modules_cache[(str(file_path), self.config_name, module_type)] = {'code': code, 'form_events': form_events}
         
         for eng_type, rus_type in self.OBJECT_TYPES.items():
             type_dir = self.config_dir / eng_type
@@ -287,6 +440,7 @@ class Config1CParser:
                     obj_info.dimensions = metadata.get('dimensions', [])
                     obj_info.enum_values = metadata.get('enum_values', [])
                     obj_info.properties = metadata.get('properties', {})
+                    self._apply_extra_metadata(obj_info, metadata, type_dir / obj_name, eng_type)
                 else:
                     # --- Объекта не было (нет папки) — создаём новый ---
                     obj_info = ObjectInfo(
@@ -312,13 +466,178 @@ class Config1CParser:
                         enum_values=metadata.get('enum_values', []),
                         properties=metadata.get('properties', {})        
                     )
+                    self._apply_extra_metadata(obj_info, metadata, type_dir / obj_name, eng_type)
                     self.objects.append(obj_info)
                     processed[obj_name] = obj_info
 
             print(f"  ✓ Обработано объектов типа {rus_type}: {len(processed)}")
 
+        # Объект «Конфигурация» с модулями конфигурации
+        if config_modules:
+            modules = []
+            for file_path, module_type in config_modules:
+                cached = modules_cache.get((str(file_path), self.config_name, module_type))
+                module_info = self.parse_module(file_path, 'Конфигурация', self.config_name, module_type,
+                                                cached_code=cached['code'] if cached else None,
+                                                cached_form_events=cached['form_events'] if cached else None)
+                module_info.target_name = f"{self.CONFIG_MODULES[file_path.name]}.bsl"
+                modules.append(module_info)
+            self.objects.append(ObjectInfo(object_type='Конфигурация', object_name=self.config_name,
+                                           friendly_name=self.config_synonym or self.config_name,
+                                           comment="Модули конфигурации: сеанса, приложения, внешнего соединения",
+                                           modules=modules))
+            print(f"  ✓ Модули конфигурации: {', '.join(self.CONFIG_MODULES[f.name] for f, _ in config_modules)}")
+
+        unknown_dirs = sorted(d.name for d in self.config_dir.iterdir()
+                              if d.is_dir() and d.name not in self.OBJECT_TYPES and d.name not in self.SERVICE_DIRS)
+        if unknown_dirs:
+            print(f"⚠️ Папки выгрузки неизвестного вида пропущены: {', '.join(unknown_dirs)}")
+
+        fs = self.form_stats
+        if fs['managed'] or fs['ordinary'] or fs['errors']:
+            print(f"📋 Структура форм: управляемых {fs['managed']}, обычных {fs['ordinary']}, ошибок {fs['errors']}"
+                  + (f"; нераспознано: {sorted(fs['unknown'].items(), key=lambda x: -x[1])[:10]}"
+                     if fs['unknown'] else ""))
+        # Встроенная справка: отдельный файл help.json, метаданные объектов не меняются
+        # (справка не входит в хеш объекта и не пересчитывает его векторы при загрузке)
+        self.help_pages = collect_help(self.config_dir, self.OBJECT_TYPES, self.REF_KIND_MAP,
+                                       self.config_name, self.help_stats)
+        hs = self.help_stats
+        if hs.get('help_xml'):
+            print(f"📖 Справка: Help.xml {hs['help_xml']}, страниц {hs['pages']}, без .html {hs['missing_html']}, пустых {hs['empty']}, "
+                  f"ошибок {hs['errors']}")
         print(f"✅ Всего объектов: {len(self.objects)}")
         self.save_results()
+
+    def _read_configuration_props(self):
+        config_xml = self.config_dir / "Configuration.xml"
+        self.config_name = "Конфигурация"
+        if config_xml.exists():
+            text = config_xml.read_text(encoding='utf-8-sig', errors='replace')
+            props = text.split('<Properties>', 1)[1] if '<Properties>' in text else text
+            m = re.search(r"<Name>([^<]+)</Name>", props)
+            if m:
+                self.config_name = m.group(1).strip()
+            m = re.search(r"<Synonym>.*?<v8:content>([^<]*)</v8:content>", props, re.S)
+            if m:
+                self.config_synonym = m.group(1).strip()
+
+    def _config_module_files(self):
+        ext = self.config_dir / "Ext"
+        return [(ext / name, name[:-4]) for name in self.CONFIG_MODULES if (ext / name).exists()]
+
+    def _apply_extra_metadata(self, obj_info: ObjectInfo, metadata: Dict, obj_dir: Path, eng_type: str):
+        """Этап D: обработчик/источники (регл. задания, подписки), реквизиты форм, поля и параметры СКД."""
+        obj_info.handler = metadata.get('handler', '')
+        obj_info.sources = metadata.get('sources', [])
+        obj_info.event = metadata.get('event', '')
+        if not obj_dir.is_dir():
+            return
+        # Формы по умолчанию (DefaultObjectForm, DefaultListForm, ...) из XML объекта
+        obj_info.default_forms = self._default_forms(obj_dir.parent / f"{obj_dir.name}.xml")
+        defaults_by_form: Dict[str, List[str]] = {}
+        for purpose, form in obj_info.default_forms.items():
+            defaults_by_form.setdefault(form, []).append(purpose)
+        # Реквизиты форм (D2) и структура форм (этап 5): управляемые Form.xml, обычные - поток "form" из Form.bin
+        form_dirs = [obj_dir] if eng_type == 'CommonForms' else sorted(
+            d for d in (obj_dir / "Forms").glob("*") if d.is_dir())
+        # Формы вложенных объектов внешнего источника данных: <Источник>/Tables/<Т>/Forms/<Форма> -> "<Т>.<Форма>",
+        # Cubes/<К>/Forms/<Форма> -> "<К>.<Форма>", Cubes/<К>/DimensionTables/<И>/Forms/<Форма> -> "<К>.<И>.<Форма>"
+        if eng_type == 'ExternalDataSources':
+            for pattern in ("Tables/*/Forms/*", "Cubes/*/Forms/*", "Cubes/*/DimensionTables/*/Forms/*"):
+                form_dirs += sorted(d for d in obj_dir.glob(pattern) if d.is_dir())
+        form_attrs, structures = [], []
+        for form_dir in form_dirs:
+            form_name = form_dir.name
+            nested = nested_prefix(form_dir.relative_to(obj_dir).parts) if form_dir != obj_dir else ""
+            if nested:
+                form_name = f"{nested}.{form_dir.name}"
+            ext = form_dir / "Ext"
+            items, structure = [], None
+            try:
+                if (ext / "Form.xml").exists():
+                    items = managed_form_attributes(ext / "Form.xml", self.normalize_type)
+                    structure = parse_managed_form(ext / "Form.xml", self.normalize_type)
+                elif (ext / "Form.bin").exists():
+                    text = read_form_description(ext / "Form.bin") or ""
+                    items = ordinary_form_references(text, self._type_id_map)
+                    structure = parse_ordinary_form(text, self._all_type_ids) if text else None
+            except Exception as e:
+                self.form_stats['errors'] += 1
+                print(f"  ⚠️ Форма {form_dir}: {e}")
+            form_attrs += [{"form": form_name, **it} for it in items]
+            if structure:
+                self.form_stats[structure["kind"]] += 1
+                for u in structure.pop("unknown", []):
+                    self.form_stats['unknown'][u] = self.form_stats['unknown'].get(u, 0) + 1
+                structure = {"form": form_name, **structure}
+                if defaults_by_form.get(form_name):
+                    structure["default_for"] = defaults_by_form[form_name]
+                missing = self._missing_handlers(obj_info, form_dir, structure)
+                if missing:
+                    structure["missing_handlers"] = missing
+                structures.append(structure)
+        obj_info.form_attributes = form_attrs
+        obj_info.form_structures = structures
+        # СКД (D3): макеты объекта и сам общий макет
+        dcs_list = []
+        for tmpl_name, kind, tmpl_dir in self._object_templates(obj_dir, eng_type):
+            if kind != "DataCompositionSchema":
+                continue
+            dcs = self._get_dcs(tmpl_dir / "Template.xml")
+            if dcs and (dcs.get("fields") or dcs.get("parameters")):
+                dcs_list.append({"template": tmpl_name, "fields": dcs.get("fields", []),
+                                 "parameters": dcs.get("parameters", [])})
+        obj_info.dcs = dcs_list
+
+    _DEFAULT_FORM_RE = re.compile(r"<((?:Default|Auxiliary)\w*Form)>([^<]+)</\1>")
+
+    def _default_forms(self, xml_file: Path) -> Dict[str, str]:
+        """{назначение: имя формы} из свойств объекта; общая форма - "ОбщаяФорма.X"."""
+        if not xml_file.exists():
+            return {}
+        try:
+            text = xml_file.read_text(encoding='utf-8-sig', errors='replace')
+        except OSError:
+            return {}
+        props = text.split('<ChildObjects>', 1)[0]
+        result = {}
+        for prop, value in self._DEFAULT_FORM_RE.findall(props):
+            value = value.strip()
+            if not value:
+                continue
+            m = re.match(r'^CommonForm\.(.+)$', value)
+            form = f"ОбщаяФорма.{m.group(1)}" if m else value.rsplit('.', 1)[-1]
+            result[DEFAULT_FORM_PROPERTIES.get(prop, prop)] = form
+        return result
+
+    @staticmethod
+    def _form_handlers(structure: Dict) -> List[str]:
+        names = [e["handler"] for e in structure.get("events", [])]
+        for el in structure.get("elements", []):
+            names += [e["handler"] for e in el.get("events", [])]
+        names += [c["handler"] for c in structure.get("commands", []) if c.get("handler")]
+        return names
+
+    def _missing_handlers(self, obj_info: ObjectInfo, form_dir: Path, structure: Dict) -> List[str]:
+        """Процедуры, привязанные в форме, но отсутствующие в её модуле (обработчик удалён или переименован).
+        Модуль - по папке формы: <Объект>/Forms/<Ф>/Ext/Form, общая форма - <Объект>/Ext/Form, форма таблицы
+        внешнего источника - <Источник>/Tables/<Т>/Forms/<Ф>/Ext/Form."""
+        marker = form_dir / "Ext" / "Form"
+        try:  # file_path модуля - относительно корня выгрузки
+            marker = marker.relative_to(self.config_dir)
+        except ValueError:
+            pass
+        marker = marker.as_posix() + "/"
+        module = next((m for m in obj_info.modules
+                       if marker in str(m.file_path).replace("\\", "/") and m.module_type.startswith("FormModule")),
+                      None)
+        known = {p["name"].lower() for p in (module.procedures + module.functions)} if module else set()
+        missing = []
+        for name in self._form_handlers(structure):
+            if name.lower() not in known and name not in missing:
+                missing.append(name)
+        return missing
 
     def parse_object(self, obj_dir: Path, eng_type: str, rus_type: str, modules_cache: dict = None) -> ObjectInfo:
         """Парсинг одного объекта конфигурации"""
@@ -391,27 +710,78 @@ class Config1CParser:
                 return self._parse_enum_xml(first_child, ns)
             elif local_tag == 'CommonModule':
                 return self._parse_common_module_xml(first_child, ns)
+            elif local_tag in ('DataProcessor', 'Report'):
+                # D1: реквизиты и табличные части - та же структура, что у документа; стандартных реквизитов нет
+                return self._parse_document_xml(first_child, ns, local_tag)
+            elif local_tag == 'ScheduledJob':
+                return parse_scheduled_job(xml_file)
+            elif local_tag == 'EventSubscription':
+                return parse_event_subscription(xml_file, self.normalize_type)
+            elif local_tag in ('ChartOfCharacteristicTypes', 'ChartOfAccounts', 'ChartOfCalculationTypes',
+                               'ExchangePlan', 'BusinessProcess', 'Task'):
+                # Реквизиты и табличные части - как у документа; плюс признаки учёта, реквизиты адресации
+                result = self._parse_document_xml(first_child, ns, local_tag)
+                result["attributes"] += self._child_fields(first_child, ns, self.EXTRA_FIELD_KINDS)
+                result["properties"] = self._kind_properties(first_child, ns)
+                if local_tag == 'ExchangePlan':
+                    content = self._exchange_plan_content(xml_file)
+                    if content:
+                        result["properties"]["Состав"] = content
+                return result
+            elif local_tag in ('AccountingRegister', 'CalculationRegister'):
+                result = self._parse_accumulation_register_xml(first_child, ns)
+                result["properties"] = self._kind_properties(first_child, ns)
+                return result
 
+            elif local_tag == 'ExternalDataSource':
+                # Таблицы источника - в ChildObjects только именем, описание в <Имя>/Tables/<Таблица>.xml
+                # (поля - inline <Field>); выдаём их как табличные части (spec config-objects §26)
+                result = self._parse_generic_xml(first_child, ns, local_tag)
+                result["tabular_sections"] = self._external_data_source_tables(
+                    xml_file.parent / xml_file.stem / "Tables", ns)
+                return result
 
-            # По-умолчанию — общая минимальная структура
-            return {
-                "name": self._find_text(first_child, 'md:Properties/md:Name', ns),
-                "synonym": self._find_v8_content(first_child, 'md:Properties/md:Synonym', ns),
-                "comment": self._find_text(first_child, 'md:Properties/md:Comment', ns),
-                "standard_attributes": [],
-                "attributes": [],
-                "tabular_sections": [],
-                "periodicity": "",
-                "write_mode": "",
-                "register_type": "",
-                "resources": [],
-                "dimensions": []
-            }
+            # Остальные виды: имя, синоним, значимые свойства и подчинённые поля, если есть
+            return self._parse_generic_xml(first_child, ns, local_tag)
 
         except Exception as e:
             print(f"⚠️ Ошибка парсинга XML {xml_file}: {e}")
             return {"name": "", "synonym": "", "comment": "",
                     "standard_attributes": [], "attributes": [], "tabular_sections": []}
+
+    def _external_data_source_tables(self, tables_dir: Path, ns: Dict[str, str]) -> List[Dict]:
+        """Таблицы внешнего источника данных: имя, синоним, имя в источнике (comment), поля с типами."""
+        tables = []
+        for table_xml in sorted(tables_dir.glob("*.xml")) if tables_dir.is_dir() else []:
+            try:
+                table = next(iter(ET.parse(table_xml).getroot()), None)
+            except ET.ParseError as e:
+                print(f"⚠️ Ошибка парсинга XML {table_xml}: {e}")
+                continue
+            if table is None:
+                continue
+            props = table.find('md:Properties', ns)
+            if props is None:
+                continue
+            name = self._find_text(props, 'md:Name', ns)
+            in_source = self._find_text(props, 'md:NameInDataSource', ns)
+            fields = []
+            for fld in table.findall('md:ChildObjects/md:Field', ns):
+                fprops = fld.find('md:Properties', ns)
+                if fprops is None:
+                    continue
+                fname = self._find_text(fprops, 'md:Name', ns)
+                type_el = fprops.find('md:Type', ns)
+                types = [self.normalize_type(t.text.strip())
+                         for t in (self._type_nodes(type_el, ns) if type_el is not None else []) if t.text]
+                fin = self._find_text(fprops, 'md:NameInDataSource', ns)
+                fields.append({"name": fname, "synonym": self._find_v8_content(fprops, 'md:Synonym', ns) or fname,
+                               "type": ", ".join(types) if types else "Неопределено",
+                               "comment": f"в источнике: {fin}" if fin and fin != fname else ""})
+            tables.append({"name": name, "synonym": self._find_v8_content(props, 'md:Synonym', ns) or name,
+                           "comment": f"в источнике: {in_source}" if in_source else "",
+                           "attributes": fields})
+        return tables
 
     def _find_text(self, root_elem: ET.Element, xpath: str, ns: Dict[str, str]) -> str:
         node = root_elem.find(xpath, ns)
@@ -505,17 +875,7 @@ class Config1CParser:
                     if based_ref:
                         based_on.append(self.normalize_type(based_ref))
                         
-        # StandardAttributes — часто в md:StandardAttributes с элементами xr:StandardAttribute
-        standard_attrs = []
-        std_block = props.find('md:StandardAttributes', ns) if props is not None else None
-        std_attr_translate = self.get_standard_attribute_map()  # <-- получаем словарь
-
-        if std_block is not None:
-            for el in std_block:
-                name_attr = el.get('name') or el.findtext('md:Name', default=None)
-                if name_attr:
-                    std_rus = std_attr_translate.get(name_attr, name_attr)
-                    standard_attrs.append(std_rus)
+        standard_attrs = self._standard_attributes('Catalog', props, ns, has_owners=bool(owners))
 
 
         # Attributes (ChildObjects/Attribute)
@@ -595,15 +955,69 @@ class Config1CParser:
             "comment": comment,
             "owners": owners,
             "based_on": based_on,
+            # Родитель/Владелец в списке = иерархичность/владелец (loader: is_hierarchical, has_owner)
             "standard_attributes": standard_attrs,
             "attributes": attributes,
             "tabular_sections": tabular_sections
         }
 
-    def _parse_document_xml(self, document_elem: ET.Element, ns: Dict[str, str]) -> Dict:
+    # Стандартные реквизиты по видам (spec: 1c-config-objects-spec §5.3). Блок md:StandardAttributes
+    # выгружается не всегда, а если есть - полным набором (Parent/Owner/IsFolder даже у неиерархического
+    # объекта без владельцев), поэтому применимые реквизиты считаются по свойствам.
+    # Условные: "?Hier" - при Hierarchical, "?Folders" - иерархия групп, "?Owner" - задан Owners,
+    # "?Code"/"?Descr"/"?Number"/"?Order" - длина не 0, "?ActionPeriod" - ActionPeriodUse=true.
+    STANDARD_ATTRIBUTES_BY_KIND = {
+        'Catalog': ["PredefinedDataName", "Predefined", "Ref", "DeletionMark", "IsFolder?Folders",
+                    "Owner?Owner", "Parent?Hier", "Description?Descr", "Code?Code"],
+        # Posted есть всегда, и при Posting=Deny (структура хранения WMS: _Posted у Счет, СчетВходящий)
+        'Document': ["Posted", "Ref", "DeletionMark", "Date", "Number?Number"],
+        # Иерархия ПВХ - только групп: IsFolder вместе с Parent
+        'ChartOfCharacteristicTypes': ["PredefinedDataName", "Predefined", "Ref", "DeletionMark",
+                                       "IsFolder?Hier", "Parent?Hier", "Description?Descr", "Code?Code",
+                                       "ValueType"],
+        # Иерархия счетов встроенная (свойства Hierarchical нет) - Parent всегда
+        'ChartOfAccounts': ["PredefinedDataName", "Predefined", "Ref", "DeletionMark", "Parent",
+                            "Description?Descr", "Code?Code", "Order?Order", "Type", "OffBalance"],
+        # Спецификация даёт лишь ActionPeriodIsBasic (§12.3); остальное - набор платформы
+        'ChartOfCalculationTypes': ["PredefinedDataName", "Predefined", "Ref", "DeletionMark",
+                                    "Description?Descr", "Code?Code", "ActionPeriodIsBasic?ActionPeriod"],
+        'ExchangePlan': ["Ref", "DeletionMark", "Description?Descr", "Code?Code", "ThisNode", "SentNo",
+                         "ReceivedNo"],
+        'BusinessProcess': ["Ref", "DeletionMark", "Date", "Number?Number", "Started", "Completed", "HeadTask"],
+        'Task': ["Ref", "DeletionMark", "Date", "Number?Number", "Description?Descr", "Executed", "RoutePoint",
+                 "BusinessProcess"],
+    }
+
+    def _standard_attributes(self, kind: str, props: Optional[ET.Element], ns: Dict[str, str],
+                             has_owners: bool = False) -> List[str]:
+        """Стандартные реквизиты объекта вида kind (рус. имена); DataProcessor/Report и прочие - []."""
+        def prop(tag: str) -> str:
+            return self._find_text(props, f'md:{tag}', ns) if props is not None else ""
+
+        hierarchical = prop('Hierarchical').lower() == 'true'
+        conditions = {
+            "Hier": hierarchical,
+            "Folders": hierarchical and prop('HierarchyType') != 'HierarchyOfItems',
+            "Owner": has_owners,
+            "Code": prop('CodeLength') != '0',
+            "Descr": prop('DescriptionLength') != '0',
+            "Number": prop('NumberLength') != '0',
+            "Order": prop('OrderLength') != '0',
+            "ActionPeriod": prop('ActionPeriodUse').lower() == 'true',
+        }
+        translate = self.get_standard_attribute_map()
+        result = []
+        for spec in self.STANDARD_ATTRIBUTES_BY_KIND.get(kind, []):
+            name, _, condition = spec.partition('?')
+            if not condition or conditions[condition]:
+                result.append(translate.get(name, name))
+        return result
+
+    def _parse_document_xml(self, document_elem: ET.Element, ns: Dict[str, str], kind: str = 'Document') -> Dict:
         """
         Парсер для Document (Документ) из 1C конфигурации.
         Извлекает все реквизиты, табличные части и регистры.
+        Тем же разбором - обработки, отчёты, ПВХ, планы и т.п. (kind - вид объекта для стандартных реквизитов).
         """
         
         # ===== Properties: Name, Synonym, Comment, RegisterRecords =====
@@ -632,19 +1046,8 @@ class Config1CParser:
                     if register_ref:
                         register_records.append(self.normalize_type(register_ref))
 
-        # ===== StandardAttributes (стандартные реквизиты документа) =====
-        standard_attrs = []
-        std_attr_translate = self.get_standard_attribute_map()
-        
-        if props is not None:
-            std_block = props.find('md:StandardAttributes', ns)
-            if std_block is not None:
-                for std_attr_elem in std_block:
-                    # xr:StandardAttribute с атрибутом name
-                    name_attr = std_attr_elem.get('name')
-                    if name_attr:
-                        std_rus = std_attr_translate.get(name_attr, name_attr)
-                        standard_attrs.append(std_rus)
+        # ===== StandardAttributes - по виду объекта (обработка/отчёт - без стандартных реквизитов) =====
+        standard_attrs = self._standard_attributes(kind, props, ns)
 
         # ===== ChildObjects/Attribute (реквизиты документа) =====
         attributes = []
@@ -693,14 +1096,8 @@ class Config1CParser:
                 ts_syn = self._find_v8_content(ts_props, 'md:Synonym', ns) or ts_name
                 ts_comment = self._find_text(ts_props, 'md:Comment', ns)
                 
-                # === StandardAttributes табличной части ===
-                ts_standard_attrs = []
-                ts_std_block = ts_props.find('md:StandardAttributes', ns)
-                if ts_std_block is not None:
-                    for std_attr in ts_std_block:
-                        std_name = std_attr.get('name')
-                        if std_name:
-                            ts_standard_attrs.append(std_attr_translate.get(std_name, std_name))
+                # === StandardAttributes табличной части: всегда НомерСтроки (блок в XML может отсутствовать) ===
+                ts_standard_attrs = [self.get_standard_attribute_map()["LineNumber"]]
                 
                 # === ChildObjects/Attribute (реквизиты табличной части) ===
                 ts_attributes = []
@@ -780,7 +1177,8 @@ class Config1CParser:
             'Quarter': 'Квартал',
             'Year': 'Год',
             'Nonperiodical': 'Непериодический',
-            'nonperiodic': 'Непериодический'
+            'nonperiodic': 'Непериодический',
+            'RecorderPosition': 'ПозицияРегистратора'
         }
         periodicity = periodicity_map.get(periodicity, periodicity)
         
@@ -1138,6 +1536,191 @@ class Config1CParser:
             "properties": properties
         }
 
+    # Подчинённые поля прочих видов: ChildObjects/<тег> -> пометка в описании поля
+    EXTRA_FIELD_KINDS = {
+        "AccountingFlag": "признак учета",
+        "ExtDimensionAccountingFlag": "признак учета субконто",
+        "AddressingAttribute": "реквизит адресации",
+    }
+
+    # Значимые свойства видов метаданных без отдельного разборщика: тег -> имя в выгрузке
+    KIND_PROPERTY_NAMES = {
+        "ChartOfAccounts": "План счетов",
+        "ChartOfCalculationTypes": "План видов расчета",
+        "Correspondence": "Корреспонденция",
+        "ExtDimensionTypes": "Виды субконто",
+        "MaxExtDimensionCount": "Макс. количество субконто",
+        "Periodicity": "Периодичность",
+        "ActionPeriod": "Период действия",
+        "BasePeriod": "Базовый период",
+        "Schedule": "График",
+        "DependenceOnCalculationTypes": "Зависимость от видов расчета",
+        "BaseCalculationTypes": "Базовые виды расчета",
+        "ActionPeriodUse": "Использует период действия",
+        "Task": "Задача",
+        "Addressing": "Адресация",
+        "MainAddressingAttribute": "Основной реквизит адресации",
+        "CurrentPerformer": "Текущий исполнитель",
+        "DistributedInfoBase": "Распределенная информационная база",
+        "RegisteredDocuments": "Регистрируемые документы",
+        "Documents": "Документы",
+        "RegisterRecords": "Движения",
+        "MoveBoundaryOnPosting": "Перемещение границы при проведении",
+        "Type": "Тип",
+        "Content": "Состав",
+        "Location": "Хранение",
+        "Use": "Использование",
+        "Group": "Группа",
+        "CommandParameterType": "Тип параметра команды",
+        "ParameterUseMode": "Режим использования параметра",
+        "ModifiesData": "Изменяет данные",
+        "TemplateType": "Тип макета",
+        "RootURL": "Корневой URL",
+        "Namespace": "Пространство имен",
+        "XDTOPackages": "Пакеты XDTO",
+        "AutoUse": "Автоиспользование",
+        "DataSeparation": "Разделение данных",
+        "Explanation": "Пояснение",
+        "Category": "Категория",
+        "IncludeInCommandInterface": "Включать в командный интерфейс",
+        "ExternalIntegrationServiceAddress": "Адрес внешнего сервиса интеграции",
+    }
+
+    def _parse_field(self, elem: ET.Element, ns: Dict[str, str]) -> Dict:
+        """Поле (реквизит/измерение/ресурс/графа): имя, синоним, тип, комментарий, свойства."""
+        props = elem.find('md:Properties', ns)
+        if props is None:
+            return {}
+        name = self._find_text(props, 'md:Name', ns)
+        types = []
+        type_el = props.find('md:Type', ns)
+        if type_el is not None:
+            types = [self.normalize_type(t.text.strip()) for t in self._type_nodes(type_el, ns) if t.text]
+            if not types and type_el.text and type_el.text.strip():
+                types.append(self.normalize_type(type_el.text.strip()))
+        return {
+            "name": name,
+            "synonym": self._find_v8_content(props, 'md:Synonym', ns) or name,
+            "type": ", ".join(types) if types else "Неопределено",
+            "comment": self._find_text(props, 'md:Comment', ns),
+            **self._field_props(props, ns),
+        }
+
+    def _child_fields(self, elem: ET.Element, ns: Dict[str, str], kinds: Dict[str, str]) -> List[Dict]:
+        """Поля ChildObjects указанных тегов; к комментарию добавляется вид поля."""
+        result = []
+        for tag, label in kinds.items():
+            for child in elem.findall(f'md:ChildObjects/md:{tag}', ns):
+                field = self._parse_field(child, ns)
+                if field:
+                    field["comment"] = f"{label}; {field['comment']}" if field["comment"] else label
+                    result.append(field)
+        return result
+
+    def _property_value(self, node: ET.Element, ns: Dict[str, str]):
+        """Значение свойства: типы, список ссылок (xr:Item), локализованная строка или текст."""
+        if node.find('v8:Type', ns) is not None or node.find('v8:TypeSet', ns) is not None:
+            return ", ".join(self.normalize_type(t.text.strip()) for t in self._type_nodes(node, ns) if t.text)
+        items = node.findall('xr:Item', ns)
+        if items:
+            return [self.normalize_type((i.text or "").strip()) for i in items if (i.text or "").strip()]
+        if node.find('v8:item', ns) is not None:
+            return self._find_v8_content(node, '.', ns)
+        text = (node.text or "").strip()
+        return self.normalize_type(text) if re.match(r'^[A-Za-z]+\.\S+$', text) else text
+
+    def _kind_properties(self, elem: ET.Element, ns: Dict[str, str]) -> Dict:
+        """Значимые свойства (KIND_PROPERTY_NAMES) с непустыми значениями."""
+        props = elem.find('md:Properties', ns)
+        result = {}
+        if props is None:
+            return result
+        for child in props:
+            tag = self._strip_ns(child.tag)
+            if tag not in self.KIND_PROPERTY_NAMES:
+                continue
+            value = self._property_value(child, ns)
+            if value not in ("", [], None):
+                result[self.KIND_PROPERTY_NAMES[tag]] = value
+        return result
+
+    def _parse_generic_xml(self, elem: ET.Element, ns: Dict[str, str], kind: str) -> Dict:
+        """Вид метаданных без отдельного разборщика: имя, синоним, значимые свойства,
+        поля ChildObjects (реквизиты, измерения, ресурсы, графы журнала), операции web- и HTTP-сервисов."""
+        props = elem.find('md:Properties', ns)
+        name = self._find_text(props, 'md:Name', ns) if props is not None else ""
+        result = {
+            "name": name,
+            "synonym": (self._find_v8_content(props, 'md:Synonym', ns) if props is not None else "") or name,
+            "comment": self._find_text(props, 'md:Comment', ns) if props is not None else "",
+            "standard_attributes": [],
+            "attributes": [self._parse_field(a, ns) for a in elem.findall('md:ChildObjects/md:Attribute', ns)],
+            "tabular_sections": [],
+            "dimensions": [self._parse_field(d, ns) for d in elem.findall('md:ChildObjects/md:Dimension', ns)],
+            "resources": [self._parse_field(r, ns) for r in elem.findall('md:ChildObjects/md:Resource', ns)],
+            "properties": self._kind_properties(elem, ns),
+        }
+        # Графы журнала документов: тип - список ссылок на реквизиты документов
+        for column in elem.findall('md:ChildObjects/md:Column', ns):
+            cprops = column.find('md:Properties', ns)
+            if cprops is None:
+                continue
+            cname = self._find_text(cprops, 'md:Name', ns)
+            refs_el = cprops.find('md:References', ns)
+            refs = self._property_value(refs_el, ns) if refs_el is not None else []
+            result["attributes"].append({
+                "name": cname,
+                "synonym": self._find_v8_content(cprops, 'md:Synonym', ns) or cname,
+                "type": "графа журнала",
+                "comment": ", ".join(refs) if isinstance(refs, list) else str(refs or ""),
+            })
+        if kind == 'HTTPService':
+            methods = []
+            for tmpl in elem.findall('md:ChildObjects/md:URLTemplate', ns):
+                template = self._find_text(tmpl, 'md:Properties/md:Template', ns)
+                for method in tmpl.findall('md:ChildObjects/md:Method', ns):
+                    http = self._find_text(method, 'md:Properties/md:HTTPMethod', ns)
+                    handler = self._find_text(method, 'md:Properties/md:Handler', ns)
+                    methods.append(f"{http} {template} -> {handler}")
+            if methods:
+                result["properties"]["Методы"] = methods
+        elif kind == 'WebService':
+            operations = []
+            for op in elem.findall('md:ChildObjects/md:Operation', ns):
+                op_name = self._find_text(op, 'md:Properties/md:Name', ns)
+                proc = self._find_text(op, 'md:Properties/md:ProcedureName', ns)
+                operations.append(f"{op_name} -> {proc}" if proc and proc != op_name else op_name)
+            if operations:
+                result["properties"]["Операции"] = operations
+        result["attributes"] = [a for a in result["attributes"] if a]
+        result["dimensions"] = [d for d in result["dimensions"] if d]
+        result["resources"] = [r for r in result["resources"] if r]
+        return result
+
+    def _exchange_plan_content(self, xml_file: Path) -> List[str]:
+        """Состав плана обмена (Ext/Content.xml): объекты, с пометкой «без авторегистрации»."""
+        content_xml = xml_file.parent / xml_file.stem / "Ext" / "Content.xml"
+        if not content_xml.exists():
+            return []
+        try:
+            root = ET.parse(content_xml).getroot()
+        except ET.ParseError:
+            return []
+        result = []
+        for item in root.iter():
+            if self._strip_ns(item.tag) != "Item":
+                continue
+            metadata, auto = "", ""
+            for child in item:
+                tag = self._strip_ns(child.tag)
+                if tag == "Metadata":
+                    metadata = (child.text or "").strip()
+                elif tag == "AutoRecord":
+                    auto = (child.text or "").strip()
+            if metadata:
+                result.append(self.normalize_type(metadata) + (" (без авторегистрации)" if auto == "Deny" else ""))
+        return result
+
     def _strip_ns(self, tag: str) -> str:
         """Убирает namespace из тега XML"""
         if '}' in tag:
@@ -1175,6 +1758,40 @@ class Config1CParser:
         "CalculationRegister": "РегистрРасчета",
         "InformationRegisterRecordKey": "РегистрСведенийКлючЗаписи",
         "AccumulationRegisterRecordKey": "РегистрНакопленияКлючЗаписи",
+        # Прочие виды метаданных (состав подсистем и планов обмена, ссылки в свойствах)
+        "Constant": "Константа",
+        "CommonModule": "ОбщийМодуль",
+        "DataProcessor": "Обработка",
+        "Report": "Отчет",
+        "CommonForm": "ОбщаяФорма",
+        "CommonCommand": "ОбщаяКоманда",
+        "CommandGroup": "ГруппаКоманд",
+        "CommonTemplate": "ОбщийМакет",
+        "CommonAttribute": "ОбщийРеквизит",
+        "CommonPicture": "ОбщаяКартинка",
+        "SessionParameter": "ПараметрСеанса",
+        "FunctionalOption": "ФункциональнаяОпция",
+        "FunctionalOptionsParameter": "ПараметрФункциональныхОпций",
+        "Subsystem": "Подсистема",
+        "Role": "Роль",
+        "ScheduledJob": "РегламентноеЗадание",
+        "EventSubscription": "ПодпискаНаСобытие",
+        "WebService": "WebСервис",
+        "HTTPService": "HTTPСервис",
+        "IntegrationService": "СервисИнтеграции",
+        "WSReference": "WSСсылка",
+        "XDTOPackage": "ПакетXDTO",
+        "ExternalDataSource": "ВнешнийИсточникДанных",
+        "FilterCriterion": "КритерийОтбора",
+        "SettingsStorage": "ХранилищеНастроек",
+        "DocumentJournal": "ЖурналДокументов",
+        "DocumentNumerator": "НумераторДокументов",
+        "Sequence": "Последовательность",
+        "Bot": "Бот",
+        "Style": "Стиль",
+        "StyleItem": "ЭлементСтиля",
+        "Language": "Язык",
+        "Interface": "Интерфейс",
     }
 
     # Платформенные типы
@@ -1231,6 +1848,12 @@ class Config1CParser:
         if rt in self.PRIMITIVE_TYPE_MAP:
             return self.PRIMITIVE_TYPE_MAP[rt]
 
+        # Локально объявленный префикс (xmlns:d5p1="..." прямо на v8:Type): d5p1:Chart, d4p1:CatalogRef.X.
+        # Один и тот же dNpM означает разные пространства, поэтому префикс просто снимается (spec form §1)
+        local = re.match(r'^d\d+p\d+:(.+)$', rt)
+        if local:
+            return self.normalize_type(local.group(1))
+
         # cfg:<Вид>.<Имя>, <Вид>.<Имя> или просто <Вид>
         m = re.match(r'^(?:cfg:)?([A-Za-z]+)(?:\.(.+))?$', rt)
         if m and m.group(1) in self.REF_KIND_MAP:
@@ -1261,6 +1884,20 @@ class Config1CParser:
             "Posted": "Проведен",
             "Number": "Номер",
             "Date": "Дата",
+            "ValueType": "ТипЗначения",
+            "Order": "Порядок",
+            "Type": "Вид",
+            "OffBalance": "Забалансовый",
+            "ThisNode": "ЭтотУзел",
+            "SentNo": "НомерОтправленного",
+            "ReceivedNo": "НомерПринятого",
+            "Started": "Стартован",
+            "Completed": "Завершен",
+            "HeadTask": "ВедущаяЗадача",
+            "Executed": "Выполнена",
+            "RoutePoint": "ТочкаМаршрута",
+            "BusinessProcess": "БизнесПроцесс",
+            "ActionPeriodIsBasic": "ПериодДействияБазовый",
             "Recorder": "Регистратор",
             "Active": "Активный",
             "Comment": "Комментарий",
@@ -1285,8 +1922,6 @@ class Config1CParser:
         form_events = {}
         if form_xml_path and form_xml_path.exists():
             form_events = self.parse_form_events_from_xml(form_xml_path)
-            if form_events:
-                code = self.inject_annotations_into_code(code, form_events)
 
         # Собираем процедуры и функции БЕЗ вызовов
         procedures, functions = self.parse_all_procedures_functions(code, form_events, obj_name, obj_type, module_type, extract_calls=False)
@@ -1330,10 +1965,6 @@ class Config1CParser:
             form_events = {}
             if form_xml_path and form_xml_path.exists():
                 form_events = self.parse_form_events_from_xml(form_xml_path)
-                
-                # Если есть события из XML, добавляем аннотации прямо в код
-                if form_events:
-                    code = self.inject_annotations_into_code(code, form_events)
 
         lines = code.split('\n')
         lines_count = len(lines)
@@ -1368,128 +1999,74 @@ class Config1CParser:
             functions=functions
         )
         
-        # Сохраняем модифицированный код (с добавленными аннотациями) для последующего сохранения
-        module_info.modified_code = code if form_events else None
+        # Код модуля сохраняется без изменений (аннотации из Form.xml - в метаданных процедур)
+        module_info.modified_code = None
         
         return module_info
     
     def parse_form_events_from_xml(self, form_xml_path: Path) -> Dict[str, Dict]:
+        """Обработчики расширения с callType из Form.xml формы расширения (события формы, элементов, команд).
+
+        Возвращает {имя_процедуры: {event_name, target_procedure, annotation_type}}; event_name - ключ события
+        ("OnOpen", "Элемент Поле1: OnChange", "Команда Записать: Action"). Цель перехвата - обработчик того же
+        события заимствованной формы: из секции BaseForm, если она выгружена; иначе для событий самой формы -
+        стандартное имя обработчика (ПриОткрытии), для элементов и команд - пусто (уточняется при объединении
+        по Form.xml основной конфигурации).
         """
-        Парсит XML формы и извлекает события с callType.
-        Возвращает словарь: {имя_процедуры: {'event_name': ..., 'call_type': ...}}
-        """
-        events = {}
         try:
-            tree = ET.parse(form_xml_path)
-            root = tree.getroot()
-            
-            # Ищем элемент Events
-            # Пространство имен формы
-            ns = {'': 'http://v8.1c.ru/8.3/xcf/logform'}
-            
-            # Ищем все элементы Event
-            for event in root.findall('.//Event', ns):
-                event_name = event.get('name')  # OnCreateAtServer
-                call_type = event.get('callType')  # Before, After, Instead
-                handler_name = event.text  # ааПриСозданииНаСервереПосле
-                
-                if handler_name and call_type:
-                    # Преобразуем event_name в имя процедуры (OnCreateAtServer -> ПриСозданииНаСервере)
-                    target_proc_name = self._event_name_to_proc_name(event_name)
-                    
-                    # Преобразуем callType
-                    annotation_type = ""
-                    if call_type == "Before":
-                        annotation_type = "Перед"
-                    elif call_type == "After":
-                        annotation_type = "После"
-                    elif call_type in ("Instead", "Override"):  # Override используется в XML расширений
-                        annotation_type = "Вместо"
-                    
-                    events[handler_name.strip()] = {
-                        'event_name': event_name,
-                        'target_procedure': target_proc_name,
-                        'annotation_type': annotation_type
-                    }
-        
+            info = form_event_handlers(form_xml_path)
         except Exception as e:
-            # Если не удалось распарсить XML, просто возвращаем пустой словарь
-            pass
-        
+            print(f"  ⚠️ События формы {form_xml_path}: {e}")
+            return {}
+        base = info["base"] or {}
+        events = {}
+        for it in info["intercepts"]:
+            key = it["key"]
+            target = base.get(key) or ("" if ":" in key else self._event_name_to_proc_name(key))
+            events[it["handler"]] = {
+                'event_name': key,
+                'target_procedure': target,
+                'annotation_type': it["annotation_type"],
+            }
         return events
-    
+
+    # Стандартные имена обработчиков событий управляемой формы (когда заимствованная форма не выгружена)
+    FORM_EVENT_HANDLER_NAMES = {
+        'OnCreateAtServer': 'ПриСозданииНаСервере',
+        'OnOpen': 'ПриОткрытии',
+        'OnReopen': 'ПриПовторномОткрытии',
+        'BeforeClose': 'ПередЗакрытием',
+        'OnClose': 'ПриЗакрытии',
+        'NotificationProcessing': 'ОбработкаОповещения',
+        'ChoiceProcessing': 'ОбработкаВыбора',
+        'NewWriteProcessing': 'ОбработкаЗаписиНового',
+        'ExternalEvent': 'ВнешнееСобытие',
+        'URLProcessing': 'ОбработкаНавигационнойСсылки',
+        'OnReadAtServer': 'ПриЧтенииНаСервере',
+        'BeforeWrite': 'ПередЗаписью',
+        'BeforeWriteAtServer': 'ПередЗаписьюНаСервере',
+        'OnWriteAtServer': 'ПриЗаписиНаСервере',
+        'AfterWriteAtServer': 'ПослеЗаписиНаСервере',
+        'AfterWrite': 'ПослеЗаписи',
+        'FillCheckProcessingAtServer': 'ОбработкаПроверкиЗаполненияНаСервере',
+        'OnLoadDataFromSettingsAtServer': 'ПриЗагрузкеДанныхИзНастроекНаСервере',
+        'BeforeLoadDataFromSettingsAtServer': 'ПередЗагрузкойДанныхИзНастроекНаСервере',
+        'OnSaveDataInSettingsAtServer': 'ПриСохраненииДанныхВНастройкахНаСервере',
+        'ActivationProcessing': 'ОбработкаАктивизации',
+        'OnChangeParameters': 'ПриИзмененииПараметров',
+        # события объекта (модуль объекта / обычная форма)
+        'OnWrite': 'ПриЗаписи',
+        'BeforeDelete': 'ПередУдалением',
+        'OnCopy': 'ПриКопировании',
+        'Filling': 'ОбработкаЗаполнения',
+        'FillCheckProcessing': 'ОбработкаПроверкиЗаполнения',
+        'Posting': 'ОбработкаПроведения',
+        'UndoPosting': 'ОбработкаУдаленияПроведения',
+    }
+
     def _event_name_to_proc_name(self, event_name: str) -> str:
-        """
-        Преобразует английское имя события в русское имя процедуры.
-        OnCreateAtServer -> ПриСозданииНаСервере
-        """
-        # Словарь основных событий
-        event_mapping = {
-            'OnCreateAtServer': 'ПриСозданииНаСервере',
-            'OnOpen': 'ПриОткрытии',
-            'OnClose': 'ПриЗакрытии',
-            'BeforeWrite': 'ПередЗаписью',
-            'AfterWrite': 'ПослеЗаписи',
-            'OnWrite': 'ПриЗаписи',
-            'BeforeDelete': 'ПередУдалением',
-            'OnCopy': 'ПриКопировании',
-            'Filling': 'ОбработкаЗаполнения',
-            'FillingCheckProcessing': 'ОбработкаПроверкиЗаполнения',
-            'Posting': 'ОбработкаПроведения',
-            'UndoPosting': 'ОбработкаУдаленияПроведения',
-        }
-        
-        return event_mapping.get(event_name, event_name)
-    
-    def inject_annotations_into_code(self, code: str, form_events: Dict[str, Dict]) -> str:
-        """
-        Добавляет аннотации в код BSL перед процедурами, которые имеют события из XML.
-        Это позволяет скрипту объединения видеть аннотации как обычные строки в коде.
-        """
-        lines = code.split('\n')
-        result_lines = []
-        
-        # Паттерны для поиска процедур
-        proc_pattern = re.compile(
-            r'^\s*(?:Процедура|Procedure)\s+(\w+)\s*\(',
-            re.IGNORECASE
-        )
-        func_pattern = re.compile(
-            r'^\s*(?:Функция|Function)\s+(\w+)\s*\(',
-            re.IGNORECASE
-        )
-        
-        for i, line in enumerate(lines):
-            # Проверяем, начинается ли процедура или функция
-            proc_match = proc_pattern.match(line)
-            func_match = func_pattern.match(line)
-            
-            if proc_match or func_match:
-                proc_name = proc_match.group(1) if proc_match else func_match.group(1)
-                
-                # Проверяем, есть ли для этой процедуры событие из XML
-                if proc_name in form_events:
-                    event_info = form_events[proc_name]
-                    annotation_type = event_info['annotation_type']
-                    target_proc = event_info['target_procedure']
-                    
-                    # Формируем аннотацию
-                    if annotation_type == "Перед":
-                        annotation = f'&Перед("{target_proc}")'
-                    elif annotation_type == "После":
-                        annotation = f'&После("{target_proc}")'
-                    elif annotation_type == "Вместо":
-                        annotation = f'&Вместо("{target_proc}")'
-                    else:
-                        annotation = None
-                    
-                    # Добавляем аннотацию перед процедурой
-                    if annotation:
-                        result_lines.append(annotation)
-            
-            result_lines.append(line)
-        
-        return '\n'.join(result_lines)
+        """OnCreateAtServer -> ПриСозданииНаСервере; неизвестное событие - как есть."""
+        return self.FORM_EVENT_HANDLER_NAMES.get(event_name, event_name)
 
     def find_procedure_start_line(self, lines: List[str], proc_line_num: int, max_lines: int = 20) -> int:
         """
@@ -1639,304 +2216,119 @@ class Config1CParser:
         unique_calls = sorted(list(set(calls)))
         return unique_calls
 
-    def parse_all_procedures_functions(self, code: str, form_events: Dict[str, Dict] = None, 
+    def parse_all_procedures_functions(self, code: str, form_events: Dict[str, Dict] = None,
                                        obj_name: str = None, obj_type: str = None, module_type: str = None,
                                        extract_calls: bool = True, procedures_names: set = None, functions_names: set = None) -> Tuple[List[Dict], List[Dict]]:
-        """Парсинг всех процедур и функций с позициями в коде, аннотациями расширений и событиями из XML"""
+        """Парсинг всех процедур и функций с позициями в коде, аннотациями расширений и событиями из XML.
+
+        Объявление может занимать несколько строк (параметры по строкам, «Экспорт» на следующей строке),
+        начинаться с «Асинх»; конец - КонецПроцедуры/КонецФункции с комментарием или «;» после.
+        Незакрытая процедура закрывается строкой перед следующим объявлением.
+        """
         if form_events is None:
             form_events = {}
-        
+
         procedures = []
         functions = []
-        
         lines = code.split('\n')
-        
-        # Паттерны для процедур и функций
-        proc_pattern = re.compile(
-            r'^\s*(?:Процедура|Procedure)\s+(\w+)\s*\((.*?)\)\s*(Экспорт|Export)?',
-            re.IGNORECASE
-        )
-        func_pattern = re.compile(
-            r'^\s*(?:Функция|Function)\s+(\w+)\s*\((.*?)\)\s*(Экспорт|Export)?',
-            re.IGNORECASE
-        )
-        end_proc_pattern = re.compile(r'^\s*(?:КонецПроцедуры|EndProcedure)\s*$', re.IGNORECASE)
-        end_func_pattern = re.compile(r'^\s*(?:КонецФункции|EndFunction)\s*$', re.IGNORECASE)
-        
-        # Паттерн для аннотаций расширений
-        # Поддерживаем: &Перед, &После, &Вместо, &ИзменениеИКонтроль и English варианты
+
+        # Паттерн для аннотаций расширений: &Перед, &После, &Вместо, &ИзменениеИКонтроль и English варианты
         annotation_pattern = re.compile(
             r'^\s*&(?:Перед|После|Вместо|ИзменениеИКонтроль|Before|After|Instead|ChangeAndValidate)\s*\(\s*["\']?(\w+)["\']?\s*\)',
             re.IGNORECASE
         )
-        
-        # Стек для отслеживания вложенных процедур/функций
-        current_procedure = None
-        current_function = None
-        last_annotation = None  # Хранит информацию об аннотации с предыдущей строки
-        
-        # Собираем все имена процедур/функций текущего модуля для быстрой проверки
-        # Делаем предварительный проход для сбора имен (быстрее чем перебирать все ключи индекса)
-        current_module_names = set()
-        for line in lines:
-            proc_match = proc_pattern.match(line)
-            if proc_match:
-                current_module_names.add(proc_match.group(1))
-            func_match = func_pattern.match(line)
-            if func_match:
-                current_module_names.add(func_match.group(1))
-        
-        for line_num, line in enumerate(lines, start=1):
-            if current_procedure and end_proc_pattern.match(line):
-                current_procedure['end_line'] = line_num
-                if current_procedure['end_line'] <= current_procedure['start_line']:
-                    current_procedure = None
-                    continue
-                
-                proc_code_lines = lines[current_procedure['start_line'] - 1:current_procedure['end_line']]
-                proc_code = '\n'.join(proc_code_lines)
-                if extract_calls:
-                    current_procedure['calls_to'] = self.extract_procedure_calls(
-                        proc_code, obj_name, obj_type, current_procedure['name'], current_module_names
-                    )
-                else:
-                    current_procedure['calls_to'] = []
-                
-                procedures.append(current_procedure)
-                current_procedure = None
+
+        # Предварительный проход: все объявления модуля (с многострочными сигнатурами)
+        declarations = {}
+        for i, line in enumerate(lines):
+            if DECL_START_RE.match(line):
+                decl = parse_declaration(lines, i)
+                if decl:
+                    declarations[i] = decl
+        current_module_names = {d['name'] for d in declarations.values()}
+
+        def close(item: Dict, end_line: int):
+            item['end_line'] = end_line
+            body = '\n'.join(lines[item['start_line'] - 1:end_line])
+            item['calls_to'] = (self.extract_procedure_calls(body, obj_name, obj_type, item['name'],
+                                                             current_module_names) if extract_calls else [])
+            item['sql_calls'] = extract_sql_calls(body)
+            (functions if item['is_function'] else procedures).append(item)
+
+        current = None
+        last_annotation = None
+        skip_until = -1
+        for idx, line in enumerate(lines):
+            line_num = idx + 1
+            if idx <= skip_until:
+                continue  # продолжение многострочной сигнатуры
+
+            if current and END_RE.match(line):
+                if line_num > current['start_line']:
+                    close(current, line_num)
+                current = None
                 continue
-            
-            if current_function and end_func_pattern.match(line):
-                if line_num <= current_function['start_line']:
-                    continue
-                current_function['end_line'] = line_num
-                
-                # Извлекаем код функции и вызовы
-                func_code_lines = lines[current_function['start_line'] - 1:current_function['end_line']]
-                func_code = '\n'.join(func_code_lines)
-                if extract_calls:
-                    current_function['calls_to'] = self.extract_procedure_calls(
-                        func_code, obj_name, obj_type, current_function['name'], current_module_names
-                    )
-                else:
-                    current_function['calls_to'] = []
-                
-                functions.append(current_function)
-                current_function = None
-                continue
-            
-            # Проверяем аннотацию
+
             annotation_match = annotation_pattern.match(line)
             if annotation_match:
                 annotation_text = line.strip()
-                target_name = annotation_match.group(1)
-                
-                # Определяем тип аннотации
                 annotation_type = ""
                 if re.search(r'&(?:Перед|Before)', annotation_text, re.IGNORECASE):
                     annotation_type = "Перед"
                 elif re.search(r'&(?:После|After)', annotation_text, re.IGNORECASE):
                     annotation_type = "После"
-                elif re.search(r'&(?:Вместо|Instead)', annotation_text, re.IGNORECASE):
-                    annotation_type = "Вместо"
-                elif re.search(r'&(?:ИзменениеИКонтроль|ChangeAndValidate)', annotation_text, re.IGNORECASE):
-                    # ИзменениеИКонтроль по умолчанию ведёт себя как "Вместо"
-                    annotation_type = "Вместо"
-                
-                last_annotation = {
-                    'type': annotation_type,
-                    'target': target_name
-                }
+                elif re.search(r'&(?:Вместо|Instead|ИзменениеИКонтроль|ChangeAndValidate)', annotation_text, re.IGNORECASE):
+                    annotation_type = "Вместо"  # ИзменениеИКонтроль ведёт себя как "Вместо"
+                last_annotation = {'type': annotation_type, 'target': annotation_match.group(1)}
                 continue
-            
-            # Ищем начало процедуры
-            proc_match = proc_pattern.match(line)
-            if proc_match:
-                # ДОПОЛНИТЕЛЬНАЯ ВАЛИДАЦИЯ: Проверяем что строка действительно начинается с "Процедура" или "Procedure"
-                line_stripped = line.strip()
-                if not (line_stripped.startswith('Процедура') or line_stripped.startswith('Procedure') or 
-                        line_stripped.lower().startswith('процедура') or line_stripped.lower().startswith('procedure')):
-                    # Это не определение процедуры, пропускаем
-                    continue
-                
-                name = proc_match.group(1)
-                params_str = proc_match.group(2).strip()
-                is_export = proc_match.group(3) is not None
-                
-                params = []
-                if params_str:
-                    params = [p.strip().split('=')[0].strip() for p in params_str.split(',')]
-                
-                # Проверяем аннотацию из кода или из XML
-                annotation_type = ""
-                annotation_target = ""
-                
+
+            decl = declarations.get(idx)
+            if decl:
+                if current:
+                    # предыдущая процедура не закрыта - закрываем перед новым объявлением
+                    close(current, line_num - 1)
+                    current = None
+
+                name = decl['name']
+                annotation_type, annotation_target, annotation_event = "", "", ""
                 if last_annotation:
-                    # Есть аннотация в коде (&Перед, &После, &Вместо)
-                    annotation_type = last_annotation['type']
-                    annotation_target = last_annotation['target']
+                    annotation_type, annotation_target = last_annotation['type'], last_annotation['target']
                 elif name in form_events:
-                    # Есть событие из XML формы
-                    event_info = form_events[name]
-                    annotation_type = event_info['annotation_type']
-                    annotation_target = event_info['target_procedure']
-                
-                # ВАЛИДАЦИЯ: Если предыдущая процедура еще не закрыта - закрываем её сначала
-                if current_procedure:
-                    current_procedure['end_line'] = line_num - 1
-                    
-                    # Извлекаем код процедуры и вызовы
-                    proc_code_lines = lines[current_procedure['start_line'] - 1:current_procedure['end_line']]
-                    proc_code = '\n'.join(proc_code_lines)
-                    if extract_calls:
-                        current_procedure['calls_to'] = self.extract_procedure_calls(
-                            proc_code, obj_name, obj_type, current_procedure['name'], current_module_names
-                        )
-                    else:
-                        current_procedure['calls_to'] = []
-                    
-                    procedures.append(current_procedure)
-                    current_procedure = None
-                
-                # Определяем реальное начало процедуры (с учетом директив &НаСервере, &НаКлиенте и комментариев)
-                actual_start_line = self.find_procedure_start_line(lines, line_num)
-                
-                current_procedure = {
+                    annotation_type = form_events[name]['annotation_type']
+                    annotation_target = form_events[name]['target_procedure']
+                    annotation_event = form_events[name]['event_name']
+
+                current = {
                     'name': name,
-                    'is_export': is_export,
-                    'is_function': False,
-                    'params': params,
-                    'start_line': actual_start_line,  # Реальное начало (первая строка с директивой/комментарием или сама строка с Процедура)
+                    'is_export': decl['is_export'],
+                    'is_function': decl['is_function'],
+                    'params': decl['params'],
+                    'params_decl': decl['params_decl'],
+                    # Реальное начало: первая строка с директивой (&НаСервере) / комментарием над объявлением
+                    'start_line': self.find_procedure_start_line(lines, line_num),
                     'end_line': 0,
                     'annotation_type': annotation_type,
                     'annotation_target': annotation_target
                 }
-                
-                # Добавляем процедуру в индекс сразу при обнаружении
+                if annotation_event:
+                    # Перехват события формы из Form.xml: ключ события - чтобы уточнить цель при объединении
+                    current['annotation_event'] = annotation_event
                 if obj_name:
-                    index_key = obj_name
-                    if obj_type == 'ОбщийМодуль':
-                        index_key = f"{obj_type}.{obj_name}"
-                    if index_key not in self.procedures_index:
-                        self.procedures_index[index_key] = set()
-                    self.procedures_index[index_key].add(name)
-                
-                last_annotation = None  # Сбрасываем аннотацию
-                continue
-            
-            # Ищем начало функции
-            func_match = func_pattern.match(line)
-            if func_match:
-                # ДОПОЛНИТЕЛЬНАЯ ВАЛИДАЦИЯ: Проверяем что строка действительно начинается с "Функция" или "Function"
-                line_stripped = line.strip()
-                if not (line_stripped.startswith('Функция') or line_stripped.startswith('Function') or 
-                        line_stripped.lower().startswith('функция') or line_stripped.lower().startswith('function')):
-                    # Это не определение функции, пропускаем
-                    continue
-                
-                name = func_match.group(1)
-                params_str = func_match.group(2).strip()
-                is_export = func_match.group(3) is not None
-                
-                params = []
-                if params_str:
-                    params = [p.strip().split('=')[0].strip() for p in params_str.split(',')]
-                
-                # Проверяем аннотацию из кода или из XML
-                annotation_type = ""
-                annotation_target = ""
-                
-                if last_annotation:
-                    # Есть аннотация в коде (&Перед, &После, &Вместо)
-                    annotation_type = last_annotation['type']
-                    annotation_target = last_annotation['target']
-                elif name in form_events:
-                    # Есть событие из XML формы
-                    event_info = form_events[name]
-                    annotation_type = event_info['annotation_type']
-                    annotation_target = event_info['target_procedure']
-                
-                # ВАЛИДАЦИЯ: Если предыдущая функция еще не закрыта - закрываем её сначала
-                if current_function:
-                    current_function['end_line'] = line_num - 1
-                    
-                    # Извлекаем код функции и вызовы
-                    func_code_lines = lines[current_function['start_line'] - 1:current_function['end_line']]
-                    func_code = '\n'.join(func_code_lines)
-                    if extract_calls:
-                        current_function['calls_to'] = self.extract_procedure_calls(
-                            func_code, obj_name, obj_type, current_function['name'], current_module_names
-                        )
-                    else:
-                        current_function['calls_to'] = []
-                        
-                    functions.append(current_function)
-                    current_function = None
-                
-                # Находим реальное начало функции (с учетом директив &НаСервере, &НаКлиенте и комментариев)
-                actual_start_line = self.find_procedure_start_line(lines, line_num)
-                
-                current_function = {
-                    'name': name,
-                    'is_export': is_export,
-                    'is_function': True,
-                    'params': params,
-                    'start_line': actual_start_line,  # Реальное начало (первая строка с директивой/комментарием или сама строка с Функция)
-                    'annotation_type': annotation_type,
-                    'annotation_target': annotation_target
-                }
-                
-                # Добавляем функцию в индекс сразу при обнаружении
-                if obj_name:
-                    index_key = obj_name
-                    if obj_type == 'ОбщийМодуль':
-                        index_key = f"{obj_type}.{obj_name}"
-                    if index_key not in self.procedures_index:
-                        self.procedures_index[index_key] = set()
-                    self.procedures_index[index_key].add(name)
-                
-                last_annotation = None  # Сбрасываем аннотацию
-                continue
-            
-            # Если не нашли процедуру/функцию после аннотации, сбрасываем
-            if last_annotation and line.strip() and not line.strip().startswith('//'):
+                    index_key = f"{obj_type}.{obj_name}" if obj_type == 'ОбщийМодуль' else obj_name
+                    self.procedures_index.setdefault(index_key, set()).add(name)
                 last_annotation = None
-        
-        # Если не нашли закрывающие теги (плохой код), ставим конец файла
-        if current_procedure:
-            end_line = len(lines)
-            if end_line > current_procedure['start_line']:
-                current_procedure['end_line'] = end_line
-                
-                # Извлекаем код процедуры и вызовы
-                proc_code_lines = lines[current_procedure['start_line'] - 1:current_procedure['end_line']]
-                proc_code = '\n'.join(proc_code_lines)
-                if extract_calls:
-                    current_procedure['calls_to'] = self.extract_procedure_calls(
-                        proc_code, obj_name, obj_type, current_procedure['name'], current_module_names
-                    )
-                else:
-                    current_procedure['calls_to'] = []
-                
-                procedures.append(current_procedure)
-        
-        if current_function:
-            end_line = len(lines)
-            if end_line > current_function['start_line']:
-                current_function['end_line'] = end_line
-                
-                # Извлекаем код функции и вызовы
-                func_code_lines = lines[current_function['start_line'] - 1:current_function['end_line']]
-                func_code = '\n'.join(func_code_lines)
-                if extract_calls:
-                    current_function['calls_to'] = self.extract_procedure_calls(
-                        func_code, obj_name, obj_type, current_function['name'], current_module_names
-                    )
-                else:
-                    current_function['calls_to'] = []
-                
-                functions.append(current_function)
-        
+                skip_until = decl['last']
+                continue
+
+            # Аннотация сохраняется через комментарии и директивы (&НаСервере после &Перед(...))
+            stripped = line.strip()
+            if last_annotation and stripped and not stripped.startswith(('//', '&')):
+                last_annotation = None
+
+        # Нет закрывающей строки (плохой код) - до конца файла
+        if current and len(lines) > current['start_line']:
+            close(current, len(lines))
+
         return procedures, functions
 
     def find_export_methods(self, code: str) -> List[str]:
@@ -1979,11 +2371,75 @@ class Config1CParser:
         # 5.1 Создаем markdown версии метаданных
         self.create_metadata_markdown()
 
+        # 5.2 Версия конфигурации и отпечаток кода - loader запишет их в 1c_meta (diagnose_database)
+        self.save_build_info()
+
+        # 5.3 Встроенная справка (этап 5Б): help.json для loader и help/*.md для просмотра
+        self.save_help_files()
+
         # 6. Создаем ZIP-архив с результатами
         # ОТКЛЮЧЕНО: архив создается в parser_ui.py с правильным именем
         # self.create_zip_archive()
 
         print("✅ Все результаты сохранены!")
+
+    def save_build_info(self):
+        """build_info.json: Name/Version из Configuration.xml, дата разбора, md5 кода модулей."""
+        import hashlib
+        from datetime import datetime, timezone
+        info = {"parsed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
+        config_xml = self.config_dir / "Configuration.xml"
+        if config_xml.exists():
+            text = config_xml.read_text(encoding='utf-8-sig', errors='replace')
+            props = text.split('<Properties>', 1)[1] if '<Properties>' in text else text
+            for tag, key in (("Name", "config_name"), ("Version", "config_version"), ("Vendor", "config_vendor")):
+                m = re.search(rf"<{tag}>([^<]*)</{tag}>", props)
+                if m:
+                    info[key] = m.group(1).strip()
+        # Отпечаток кода: те же тексты, что читает loader (utf-8-sig, универсальные переводы строк)
+        modules_dir = self.output_dir / "modules"
+        if modules_dir.exists():
+            h = hashlib.md5()
+            for f in sorted(modules_dir.rglob("*.bsl"), key=lambda p: p.relative_to(modules_dir).as_posix()):
+                h.update(f.relative_to(modules_dir).as_posix().encode('utf-8'))
+                h.update(b'\0')
+                h.update(f.read_text(encoding='utf-8-sig').encode('utf-8'))
+            info["modules_code_md5"] = h.hexdigest()
+        with open(self.output_dir / "build_info.json", 'w', encoding='utf-8') as fh:
+            json.dump(info, fh, ensure_ascii=False, indent=2)
+        print(f"  ✓ build_info.json: {info.get('config_name')} {info.get('config_version', '')}")
+
+    def save_help_files(self):
+        """help.json - все страницы справки (loader -> коллекция 1c_help); help/<Вид>/<Объект>[.<Форма>].<язык>.md.
+        Без справки файлы не создаются (loader тогда не создаёт 1c_help)."""
+        if not self.help_pages:
+            return
+        with open(self.output_dir / "help.json", 'w', encoding='utf-8') as fh:
+            json.dump({"format_version": 1, "default_language": self.default_language(),
+                       "stats": self.help_stats, "pages": self.help_pages}, fh, ensure_ascii=False, indent=1)
+        help_dir = self.output_dir / "help"
+        for page in self.help_pages:
+            target = help_dir / page_file_name(page)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(page["text"], encoding='utf-8')
+        print(f"  ✓ Справка: {len(self.help_pages)} страниц -> help.json, {help_dir}")
+
+    def default_language(self) -> str:
+        """Код основного языка конфигурации (DefaultLanguage -> Languages/<Имя>.xml, LanguageCode)."""
+        config_xml = self.config_dir / "Configuration.xml"
+        if not config_xml.exists():
+            return ""
+        text = config_xml.read_text(encoding='utf-8-sig', errors='replace')
+        m = re.search(r"<DefaultLanguage>(?:Language\.)?([^<]+)</DefaultLanguage>", text)
+        if not m:
+            return ""
+        lang_xml = self.config_dir / "Languages" / f"{m.group(1).strip()}.xml"
+        if lang_xml.exists():
+            code = re.search(r"<LanguageCode>([^<]+)</LanguageCode>",
+                             lang_xml.read_text(encoding='utf-8-sig', errors='replace'))
+            if code:
+                return code.group(1).strip()
+        return ""
 
     def create_zip_archive(self):
         """Создание ZIP-архива с результатами парсинга"""
@@ -2202,14 +2658,23 @@ class Config1CParser:
                 source = self.config_dir / old_path
 
                 # Определяем имя целевого файла
-                if module.module_type == "ObjectModule":
+                if module.target_name:
+                    target_name = module.target_name
+                elif module.module_type == "TextTemplate":
+                    target_name = f"Макет_{Path(old_path).parent.parent.name}.bsl"
+                elif module.module_type == "DCSQuery":
+                    target_name = f"СКД_{Path(old_path).parent.parent.name}.bsl"
+                elif module.module_type == "ObjectModule":
                     target_name = "МодульОбъекта.bsl"
                 elif module.module_type == "ManagerModule":
                     target_name = "МодульМенеджера.bsl"
                 elif module.module_type == "ValueManagerModule":
                     target_name = "МодульМенеджераЗначения.bsl"
-                elif module.module_type == "CommonModule":
+                elif module.module_type in ("CommonModule", "WebServiceModule", "HTTPServiceModule",
+                                            "IntegrationServiceModule", "BotModule", "WebSocketClientModule"):
                     target_name = "Модуль.bsl"
+                elif module.module_type == "CommandModule" and obj.object_type == "ОбщаяКоманда":
+                    target_name = "МодульКоманды.bsl"
                 elif module.module_type.startswith("FormModule") and obj.object_type == "ОбщаяФорма":
                     # Общая форма: объект и есть форма (CommonForms/<Имя>/Ext/Form/Module.bsl)
                     target_name = "МодульФормы.bsl"
@@ -2241,11 +2706,19 @@ class Config1CParser:
                 else:
                     target_name = f"{module.module_type}.bsl"
 
+                # Модули вложенных объектов (таблицы, кубы и таблицы измерений внешнего источника данных):
+                # префикс с именами вложенных объектов ("T.", "К.И."), иначе модули разных таблиц совпадут по имени
+                nested = nested_prefix(Path(old_path).parts)
+                if nested:
+                    target_name = f"{nested}.{target_name}"
+
                 target = obj_dir / target_name
 
                 # Используем модифицированный код (с аннотациями из XML) если есть
                 if hasattr(module, 'modified_code') and module.modified_code:
                     code = module.modified_code
+                elif str(source) in self.virtual_modules:
+                    code = self.virtual_modules[str(source)]
                 else:
                     # Иначе читаем из исходного файла
                     with open(source, 'r', encoding='utf-8-sig') as f:
@@ -2304,8 +2777,17 @@ class Config1CParser:
             "dimensions": "Измерения",
             "register_type": "ТипРегистра",
             "enum_values": "Значения",
-            "properties": "Свойства"
+            "properties": "Свойства",
+            "form_attributes": "РеквизитыФорм",
+            "dcs": "СКД",
+            "handler": "Обработчик",
+            "sources": "Источники",
+            "event": "Событие",
+            "form_structures": "СтруктураФорм",
+            "default_forms": "ФормыПоУмолчанию"
         }
+        # Значения этих полей сохраняются как есть (вложенные ключи не переводятся)
+        RAW_FIELDS = {"form_structures", "default_forms"}
 
         # Перевод вложенных ключей
         INNER_MAP = {
@@ -2322,7 +2804,11 @@ class Config1CParser:
             "attributes": "Реквизиты",
             "tabular_sections": "ТабличныеЧасти",
             "resources": "Ресурсы",
-            "dimensions": "Измерения"
+            "dimensions": "Измерения",
+            "form": "Форма",
+            "template": "Макет",
+            "fields": "Поля",
+            "parameters": "Параметры"
         }
 
         def translate_keys(value):
@@ -2355,7 +2841,8 @@ class Config1CParser:
             for field_name in [
                 "comment", "properties", "standard_attributes", "owners", "based_on", 
                 "periodicity", "write_mode", "register_type", "register_records", 
-                "attributes", "tabular_sections", "resources", "dimensions", "enum_values"
+                "attributes", "tabular_sections", "resources", "dimensions", "enum_values",
+                "form_attributes", "dcs", "handler", "sources", "event", "form_structures", "default_forms"
             ]:
                 value = getattr(obj, field_name, None)
                 if not value:
@@ -2363,7 +2850,7 @@ class Config1CParser:
 
                 json_key = FIELD_MAP.get(field_name, field_name)
                 # применяем перевод вложенных ключей
-                metadata_dict[json_key] = translate_keys(value)
+                metadata_dict[json_key] = value if field_name in RAW_FIELDS else translate_keys(value)
 
             # Сохраняем JSON с русскими ключами
             with open(metadata_file, "w", encoding="utf-8") as f:
@@ -2404,7 +2891,12 @@ class Config1CParser:
             "dimensions": "Измерения",
             "register_type": "Тип регистра",
             "enum_values": "Значения",
-            "properties": "Свойства"
+            "properties": "Свойства",
+            "form_attributes": "РеквизитыФорм",
+            "dcs": "СКД",
+            "handler": "Обработчик",
+            "sources": "Источники",
+            "event": "Событие"
         }
 
         for obj in self.objects:

@@ -16,6 +16,48 @@ from typing import Dict, List
 
 # Импортируем парсер
 from parse_1c_conf import Config1CParser
+from config_extras import DECL_START_RE, parse_declaration, form_event_handlers
+
+# Вызов исходного метода из &Вместо (без учёта комментариев)
+PROCEED_CALL_RE = re.compile(r'(?<![\w.])(?:ПродолжитьВызов|ProceedWithCall)\s*\(', re.IGNORECASE)
+
+
+def body_start_index(lines: list, proc_info: dict) -> int:
+    """Индекс (0-based) первой строки тела процедуры.
+
+    proc_info['start_line'] указывает на первую строку блока вместе с комментариями и директивами
+    над объявлением (&НаСервере, &Перед(...)), поэтому ищем само объявление и конец
+    (возможно многострочной) сигнатуры.
+    """
+    end_idx = proc_info['end_line'] - 1
+    for i in range(max(proc_info['start_line'] - 1, 0), min(end_idx, len(lines))):
+        if DECL_START_RE.match(lines[i]):
+            decl = parse_declaration(lines, i)
+            return (decl['last'] if decl else i) + 1
+    return proc_info['start_line']
+
+
+def _declared_params(lines: list, from_idx: int = 0, to_idx: int = None) -> list:
+    """Параметры первого объявления процедуры/функции в lines[from_idx:to_idx]"""
+    for i in range(from_idx, len(lines) if to_idx is None else min(to_idx, len(lines))):
+        if DECL_START_RE.match(lines[i]):
+            decl = parse_declaration(lines, i)
+            return decl['params'] if decl else []
+    return []
+
+
+def params_mapping_comment(lines: list, target_proc: dict, ext_proc_code: str) -> str:
+    """Комментарий-сопоставление, если параметры метода расширения названы иначе, чем в исходном.
+
+    Платформа сопоставляет параметры по позиции, имена могут отличаться; в объединённом коде
+    остаётся объявление исходного метода, поэтому код расширения ссылается на «чужие» имена.
+    """
+    main_params = _declared_params(lines, target_proc['start_line'] - 1, target_proc['end_line'])
+    ext_params = _declared_params(ext_proc_code.split('\n'))
+    pairs = [f"{e} = {m}" for e, m in zip(ext_params, main_params) if e.lower() != m.lower()]
+    if not pairs:
+        return ""
+    return f"\t// Параметры в расширении: {', '.join(pairs)}\n"
 
 
 class IntelligentConfigMerger:
@@ -37,6 +79,13 @@ class IntelligentConfigMerger:
         
         # Кэш объединенных определяемых типов
         self.merged_defined_types = {}
+        # Аннотации процедур расширения из его modules_metadata.json: {путь модуля: {процедура: {...}}}
+        self._ext_annotations = None
+        # Обработчики событий форм основной конфигурации: {путь Form.xml: {ключ события: процедура}}
+        self._main_form_handlers = {}
+        # Выгрузка основной конфигурации (XML) - для обработчиков событий её форм. В parser_ui первым
+        # аргументом передаётся уже разобранная папка, поэтому путь к выгрузке задаётся отдельно
+        self.main_source_dir = self.main_config_dir
     
     def run(self):
         """Основной процесс объединения"""
@@ -159,13 +208,48 @@ class IntelligentConfigMerger:
         # 5. Объединяем CSV
         print("   [CSV] Объединение objects.csv...")
         self.merge_csv_files()
-        
+
+        # 5.1 Встроенная справка (этап 5Б): страница расширения заменяет страницу основной конфигурации
+        print("   [HELP] Объединение справки...")
+        self.merge_help()
+
         # 6. Архив создаётся в parser_ui.py после всех объединений
         # print("   📦 Создание архива merged.zip...")
         # self._create_merged_archive()
         
         print("   ✅ Объединение завершено")
     
+    def merge_help(self):
+        """help.json основной конфигурации + расширения: ключ страницы - вид, объект, форма/подсистема, язык.
+        Справка конфигурации расширения (scope=configuration) не заменяет справку основной конфигурации."""
+        from help_parser import page_key, page_file_name
+        pages, default_language, stats = {}, "", {}
+        for src, is_ext in ((self.main_output, False), (self.ext_output, True)):
+            f = src / "help.json"
+            if not f.exists():
+                continue
+            data = json.loads(f.read_text(encoding='utf-8'))
+            if not is_ext:
+                default_language = data.get("default_language", "")
+                stats = data.get("stats", {})
+            for page in data.get("pages", []):
+                if is_ext and page.get("scope") == "configuration":
+                    continue
+                if is_ext:
+                    page = {**page, "from_extension": self.ext_name}
+                pages[page_key(page)] = page
+        if not pages:
+            print("      Справки нет")
+            return
+        out = self.merged_output / "help.json"
+        out.write_text(json.dumps({"format_version": 1, "default_language": default_language, "stats": stats,
+                                   "pages": list(pages.values())}, ensure_ascii=False, indent=1), encoding='utf-8')
+        for page in pages.values():
+            target = self.merged_output / "help" / page_file_name(page)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(page["text"], encoding='utf-8')
+        print(f"      ✓ Страниц справки: {len(pages)}")
+
     def _create_merged_archive(self):
         """Создание ZIP-архива объединенного результата"""
         import zipfile
@@ -473,7 +557,56 @@ class IntelligentConfigMerger:
                 main_data.get("Значения", []),
                 ext_data.get("Значения", [])
             )
-        
+
+        # Структура форм: формы расширения добавляются, у заимствованных - перехваты (callType) расширения
+        if main_data.get("СтруктураФорм") or ext_data.get("СтруктураФорм"):
+            result["СтруктураФорм"] = self._merge_form_structures(
+                main_data.get("СтруктураФорм", []), ext_data.get("СтруктураФорм", []))
+
+        # Остальные поля (реквизиты форм, СКД, обработчик/источники подписки, формы по умолчанию и новые поля
+        # парсера) раньше терялись у объектов, заимствованных расширением
+        for key in set(main_data) | set(ext_data):
+            if key in result:
+                continue
+            main_val, ext_val = main_data.get(key), ext_data.get(key)
+            if isinstance(main_val, list) and isinstance(ext_val, list):
+                seen = {json.dumps(x, ensure_ascii=False, sort_keys=True) for x in main_val}
+                result[key] = main_val + [x for x in ext_val
+                                          if json.dumps(x, ensure_ascii=False, sort_keys=True) not in seen]
+            elif isinstance(main_val, dict) and isinstance(ext_val, dict):
+                result[key] = {**main_val, **ext_val}
+            else:
+                result[key] = ext_val if ext_val not in (None, "", [], {}) else main_val
+
+        return result
+
+    @staticmethod
+    def _merge_form_structures(main: List[Dict], ext: List[Dict]) -> List[Dict]:
+        """Формы основной конфигурации + формы расширения. Для формы, которая есть в обеих (заимствованная),
+        к событиям основной формы добавляются обработчики расширения с call_type (Перед/После/Вместо),
+        новые элементы и команды расширения - к элементам и командам."""
+        result = [dict(f) for f in main]
+        by_name = {f.get("form"): f for f in result}
+        for ef in ext:
+            mf = by_name.get(ef.get("form"))
+            if mf is None:
+                result.append(ef)
+                continue
+            mf["events"] = list(mf.get("events", [])) + [e for e in ef.get("events", []) if e.get("call_type")]
+            elements = {e.get("name"): e for e in mf.get("elements", [])}
+            merged_elements = [dict(e) for e in mf.get("elements", [])]
+            by_el = {e.get("name"): e for e in merged_elements}
+            for el in ef.get("elements", []):
+                if el.get("name") not in elements:
+                    merged_elements.append(el)
+                else:
+                    extra = [e for e in el.get("events", []) if e.get("call_type")]
+                    if extra:
+                        by_el[el["name"]]["events"] = list(by_el[el["name"]].get("events", [])) + extra
+            mf["elements"] = merged_elements
+            commands = {c.get("name") for c in mf.get("commands", [])}
+            mf["commands"] = list(mf.get("commands", [])) + [c for c in ef.get("commands", [])
+                                                             if c.get("name") not in commands or c.get("call_type")]
         return result
     
     def _merge_attributes(self, main_attrs: List[Dict], ext_attrs: List[Dict]) -> List[Dict]:
@@ -754,9 +887,28 @@ class IntelligentConfigMerger:
         return '\n'.join(lines)
     
     def _apply_deletion(self, code: str, deletion_marker: str) -> str:
-        """Закомментирует код, соответствующий маркеру удаления"""
-        # Для упрощения просто добавляем комментарий о том, что код был удален в расширении
-        # Полная реализация требует более сложного сопоставления строк
+        """Закомментирует фрагмент из #Удаление (сравнение строк без отступов, пустые строки пропускаются).
+        Фрагмент не найден - перед КонецПроцедуры остаётся предупреждение с его первой строкой."""
+        target = [l.strip() for l in deletion_marker.split('\n') if l.strip()]
+        if not target:
+            return code
+        lines = code.split('\n')
+        meaningful = [(i, l.strip()) for i, l in enumerate(lines)
+                      if l.strip() and not l.strip().startswith('//')]
+        for k in range(len(meaningful) - len(target) + 1):
+            if [t for _, t in meaningful[k:k + len(target)]] == target:
+                first, last = meaningful[k][0], meaningful[k + len(target) - 1][0]
+                block = [l if not l.strip() else l[:len(l) - len(l.lstrip())] + '//' + l.lstrip()
+                         for l in lines[first:last + 1]]
+                return '\n'.join(lines[:first]
+                                 + [f"\t// ═══ ЗАКОММЕНТИРОВАНО В РАСШИРЕНИИ [{self.ext_name}] ═══"] + block
+                                 + [f"\t// ═══ КОНЕЦ ЗАКОММЕНТИРОВАННОГО КОДА [{self.ext_name}] ═══"]
+                                 + lines[last + 1:])
+        warning = (f"\t// ⚠️ [{self.ext_name}] #Удаление: фрагмент не найден в текущем тексте процедуры: "
+                   f"{target[0][:120]}")
+        for i in range(len(lines) - 1, -1, -1):
+            if re.match(r'^\s*(?:КонецПроцедуры|EndProcedure|КонецФункции|EndFunction)', lines[i], re.IGNORECASE):
+                return '\n'.join(lines[:i] + [warning] + lines[i:])
         return code
     
     def _apply_change_and_control(self, ext_proc_code: str, proc_name: str) -> str:
@@ -835,7 +987,7 @@ class IntelligentConfigMerger:
                 if line.strip():
                     # Сохраняем отступы
                     indent = len(line) - len(line.lstrip())
-                    commented_line = ' ' * indent + '//' + line.lstrip()
+                    commented_line = line[:indent] + '//' + line.lstrip()  # отступ как в исходной строке
                     result_lines.append(commented_line)
                 else:
                     result_lines.append(line)
@@ -876,7 +1028,12 @@ class IntelligentConfigMerger:
         # ПРИМЕЧАНИЕ: Границы здесь используются только для вставки/замены во время объединения
         # Финальные актуальные границы будут получены в reparse_merged_modules_metadata()
         main_proc_dict = {proc['name']: proc for proc in main_all}
-        
+
+        # Аннотации обработчиков событий форм (callType в Form.xml) в коде расширения не записаны -
+        # берём их из метаданных разбора расширения; цель уточняем по Form.xml основной конфигурации
+        rel_module = ext_file.relative_to(self.ext_output).as_posix()
+        self._apply_ext_annotations(ext_all, rel_module, main_proc_dict)
+
         # Результирующий код
         result_lines = main_code.split('\n')
         
@@ -935,15 +1092,14 @@ class IntelligentConfigMerger:
                     modified_code = self._apply_incremental_change_and_control(current_proc_code, ext_proc_code, annotation_target)
                     # modified_code УЖЕ содержит все комментарии - НЕ добавляем их снова!
                     result_lines = self._replace_procedure_with_code(
-                        result_lines, target_proc, modified_code, annotation_target, is_change_control=False
+                        result_lines, target_proc, modified_code, annotation_target
                     )
                 else:
                     # Первое изменение - применяем как обычно
                     # print(f"      ✓ {annotation_target}")
                     modified_code = self._apply_change_and_control(ext_proc_code, annotation_target)
-                    # Добавляем комментарий через is_change_control=True
                     result_lines = self._replace_procedure_with_code(
-                        result_lines, target_proc, modified_code, annotation_target, is_change_control=True
+                        result_lines, target_proc, modified_code, annotation_target
                     )
                 replaced_procedures.add(annotation_target)
                 
@@ -1018,38 +1174,125 @@ class IntelligentConfigMerger:
         # 5. Процедуры без аннотаций - добавляем в конец
         for ext_proc, ext_proc_code in no_annotation_procs:
             procs_to_append.append(ext_proc_code)
-        
+
+        # 6. Код модуля расширения вне процедур (Перем, код инициализации) - тоже в конец
+        outside = self._module_level_code(ext_code, ext_all)
+        if outside:
+            result_lines.append("")
+            result_lines.append(f"// {'=' * 77}")
+            result_lines.append(f"// КОД МОДУЛЯ ВНЕ ПРОЦЕДУР ИЗ РАСШИРЕНИЯ [{self.ext_name}] (Перем, инициализация)")
+            result_lines.append(f"// {'=' * 77}")
+            result_lines.extend(outside)
+
         # Добавляем процедуры без аннотаций в конец
         if procs_to_append:
-            separator = "\n\n" + "=" * 80 + "\n"
-            separator += f"// ДОБАВЛЕНО ИЗ РАСШИРЕНИЯ [{self.ext_name}] (процедуры без аннотаций)\n"
-            separator += "=" * 80 + "\n\n"
-            result_lines.append(separator)
+            result_lines.append("")
+            result_lines.append(f"// {'=' * 77}")
+            result_lines.append(f"// ДОБАВЛЕНО ИЗ РАСШИРЕНИЯ [{self.ext_name}] (процедуры без аннотаций)")
+            result_lines.append(f"// {'=' * 77}")
+            result_lines.append("")
             result_lines.extend(procs_to_append)
-        
+
         return '\n'.join(result_lines)
+
+    def _module_level_code(self, code: str, procs: list) -> list:
+        """Строки модуля вне процедур/функций (с их комментариями и директивами); пусто, если там только
+        пустые строки и комментарии."""
+        lines = code.split('\n')
+        inside = set()
+        for p in procs:
+            inside.update(range(p['start_line'] - 1, p['end_line']))
+        # #Область/#КонецОбласти, #Если/#КонецЕсли вне процедур - не код модуля
+        outside = [lines[i] for i in range(len(lines))
+                   if i not in inside and not lines[i].strip().startswith('#')]
+        meaningful = [l for l in outside if l.strip() and not l.strip().startswith('//')]
+        if not meaningful:
+            return []
+        result = []
+        for line in outside:  # без повторяющихся пустых строк
+            if line.strip() or (result and result[-1].strip()):
+                result.append(line)
+        while result and not result[-1].strip():
+            result.pop()
+        return result
+
+    def _load_ext_annotations(self) -> dict:
+        if self._ext_annotations is None:
+            self._ext_annotations = {}
+            meta = self.ext_output / "modules_metadata.json"
+            if meta.exists():
+                with open(meta, 'r', encoding='utf-8') as f:
+                    modules = json.load(f)
+                for m in modules:
+                    procs = {}
+                    for p in (m.get('procedures') or []) + (m.get('functions') or []):
+                        if p.get('annotation_type'):
+                            procs[p['name']] = {k: p.get(k, '') for k in
+                                                ('annotation_type', 'annotation_target', 'annotation_event')}
+                    if procs:
+                        self._ext_annotations[(m.get('file_path') or '').replace('\\', '/')] = procs
+        return self._ext_annotations
+
+    def _main_form_xml(self, rel_module: str):
+        """Form.xml основной конфигурации для модуля формы modules/<Вид>/<Объект>/МодульФормы_<Форма>.bsl"""
+        parts = Path(rel_module).parts
+        if len(parts) < 4 or not parts[-1].startswith('МодульФормы'):
+            return None
+        kind, obj, stem = parts[1], parts[2], Path(parts[-1]).stem
+        eng = {v: k for k, v in Config1CParser.OBJECT_TYPES.items()}.get(kind)
+        if not eng:
+            return None
+        if kind == 'ОбщаяФорма':
+            path = self.main_source_dir / eng / obj / 'Ext' / 'Form.xml'
+        else:
+            form = stem[len('МодульФормы_'):] if stem.startswith('МодульФормы_') else ''
+            path = self.main_source_dir / eng / obj / 'Forms' / form / 'Ext' / 'Form.xml'
+        return path if path.exists() else None
+
+    def _apply_ext_annotations(self, ext_all: list, rel_module: str, main_proc_dict: dict):
+        """Аннотации из метаданных расширения (перехваты событий форм) и цель по Form.xml основной формы."""
+        known = self._load_ext_annotations().get(rel_module, {})
+        for proc in ext_all:
+            info = known.get(proc['name'])
+            if not info or proc.get('annotation_type'):
+                continue  # аннотация в коде (&Перед/...) важнее
+            proc['annotation_type'] = info['annotation_type']
+            proc['annotation_target'] = info['annotation_target']
+            event = info.get('annotation_event')
+            if not event or proc['annotation_target'] in main_proc_dict:
+                continue
+            form_xml = self._main_form_xml(rel_module)
+            if form_xml is None:
+                continue
+            key = str(form_xml)
+            if key not in self._main_form_handlers:
+                try:
+                    self._main_form_handlers[key] = form_event_handlers(form_xml)["handlers"]
+                except Exception as e:
+                    print(f"      ⚠️ События формы {form_xml}: {e}")
+                    self._main_form_handlers[key] = {}
+            target = self._main_form_handlers[key].get(event)
+            if target:
+                proc['annotation_target'] = target
+            elif not proc['annotation_target']:
+                proc['annotation_target'] = event  # в предупреждении «не найдена» будет видно событие
     
     def _extract_procedure_code(self, code: str, proc_info: dict) -> str:
         """Извлекает код процедуры/функции по информации о ней"""
         lines = code.split('\n')
+        # start_line уже включает аннотацию, директивы и комментарии над объявлением
         start = proc_info['start_line'] - 1
         end = proc_info['end_line']
-        
-        # Проверяем, есть ли аннотация перед процедурой
-        if proc_info.get('annotation_type'):
-            # Включаем строку с аннотацией
-            if start > 0:
-                start -= 1
-        
         return '\n'.join(lines[start:end])
     
     def _insert_before_procedure(self, lines: list, target_proc: dict, insert_code: str, target_name: str) -> list:
         """Вставляет код В НАЧАЛО целевой процедуры (внутрь)"""
-        # Находим строку после объявления процедуры (первая строка тела)
-        target_line = target_proc['start_line']  # Следующая строка после "Процедура..."
-        
+        # Первая строка тела (после объявления, с учётом директив над ним и многострочной сигнатуры)
+        target_line = body_start_index(lines, target_proc)
+
         # Извлекаем только тело процедуры из расширения (без объявления и КонецПроцедуры)
         ext_body = self._extract_procedure_body(insert_code)
+        ext_body = params_mapping_comment(lines, target_proc, insert_code) + ext_body
         
         comment = f"\t// ───────────────────────────────────────────────────────────────\n"
         comment += f"\t// РАСШИРЕНИЕ [{self.ext_name}]: &Перед(\"{target_name}\")\n"
@@ -1065,6 +1308,7 @@ class IntelligentConfigMerger:
         
         # Извлекаем только тело процедуры из расширения
         ext_body = self._extract_procedure_body(insert_code)
+        ext_body = params_mapping_comment(lines, target_proc, insert_code) + ext_body
         
         comment = f"\n\t// ───────────────────────────────────────────────────────────────\n"
         comment += f"\t// РАСШИРЕНИЕ [{self.ext_name}]: &После(\"{target_name}\")\n"
@@ -1073,9 +1317,10 @@ class IntelligentConfigMerger:
         
         return lines[:target_line] + insert_lines + lines[target_line:]
     
-    def _replace_procedure_with_code(self, lines: list, target_proc: dict, modified_code: str, target_name: str, is_change_control: bool = False) -> list:
+    def _replace_procedure_with_code(self, lines: list, target_proc: dict, modified_code: str, target_name: str) -> list:
         """
-        Заменяет процедуру на модифицированный код (для &ИзменениеИКонтроль)
+        Заменяет процедуру на модифицированный код (для &ИзменениеИКонтроль).
+        Шапки не добавляется: изменения помечены блоками ДОБАВЛЕНО/ЗАКОММЕНТИРОВАНО В РАСШИРЕНИИ.
         """
         # target_proc['start_line'] - номер строки с "Процедура" (нумерация с 1)
         # target_proc['end_line'] - номер строки с "КонецПроцедуры" (нумерация с 1)
@@ -1110,84 +1355,87 @@ class IntelligentConfigMerger:
         """
         ЗАМЕНЯЕТ тело процедуры кодом из расширения (оставляя объявление).
         При этом СОХРАНЯЕТ секции других расширений (&Перед, &После).
+
+        Если код &Вместо вызывает ПродолжитьВызов(), исходный метод выполняется, поэтому
+        его тело не удаляется, а сохраняется отдельным блоком после кода расширения
+        (код и вызовы из него остаются в индексе).
         """
-        # Оставляем строку с объявлением процедуры
-        start_line = target_proc['start_line']  # Первая строка после объявления
-        end_line = target_proc['end_line'] - 1  # Перед КонецПроцедуры
-        
-        # Извлекаем текущее тело процедуры и ищем в нём секции расширений
+        start_line = body_start_index(lines, target_proc)  # Первая строка тела
+        end_line = target_proc['end_line'] - 1  # Индекс строки КонецПроцедуры
+
+        # Текущее тело: секции &Перед/&После других расширений и исходный код
         current_body_lines = lines[start_line:end_line]
-        
-        # Находим и сохраняем секции других расширений
-        extension_sections = self._extract_extension_sections(current_body_lines)
-        
+        extension_sections, original_lines = self._split_extension_sections(current_body_lines)
+
         # Извлекаем только тело процедуры из нового расширения
         ext_body = self._extract_procedure_body(insert_code)
-        
-        # Формируем новое тело: сначала код из &Вместо
+        ext_body = params_mapping_comment(lines, target_proc, insert_code) + ext_body
+        proceeds = any(PROCEED_CALL_RE.search(l.split('//', 1)[0]) for l in ext_body.split('\n'))
+
+        # Формируем новое тело: секции &Перед, код &Вместо, исходный код (при ПродолжитьВызов), секции &После
+        new_body = ''
+        if extension_sections['before']:
+            new_body += '\n'.join(extension_sections['before']) + '\n'
+        title = "ВЫЗЫВАЕТ ИСХОДНЫЙ МЕТОД (ПродолжитьВызов)" if proceeds else "КОД ЗАМЕНЕН"
         comment = f"\t// ═══════════════════════════════════════════════════════════════\n"
-        comment += f"\t// РАСШИРЕНИЕ [{self.ext_name}]: &Вместо(\"{target_name}\") - КОД ЗАМЕНЕН\n"
+        comment += f"\t// РАСШИРЕНИЕ [{self.ext_name}]: &Вместо(\"{target_name}\") - {title}\n"
         comment += f"\t// ═══════════════════════════════════════════════════════════════\n"
-        new_body = comment + ext_body + f"\n\t// ═══════════════ КОНЕЦ КОДА ИЗ РАСШИРЕНИЯ [{self.ext_name}] ════════════\n"
-        
-        # Добавляем сохраненные секции расширений в конец
+        new_body += comment + ext_body + f"\n\t// ═══════════════ КОНЕЦ КОДА ИЗ РАСШИРЕНИЯ [{self.ext_name}] ════════════\n"
+
+        if proceeds and any(l.strip() for l in original_lines):
+            new_body += f"\t// ═══════════════ ИСХОДНЫЙ КОД \"{target_name}\" (выполняется при ПродолжитьВызов()) ════════════\n"
+            new_body += '\n'.join(original_lines).strip('\n') + '\n'
+            new_body += f"\t// ═══════════════ КОНЕЦ ИСХОДНОГО КОДА \"{target_name}\" ════════════\n"
+
+        # Добавляем сохраненные секции &После в конец
         if extension_sections['after']:
             new_body += '\n'.join(extension_sections['after'])
-        
+
         insert_lines = new_body.split('\n')
-        
+
         return lines[:start_line] + insert_lines + lines[end_line:]
-    
-    def _extract_extension_sections(self, body_lines: list) -> dict:
-        """
-        Извлекает секции расширений из текущего тела процедуры.
-        Возвращает словарь с секциями 'before' и 'after'.
+
+    def _split_extension_sections(self, body_lines: list) -> tuple:
+        """Делит тело процедуры на секции &Перед/&После других расширений и остальной (исходный) код.
+
+        Returns:
+            ({'before': [...], 'after': [...]}, original_lines)
         """
         sections = {'before': [], 'after': []}
-        
-        in_extension_section = False
-        current_section = []
-        section_type = None
-        
+        original = []
+        section, section_type = None, None
         for line in body_lines:
-            # Проверяем начало секции расширения
-            if '// РАСШИРЕНИЕ [' in line or '// РАСШИРЕНИЕ[' in line:
-                in_extension_section = True
-                current_section = [line]
-                # Определяем тип секции
-                if '&Перед' in line or '&Before' in line:
-                    section_type = 'before'
-                elif '&После' in line or '&After' in line:
-                    section_type = 'after'
+            if section is None:
+                if '// РАСШИРЕНИЕ [' in line and ('&Перед' in line or '&После' in line):
+                    section_type = 'before' if '&Перед' in line else 'after'
+                    section = []
+                    # Верхняя линия-разделитель заголовка относится к секции
+                    if original and original[-1].strip().startswith('// ───'):
+                        section.append(original.pop())
+                    section.append(line)
+                else:
+                    original.append(line)
                 continue
-            
-            # Проверяем конец секции расширения
-            if in_extension_section:
-                current_section.append(line)
-                # Конец секции - строка с "КОНЕЦ КОДА" или "END OF" и дефисами
-                if (('КОНЕЦ КОДА ИЗ РАСШИРЕНИЯ' in line or 'END OF EXTENSION CODE' in line) and 
-                    '─' in line):
-                    # Сохраняем секцию
-                    if section_type:
-                        sections[section_type].extend(current_section)
-                        sections[section_type].append('')  # Пустая строка после секции
-                    in_extension_section = False
-                    current_section = []
-                    section_type = None
-        
-        return sections
+            section.append(line)
+            if 'КОНЕЦ КОДА ИЗ РАСШИРЕНИЯ' in line and '─' in line:
+                sections[section_type].extend(section + [''])
+                section, section_type = None, None
+        if section:
+            original.extend(section)  # незакрытая секция - оставляем как есть
+        return sections, original
     
     def _extract_procedure_body(self, proc_code: str) -> str:
         """
         Извлекает только тело процедуры (без объявления и КонецПроцедуры/КонецФункции)
         """
         lines = proc_code.split('\n')
-        
-        # Пропускаем аннотацию и объявление процедуры
+
+        # Пропускаем аннотацию и объявление процедуры (сигнатура может занимать несколько строк)
         start_idx = 0
         for i, line in enumerate(lines):
-            if re.match(r'^\s*(?:Процедура|Procedure|Функция|Function)\s+', line, re.IGNORECASE):
-                start_idx = i + 1
+            if DECL_START_RE.match(line):
+                decl = parse_declaration(lines, i)
+                start_idx = (decl['last'] if decl else i) + 1
                 break
         
         # Находим конец (КонецПроцедуры/КонецФункции)

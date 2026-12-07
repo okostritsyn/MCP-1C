@@ -402,7 +402,7 @@ with col_left:
             st.warning(f"📭 Конфигурации не найдены в папке")
             st.markdown("""
             **💡 Как добавить файлы:**
-            1. Скопируйте ZIP архивы конфигураций в папку `in_conf/` на вашем компьютере
+            1. Скопируйте ZIP архивы конфигураций в папку `projects/` на вашем компьютере
             2. Обновите страницу (F5)
             """)
     else:
@@ -420,7 +420,7 @@ with col_left:
     st.subheader("Расширения (опционально)")
     
     # Используем ту же папку что и для основной конфигурации
-    st.caption("Выберите расширения из папки in_conf")
+    st.caption("Выберите расширения из папки projects")
     
     # Получаем список доступных конфигураций (исключая уже добавленные и основную)
     available_for_extensions = []
@@ -593,7 +593,7 @@ with col_right:
     # Инструкция
     st.markdown("##### 📖 Инструкция:")
     st.markdown("""
-    1. 📂 Выберите основную конфигурацию из папки `in_conf`
+    1. 📂 Выберите основную конфигурацию
     2. ➕ Добавьте расширения (если есть)
     3. 🔄 Измените порядок расширений (если нужно)
     4. 🚀 Запустите парсинг
@@ -840,6 +840,7 @@ if st.session_state.get('parsing_started', False) and not st.session_state.get('
                         merger.main_output = current_merged
                         merger.ext_output = ext_output
                         merger.merged_output = step_merged
+                        merger.main_source_dir = Path(main_config_dir)  # XML форм основной конфигурации
                         merger.intelligent_merge()
                         
                         status_text.write(f"   ✅ Расширение {idx+1} применено")

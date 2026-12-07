@@ -1,0 +1,45 @@
+# analyze_procedure_calls {"direction": "callers", "procedure_name": "ПередЗаписью"}
+
+Процедура 'ПередЗаписью' есть в 61 местах (ещё в копиях объектов: 1) - укажите объект и модуль:
+
+- Документ.РасходнаяНакладная / МодульОбъекта: ПередЗаписью
+    analyze_procedure_calls(object_type="Документ", object_name="РасходнаяНакладная", procedure_name="ПередЗаписью", module_name="МодульОбъекта")
+- РегистрСведений.РегистрацияЗакрытийСмены / МодульНабораЗаписей: ПередЗаписью
+    analyze_procedure_calls(object_type="РегистрСведений", object_name="РегистрацияЗакрытийСмены", procedure_name="ПередЗаписью", module_name="МодульНабораЗаписей")
+- Справочник.Сотрудники / МодульОбъекта: ПередЗаписью
+    analyze_procedure_calls(object_type="Справочник", object_name="Сотрудники", procedure_name="ПередЗаписью", module_name="МодульОбъекта")
+- Справочник.ШаблоныСообщений / МодульФормы_ФормаЭлемента: ПередЗаписью
+    analyze_procedure_calls(object_type="Справочник", object_name="ШаблоныСообщений", procedure_name="ПередЗаписью", module_name="МодульФормы_ФормаЭлемента")
+- Документ.Корректировка / МодульФормы_ФормаДокумента: ПередЗаписью
+    analyze_procedure_calls(object_type="Документ", object_name="Корректировка", procedure_name="ПередЗаписью", module_name="МодульФормы_ФормаДокумента")
+- РегистрСведений.ТекЗадания / МодульНабораЗаписей: ПередЗаписью
+    analyze_procedure_calls(object_type="РегистрСведений", object_name="ТекЗадания", procedure_name="ПередЗаписью", module_name="МодульНабораЗаписей")
+- Справочник.ПравилаРазмещения / МодульОбъекта: ПередЗаписью
+    analyze_procedure_calls(object_type="Справочник", object_name="ПравилаРазмещения", procedure_name="ПередЗаписью", module_name="МодульОбъекта")
+- Справочник.Адреса / МодульФормы_ФормаЭлементаАдминистратора: ПередЗаписью
+    analyze_procedure_calls(object_type="Справочник", object_name="Адреса", procedure_name="ПередЗаписью", module_name="МодульФормы_ФормаЭлементаАдминистратора")
+- РегистрСведений.РегистрацияШКМест / МодульНабораЗаписей: ПередЗаписью
+    analyze_procedure_calls(object_type="РегистрСведений", object_name="РегистрацияШКМест", procedure_name="ПередЗаписью", module_name="МодульНабораЗаписей")
+- Справочник.Контрагенты / МодульФормы_ФормаГруппы: ПередЗаписью
+    analyze_procedure_calls(object_type="Справочник", object_name="Контрагенты", procedure_name="ПередЗаписью", module_name="МодульФормы_ФормаГруппы")
+- Документ.УстановкаПериодическихКонстант / МодульОбъекта: ПередЗаписью
+    analyze_procedure_calls(object_type="Документ", object_name="УстановкаПериодическихКонстант", procedure_name="ПередЗаписью", module_name="МодульОбъекта")
+- Документ.Счет / МодульОбъекта: ПередЗаписью
+    analyze_procedure_calls(object_type="Документ", object_name="Счет", procedure_name="ПередЗаписью", module_name="МодульОбъекта")
+- Справочник.ЭлементыПравилРазмещения / МодульФормы_ФормаЭлемента: ПередЗаписью
+    analyze_procedure_calls(object_type="Справочник", object_name="ЭлементыПравилРазмещения", procedure_name="ПередЗаписью", module_name="МодульФормы_ФормаЭлемента")
+- Документ.Перемещение / МодульФормы_ФормаДокумента: ПередЗаписью
+    analyze_procedure_calls(object_type="Документ", object_name="Перемещение", procedure_name="ПередЗаписью", module_name="МодульФормы_ФормаДокумента")
+- Справочник.ГруппыОтгрузки / МодульФормы_ФормаЭлемента: ПередЗаписью
+    analyze_procedure_calls(object_type="Справочник", object_name="ГруппыОтгрузки", procedure_name="ПередЗаписью", module_name="МодульФормы_ФормаЭлемента")
+- Справочник.НастройкиИмпортаТабличныхФайлов / МодульФормы_Форма: ПередЗаписью
+    analyze_procedure_calls(object_type="Справочник", object_name="НастройкиИмпортаТабличныхФайлов", procedure_name="ПередЗаписью", module_name="МодульФормы_Форма")
+- Справочник.ПраваДоступа / МодульФормы_ФормаЭлемента: ПередЗаписью
+    analyze_procedure_calls(object_type="Справочник", object_name="ПраваДоступа", procedure_name="ПередЗаписью", module_name="МодульФормы_ФормаЭлемента")
+- Документ.ЗаданиеИнвентаризации / МодульФормы_ФормаДокумента: ПередЗаписью
+    analyze_procedure_calls(object_type="Документ", object_name="ЗаданиеИнвентаризации", procedure_name="ПередЗаписью", module_name="МодульФормы_ФормаДокумента")
+- Документ.ПриходнаяНакладная / МодульФормы_ФормаДокумента: ПередЗаписью
+    analyze_procedure_calls(object_type="Документ", object_name="ПриходнаяНакладная", procedure_name="ПередЗаписью", module_name="МодульФормы_ФормаДокумента")
+- Справочник.ТипыТоваров / МодульФормы_ФормаГруппы: ПередЗаписью
+    analyze_procedure_calls(object_type="Справочник", object_name="ТипыТоваров", procedure_name="ПередЗаписью", module_name="МодульФормы_ФормаГруппы")
+⚠️ обрезано: показано 20 из 61 - уточните object_type

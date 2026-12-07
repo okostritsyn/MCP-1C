@@ -1,0 +1,49 @@
+# get_sql_object_code {"end_line": 30, "name": "РезервТовара"}
+
+# 🗄️ процедура dbo.РезервТовара
+База: wms_preprod, снимок <дата>, файл dbo.РезервТовара.StoredProcedure.sql
+
+**Параметры:** @Адрес varchar(19), @Товар varchar(36), @Документ varchar(36), @ДокументВид varchar(100), @Количество int, @error varchar(1000) = '' OUTPUT
+
+**Функции:** СвободныйОстатокВАдресе, UIDToBinary
+**Читает:** СоответствияТаблиц, РегистрСведений_ТоварРезерв
+**Изменяет:** РегистрСведений_ТоварРезерв (update, insert, delete)
+
+**Кто использует:**
+   из 1С (1): ОбщийМодуль.ОперацииСклада.Модуль.Зарезервировать  (подробно: find_sql_usage)
+   вызывает (5): ДвижениеТовара (+ копий: 4)
+
+## Текст (строки 1-30 из 132)
+```sql
+ 1: Create   procedure [dbo].[РезервТовара]
+ 2: 	@Адрес varchar(19),
+ 3: 	@Товар varchar(36),
+ 4: 	@Документ varchar(36),
+ 5: 	@ДокументВид varchar(100), --binary(4),
+ 6: 	@Количество int,
+ 7: 	@error varchar(1000) = '' OUTPUT
+ 8: --with encryption
+ 9: AS
+10: BEGIN
+11: 	SET NOCOUNT ON;
+12:
+13: 	select @Адрес = UPPER(isnull(rtrim(ltrim(@Адрес)),''))
+14:
+15: 	if left(@Адрес,2) != '$$' or len(@Адрес) < 11 begin
+16: 		set @error = 'Err1:MSG Не корректный Адрес: '+REPLACE(@Адрес,'%','%%')+' (PROCEDURE [dbo].[РезервТовара](1))'
+17: 		raiserror(@error,16,1)
+18: 		return -1
+19: 	end
+20:
+21: 	declare @ТоварBIN binary(16), @ДокументBIN binary(16) = 0x00, @ДокументВид_ binary(4) = 0x00
+22:
+23: 	select @ДокументВид_ = cast([ИдентификаторТаблицы] as binary(4)), @ДокументBIN = dbo.UIDToBinary(@Документ)
+24: 	FROM [dbo].[СоответствияТаблиц] with(nolock)
+25: 	where [ТипТаблицы] = 'Документ' and [ПредставлениеТаблицы] = @ДокументВид
+26:
+27: 	if @@ROWCOUNT = 0	--@ДокументВид_ is null
+28: 	begin
+29: 		set @error = 'Err1:MSG PROCEDURE [dbo].[РезервТовара](3): Не корректный Вид документа: '+REPLACE(isnull(@ДокументВид,''),'%','%%')
+30: 		raiserror(@error,16,1)
+```
+ℹ️ показаны строки 1-30 из 132, далее ещё 102: get_sql_object_code("РезервТовара", start_line=31)

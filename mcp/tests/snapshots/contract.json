@@ -1,0 +1,1980 @@
+{
+ "flags": {
+  "HELP_ENABLED": true,
+  "SQL_ENABLED": true,
+  "STORAGE_ENABLED": true
+ },
+ "prompt_develop_1c": "Задача по доработке конфигурации 1С: <TASK>\n\nПорядок работы:\n1. Найди затрагиваемые объекты (search_1c_objects, get_object_metadata) и существующий код (search_procedures_direct, find_procedure_code). Не придумывай объекты и реквизиты.\n2. Прочитай стандарты по теме задачи: get_dev_standards(\"<тема>\").\n3. Для встроенных функций и методов сверяйся с синтакс-помощником (bslsyntax_*).\n4. После написания кода проверь его через bslcheck_code и исправь все ❌ и по возможности ⚠️.\n5. Покажи итоговый код и перечисли, какие замечания проверки исправлены.",
+ "prompts": {
+  "develop_1c": {
+   "arguments": [
+    {
+     "name": "task",
+     "required": true
+    }
+   ],
+   "description": "Задача по доработке конфигурации 1С с учётом стандартов и проверкой кода."
+  }
+ },
+ "resource_templates": {
+  "specs://{name}": {
+   "description": "Файл спецификации XML-формата выгрузки 1С из specs/ (1c-specs-index.md - сводный индекс).",
+   "mimeType": "text/markdown",
+   "name": "format_spec_resource"
+  },
+  "standards://{name}": {
+   "description": "Файл стандартов разработки (правила проекта или стандарт команды из standards/).",
+   "mimeType": "text/markdown",
+   "name": "dev_standard_resource"
+  }
+ },
+ "resources": [],
+ "tools": {
+  "analyze_procedure_calls": {
+   "description": "Граф вызовов процедуры по ВСЕЙ конфигурации: кто её вызывает и что вызывает она.\n\nВызывающие ищутся во всех объектах: ОбщийМодуль.Метод(), Документы.X.Метод() (модуль менеджера),\nвызов без точки внутри объекта (модуль обычной формы -> модуль объекта).\nНе видны вызовы через переменные (ДокОбъект.Метод()), Выполнить(), ОписаниеОповещения,\nподписки и регламентные задания - их проверяйте поиском по тексту.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "caller_filter": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "только вызывающие, у которых \"Тип.Объект\" содержит подстроку (напр. \"ЗаказКлиента\")"
+     },
+     "depth": {
+      "default": 1,
+      "description": "глубина цепочки 1-3 (callers на глубину 2 - вызывающие вызывающих)",
+      "type": "integer"
+     },
+     "direction": {
+      "default": "both",
+      "description": "\"callers\" - кто вызывает, \"callees\" - что вызывает, \"both\" - оба списка",
+      "enum": [
+       "callers",
+       "callees",
+       "both"
+      ],
+      "type": "string"
+     },
+     "limit": {
+      "default": 100,
+      "description": "максимум узлов в каждом дереве; при большем числе вызывающих - группировка по модулям",
+      "type": "integer"
+     },
+     "module_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Модуль, если процедура с таким именем есть в нескольких модулях объекта"
+     },
+     "object_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Имя объекта; без объекта процедура ищется по точному имени во всей конфигурации:\nодно место - граф, несколько - список мест с готовыми вызовами"
+     },
+     "object_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Тип объекта (ОбщийМодуль, Обработка, Документ...); можно не указывать"
+     },
+     "procedure_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Имя процедуры (без учёта регистра)"
+     }
+    },
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "bslcheck_analyze": {
+   "description": "Проверка .bsl файла из папки проектов (примонтирована в docker-compose.yml как /workspaces).\n\nТо же, что bslcheck_code, но код читается из файла. Файл не изменяется.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "file_path": {
+      "description": "Путь к .bsl файлу (например: /workspaces/МойПроект/Module.bsl или ./projects/МойПроект/Module.bsl)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "file_path"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "bslcheck_code": {
+   "description": "Проверка кода 1С (BSL), переданного текстом. ИСПОЛЬЗУЙ после каждого изменения кода.\n\nЗапускает BSL Language Server (синтаксис, ошибки, производительность, стиль) и проверки\nпо стандартам 1С (ПолучитьОбъект() ради реквизита, Сообщить(), ТекущаяДата(), НайтиПоНаименованию).\nВозвращает построчный список замечаний: «строка:колонка [правило] сообщение» и строку кода.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "code": {
+      "description": "Текст модуля или фрагмента (процедуры/функции целиком)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "bslcheck_format": {
+   "description": "Форматирование кода BSL Language Server (отступы, пробелы, регистр ключевых слов).\n\nИсходный файл НЕ изменяется - отформатированный код возвращается текстом.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "code": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Текст кода для форматирования"
+     },
+     "file_path": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Или путь к .bsl файлу в папке проектов (/workspaces/...)"
+     }
+    },
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "bslsyntax_get_details": {
+   "description": "Получить детальную информацию о синтаксисе.\n\nИспользуйте когда знаете точное имя функции/метода/свойства. Имя и объект сравниваются без учёта регистра.\nМетод или свойство есть у нескольких объектов («Добавить») - укажите object_name, иначе в ответе список\nобъектов и первые три описания. Точного имени нет - ответ начинается с «⚠️ Точного совпадения … нет» и\nпоказывает ближайшие по имени ДРУГИЕ элементы.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "item_name": {
+      "description": "Точное имя (СтрДлина, Добавить, Колонки и т.д.)",
+      "type": "string"
+     },
+     "item_type": {
+      "default": "function",
+      "description": "Тип элемента:\n- \"function\" или \"global_function\" - глобальная функция\n- \"method\" или \"object_method\" - метод объекта\n- \"property\" - свойство объекта",
+      "type": "string"
+     },
+     "object_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Объект для метода / свойства (ТаблицаЗначений, Массив, Запрос …)"
+     }
+    },
+    "required": [
+     "item_name"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "bslsyntax_search_global_function": {
+   "description": "Поиск глобальных функций 1С.\n\nИспользуйте для поиска встроенных функций платформы 1С:Предприятие.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "default": 5,
+      "description": "Количество результатов (по умолчанию 5)",
+      "type": "integer"
+     },
+     "query": {
+      "description": "Описание или название функции (например: \"длина строки\", \"формат даты\", \"округление числа\")",
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "bslsyntax_search_method": {
+   "description": "Поиск методов объектов 1С.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "default": 5,
+      "description": "Количество результатов (по умолчанию 5)",
+      "type": "integer"
+     },
+     "method_query": {
+      "default": "",
+      "description": "Описание метода (например: \"добавить строку\", \"выполнить запрос\")",
+      "type": "string"
+     },
+     "object_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Имя объекта (ТаблицаЗначений, Запрос, СписокЗначений, Файл и т.д.)"
+     }
+    },
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "bslsyntax_search_property": {
+   "description": "Поиск свойств объектов 1С.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "default": 5,
+      "description": "Количество результатов (по умолчанию 5)",
+      "type": "integer"
+     },
+     "object_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Имя объекта (опционально, для уточнения поиска)"
+     },
+     "query": {
+      "description": "Описание свойства (например: \"колонки\", \"количество элементов\")",
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "diagnose_database": {
+   "description": "Диагностика базы данных - проверка наличия данных.\n\nИспользуйте для проверки, что данные загружены корректно.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "object_name_pattern": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Паттерн для фильтрации объектов (например: \"ЕУЗ\")"
+     }
+    },
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "find_object_references": {
+   "description": "Где используется объект конфигурации (для рефакторинга и анализа влияния изменений).\n\nИщет:\n- в метаданных: реквизиты/измерения/ресурсы с типом объекта, владельцы, ввод на основании, движения,\n  реквизиты форм (управляемых и обычных), поля и параметры СКД, источники подписок на события,\n  обработчики регламентных заданий и подписок (для общего модуля);\n- в меню обычных интерфейсов (Interface.bin): пункт «Главное меню / Раздел / Пункт» → команда объекта\n  (открыть обработку, отчёт, список, форму) или процедура общего модуля - откуда объект открывает пользователь;\n- в коде (include_code=True): точный поиск по тексту всех модулей, без учёта регистра:\n  «Справочники.Имя», «Справочник.Имя» (код и тексты запросов), английские имена (Catalogs.Имя),\n  имя таблицы SQL «Справочник_Имя» (тексты прямых SQL-запросов, с таблицами табличных частей);\n  для общего модуля - «ИмяМодуля.». Ответ: процедуры по модулям с номерами строк, всего строк/процедур.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "include_code": {
+      "default": true,
+      "description": "Искать обращения в коде",
+      "type": "boolean"
+     },
+     "limit": {
+      "default": 200,
+      "description": "сколько процедур показать (полный счёт - всегда)",
+      "type": "integer"
+     },
+     "object_name": {
+      "description": "Имя объекта",
+      "type": "string"
+     },
+     "object_type": {
+      "description": "Тип объекта (Справочник, Документ, РегистрНакопления, ОбщийМодуль и т.д.)",
+      "type": "string"
+     },
+     "offset": {
+      "default": 0,
+      "description": "пропустить столько процедур (следующая страница)",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "object_type",
+     "object_name"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "find_procedure_code": {
+   "description": "Найти конкретную процедуру/функцию и получить её код.\n\nЭто комбинированный инструмент для прямого получения кода процедуры.\nИспользуйте его когда знаете точное имя процедуры.\nСначала ищется точное имя (без учёта регистра); если его нет - имена, содержащие подстроку.\nОбъект можно не указывать: процедура ищется по имени во всей конфигурации; одно место - сразу код,\nнесколько - список мест с готовыми вызовами.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "module_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Имя модуля (МодульОбъекта, МодульФормы_ФормаДокумента и т.д.) - если процедура\nс таким именем есть в нескольких модулях объекта (например, ПриОткрытии в разных формах)"
+     },
+     "object_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Имя объекта (Номенклатура, ЗаказПокупателя и т.д.)"
+     },
+     "object_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Тип объекта (Справочник, Документ и т.д.); без него - поиск по всей конфигурации\n(если задан без object_name - только среди объектов этого вида)"
+     },
+     "procedure_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Название процедуры/функции (например: ПриЗаписи, ПередЗаписью) - обязательно"
+     }
+    },
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "find_similar_procedures": {
+   "description": "Найти процедуры с похожим кодом по вектору процедуры-образца (без описания словами).\n\n**Полезно для:** альтернативных реализаций того же (другой модуль, другой объект), образца для доработки,\nодноимённых процедур других модулей с похожей логикой. Текстовые копии (объекты-копии, `_old`, ND74) надёжнее\nискать `search_code_text` по характерной строке тела - он находит все места точно.\n\nВектор процедуры - её начало (до ~512 токенов, обычно 30-50 строк): у длинных процедур сходство - сходство\nначала. Имена без учёта регистра; процедура с таким именем в нескольких модулях объекта (ПриОткрытии в разных\nформах) - укажите module_name, иначе в ответе список модулей.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "default": 5,
+      "description": "Количество похожих процедур (по умолчанию 5)",
+      "type": "integer"
+     },
+     "module_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Модуль процедуры-образца (МодульОбъекта, МодульФормы_ФормаДокумента …)"
+     },
+     "object_name": {
+      "description": "Имя объекта",
+      "type": "string"
+     },
+     "object_type": {
+      "description": "Тип объекта (Справочник, Документ и т.д.)",
+      "type": "string"
+     },
+     "procedure_name": {
+      "description": "Имя процедуры-образца",
+      "type": "string"
+     }
+    },
+    "required": [
+     "object_type",
+     "object_name",
+     "procedure_name"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "find_sql_usage": {
+   "description": "Где в 1С используются объекты SQL: хранимые процедуры (exec [dbo].[X], EXEC X), функции (dbo.X(...)),\nтаблицы и представления (from/join/into/update dbo.X). Если в настройках сервера заданы обёртки\n(процедуры 1С, вызывающие хранимую процедуру по имени: Обёртка(\"X\", ...)), находятся и такие вызовы,\nв том числе с именем, собранным в коде (Обёртка(\"Префикс_\" + ...) - помечается «имя частично»).\n\nС name - все места обращения: объект, модуль, процедура 1С, номер строки, строка.\nЭкспортные процедуры общих модулей и менеджеров среди них помечаются как обёртки - для них\nпоказывается, сколько у обёртки вызывающих (их список - analyze_procedure_calls(direction=\"callers\")).\nБез name - сводка: какие объекты SQL используются в 1С (вид, из скольких процедур).\nТекст самой процедуры SQL здесь не показывается.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "default": 60,
+      "description": "сколько строк (или объектов SQL в сводке) показать",
+      "type": "integer"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "имя объекта SQL без схемы (ИмяПроцедуры, udf_ИмяФункции, ИмяТаблицы) - ищется как есть;\n  \"Префикс_*\" - вызовы с именем, собранным из этого префикса. Можно имя объекта 1С (Номенклатура,\n  Справочник.Номенклатура) или таблицы базы (_Reference12): ищутся таблицы объекта в базе\n  (_Reference12 и таблицы ТЧ - по структуре хранения) и его представления, таблицы ТЧ и архивы\n  из снимка SQL. Для представления над таблицей 1С ищется и сама таблица."
+     },
+     "object_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "только в этом объекте 1С (Имя или Тип.Имя)"
+     }
+    },
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "get_db_table": {
+   "description": "Таблицы и колонки базы 1С (структура хранения): как объект 1С хранится в SQL и что значит колонка.\nИспользуйте перед запросом к данным базы, чтобы взять точные имена таблиц и колонок (не угадывать\n`_InfoRgNNN` / `_FldNNN`), и чтобы расшифровать результат или текст SQL с такими именами.\n\nОтвет: таблица (основная, табличные части), колонки с именами 1С (реквизит, измерение, ресурс, общий\nреквизит, стандартное поле), части составного типа (`_TYPE`, `_RTRef`, `_RRRef`), индексы, код типа для\n`_RTRef`, вид значения простых колонок, подсказки для запросов по угодам платформы (ссылка и GUID,\nкоды `_TYPE`, булево `binary(1)`, даты +2000, строки, связь ТЧ с шапкой, перечисления).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "include_service": {
+      "default": false,
+      "description": "показать и служебные таблицы объекта (настройки, предопределённые данные...)",
+      "type": "boolean"
+     },
+     "name": {
+      "description": "объект 1С (\"РегистрСведений.Товары\", \"Справочник.ТипыТоваров\", просто \"Товары\"),\n  табличная часть (\"Справочник.ТипыТоваров.ФирмыЗакупки\"), таблица базы (\"_InfoRg326\",\n  \"_Reference21_VT203\", \"_AccumRgT12\"), колонка (\"_Fld338\", \"_Fld344\" - все её части), код типа\n  из `_RTRef` (\"0x00000025\") или представление SQL над таблицей 1С (\"РегистрСведений_Товары\")",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "get_dev_standards": {
+   "description": "Стандарты и правила разработки 1С (правила проекта + стандарты команды из папки standards/).\n\nИспользуй ПЕРЕД написанием кода по теме задачи, чтобы следовать принятым практикам.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "topic": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Тема (например: \"запросы\", \"транзакции\", \"реквизиты\", \"маркеры изменений\", \"форматирование\").\n   Без темы - оглавление всех стандартов."
+     }
+    },
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "get_form_structure": {
+   "description": "Структура формы (управляемой или обычной): события формы, элементы с обработчиками, команды и кнопки,\nреквизиты, параметры, страницы, обработчики без процедуры в модуле, откуда форма открывается в коде и\nиз меню интерфейсов, для чего форма основная (DefaultObjectForm и т.п.).\n\nБез form_name - список форм объекта: вид (управляемая/обычная), заголовок, назначение по умолчанию.\nДля обычных форм (Form.bin) - то, что хранится в форме: имена событий восстановлены по кодам.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "form_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Имя формы (для ОбщаяФорма - не нужно)"
+     },
+     "object_name": {
+      "description": "Имя объекта",
+      "type": "string"
+     },
+     "object_type": {
+      "description": "Тип объекта (Документ, Обработка, ОбщаяФорма, ...)",
+      "type": "string"
+     },
+     "section": {
+      "default": "all",
+      "description": "all | events (события и обработчики) | elements | commands | attributes",
+      "enum": [
+       "all",
+       "events",
+       "elements",
+       "commands",
+       "attributes"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "object_type",
+     "object_name"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "get_format_spec": {
+   "description": "Спецификации XML-формата выгрузки 1С (папка specs/): что означает элемент/атрибут XML, допустимые значения,\nгде лежит файл. Используй, когда читаешь сырой XML (get_object_xml) или пишешь/правишь файлы выгрузки:\nобъекты метаданных, Configuration.xml, формы (Form.xml, Form.bin), СКД, табличный документ (макеты),\nроли (Rights.xml), подсистемы и командный интерфейс, справка, расширения, внешние обработки/отчёты.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "file": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Файл спецификации: полное имя или короткое - \"dcs\", \"form\", \"form-ordinary\", \"spreadsheet\", \"role\",\n\"config-objects\", \"configuration\", \"subsystem\", \"extension\", \"epf\", \"erf\", \"help\", \"support-state\",\n\"xdto\", \"specs-index\".\nБез section - оглавление файла; с topic - поиск только в этом файле"
+     },
+     "section": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Раздел файла (с подразделами): номер (\"4.4\") или часть заголовка (\"Вычисляемые поля\")"
+     },
+     "topic": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Поиск по разделам всех спецификаций (имя тега/атрибута или слова): \"dataSetLink\", \"Rights\",\n\"ChoiceParameterLinks\", \"условное оформление\". Без параметров - оглавление всех файлов"
+     }
+    },
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "get_module_full_code": {
+   "description": "Получить код модуля объекта конфигурации - целиком или частично.\n\nКод берётся из полного текста модуля в индексе - как в файле: с `Перем` модуля, кодом вне процедур и\nкомментариями; номера строк совпадают с файлом. (Старый индекс без полного текста: код собирается из\nпроцедур, код вне процедур не виден - об этом пишет diagnose_database.)\nЕсли ответ не помещается (MAX_FULL_CODE_SIZE), вместо кода возвращается оглавление модуля с подсказкой -\nзапросите нужные процедуры или диапазон строк.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "form_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "[УСТАРЕЛО] Оставлен для обратной совместимости"
+     },
+     "from_line": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Начало диапазона строк модуля - отдаются ровно строки from_line..to_line; если диапазон\nрежет процедуру, внизу `ℹ️ процедура шире выборки: <процедура> начинается раньше - строки X-Y`\nили `… продолжается до строки N` (выборка отдана полностью - это подсказка, не потеря текста)"
+     },
+     "module_name": {
+      "description": "Имя модуля (МодульОбъекта, МодульФормы_ФормаСпискаWEB и т.д.)",
+      "type": "string"
+     },
+     "object_name": {
+      "description": "Имя объекта (Номенклатура, ЗаказПокупателя и т.д.)",
+      "type": "string"
+     },
+     "object_type": {
+      "description": "Тип объекта (Справочник, Документ и т.д.)",
+      "type": "string"
+     },
+     "procedures": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Только эти процедуры/функции (имена без учёта регистра) - вместе с комментарием над ними"
+     },
+     "to_line": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Конец диапазона строк модуля (не меньше from_line)"
+     }
+    },
+    "required": [
+     "object_type",
+     "object_name",
+     "module_name"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "get_module_outline": {
+   "description": "Оглавление модуля: все процедуры и функции с сигнатурами, номерами строк, признаком Экспорт\nи количеством вызовов. Без кода - компактно даже для модулей на тысячи строк.\n\nИспользуйте ПЕРЕД get_module_full_code для больших модулей, затем берите код нужных процедур\nчерез get_module_full_code(procedures=[...]) / from_line-to_line или find_procedure_code.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "module_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Имя модуля (МодульОбъекта, МодульМенеджера, Модуль, МодульФормы_<Форма>); без него -\nоглавление единственного модуля объекта или список модулей"
+     },
+     "object_name": {
+      "description": "Имя объекта",
+      "type": "string"
+     },
+     "object_type": {
+      "description": "Тип объекта (Справочник, Документ, ОбщийМодуль и т.д.)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "object_type",
+     "object_name"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "get_object_help": {
+   "description": "Встроенная справка объекта конфигурации (Ext/Help) в markdown: назначение, порядок заполнения,\nбизнес-правила. Используйте, когда вопрос о назначении объекта, его реквизитов и табличных частей или о порядке\nработы пользователя, а не о коде. Справка может устареть: при расхождении с кодом верен код.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "form_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Форма со своей справкой (без него - справка объекта и перечень форм со справкой)"
+     },
+     "lang": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Код языка (ru, uk ...); по умолчанию - основной язык конфигурации"
+     },
+     "object_name": {
+      "description": "Имя объекта; для вложенной подсистемы - имя верхней подсистемы",
+      "type": "string"
+     },
+     "object_type": {
+      "description": "Вид объекта (Справочник, Документ, Отчет, Обработка, Подсистема, Конфигурация ...)",
+      "type": "string"
+     },
+     "section": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Часть названия раздела (для больших страниц: сначала оглавление, затем раздел)"
+     }
+    },
+    "required": [
+     "object_type",
+     "object_name"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "get_object_metadata": {
+   "description": "Получить полную структуру объекта конфигурации 1С.\n\nВозвращает детальную информацию:\n- Базовые данные (синоним, комментарий)\n- Связи с другими объектами (владельцы, основания, движения)\n- Стандартные реквизиты\n- Реквизиты (с типами и комментариями)\n- Табличные части (со всеми реквизитами)\n- Для регистров: ресурсы, измерения, периодичность\n- Для перечислений: значения с номером _EnumOrder (для расшифровки результата SQL)\n- Информация о модулях и коде\n- Для интерфейса (обычное приложение): пункты меню и панелей с путём и действием",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "object_name": {
+      "description": "Имя объекта (Контрагенты, Заказ и т.д.)",
+      "type": "string"
+     },
+     "object_type": {
+      "description": "Тип объекта (Справочник, Документ, РегистрСведений и т.д.)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "object_type",
+     "object_name"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "get_object_xml": {
+   "description": "Исходный XML объекта из выгрузки конфигурации - первоисточник, когда сводки других инструментов мало или\nнужно проверить её: источники подписки (<v8:Type> или набор типов <v8:TypeSet>), свойства регламентного\nзадания, типы реквизитов, параметры макета. Строки пронумерованы как в файле.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "end_line": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Последняя строка диапазона (не меньше start_line)"
+     },
+     "file": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Другой XML-файл внутри папки объекта: \"Forms/ФормаЭлемента/Ext/Form.xml\",\n\"Templates/Макет/Ext/Template.xml\" (по умолчанию - описание объекта <Тип>/<Имя>.xml)"
+     },
+     "object_name": {
+      "description": "Имя объекта",
+      "type": "string"
+     },
+     "object_type": {
+      "description": "Тип объекта (Справочник, Документ, ПодпискаНаСобытие, РегламентноеЗадание ...)",
+      "type": "string"
+     },
+     "section": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Только этот элемент XML (имя тега без префикса): Source, Properties, Attribute, TabularSection,\nCommand, Form ... - первое вхождение; нет такого тега - список тегов верхнего уровня"
+     },
+     "start_line": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Первая строка диапазона (страницы по 400 строк; следующая - из маркера «далее: start_line=N»)"
+     }
+    },
+    "required": [
+     "object_type",
+     "object_name"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "get_sql_object_code": {
+   "description": "Текст и связи объекта SQL базы: хранимой процедуры, представления, функции, триггера, таблицы.\n\nОтвет: вид, база и дата снимка, параметры, описание (комментарий в начале), что объект вызывает, читает,\nизменяет (insert/update/delete/merge), внешние объекты (другие базы, linked server), кто его использует\n(код 1С и другие SQL-объекты), для представления - таблица и поля 1С, для таблицы - колонки и индексы,\nкопии (X_2024_01_01, X_old) и текст с номерами строк.\nТаблица другой базы (linked server, база обмена) в снимок не входит - для неё ответ: полное имя и какие\nобъекты снимка в неё пишут / читают (например, процедура выгрузки, которую запускает задание SQL Agent).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "end_line": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Последняя строка нужной части текста (без неё при заданном start_line - до конца текста)"
+     },
+     "name": {
+      "description": "имя объекта без схемы (ИмяПроцедуры) или dbo.ИмяПроцедуры; для объекта другой базы - имя таблицы\n(СтатистикаСотрудников) или полное (Сервер.База.dbo.Таблица)",
+      "type": "string"
+     },
+     "start_line": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Первая строка нужной части текста. Без диапазона длинный текст - первые 600 строк, а текст\nдлиннее 200 строк начинается со «Структуры текста» (строки → операции и разделы): по ней выбирайте\nдиапазон; следующая часть - из маркера «далее … start_line=N»"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "get_template_structure": {
+   "description": "Структура макета объекта из выгрузки: табличного документа (MXL) или схемы компоновки данных (СКД),\nс местами в коде, где макет используется. Замена чтению Template.xml вручную.\n\nБез template - список макетов объекта (вид, синоним, где в коде ПолучитьМакет).\nТабличный документ: именованные области (строки/колонки), параметры ячеек, параметры расшифровки\n(detailParameter - что передаётся при клике по ячейке), шаблоны «Текст [Параметр]», тексты заголовков;\nв коде - ПолучитьОбласть(\"Область\"), заполнение Параметры.<Имя> для параметров расшифровки, обработчики\nрасшифровки (процедуры *Расшифровк*).\nСКД: наборы данных (поля, роли, ограничения; текст запроса - модуль СКД_<Макет>), вычисляемые поля,\nресурсы (итоговые поля), параметры (тип, значение, выражение, видимость), макеты областей и параметры\nрасшифровки, варианты настроек (поля, отборы, параметры данных, структура группировок).\nТекстовый макет: код - модуль Макет_<Макет>.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "object_name": {
+      "description": "Имя объекта",
+      "type": "string"
+     },
+     "object_type": {
+      "description": "Тип объекта (Отчет, Обработка, Документ, ОбщийМакет ...)",
+      "type": "string"
+     },
+     "section": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "СКД - datasets / fields / parameters / templates / variants; табличный документ - имя области"
+     },
+     "template": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Имя макета (для ОбщийМакет не нужно)"
+     }
+    },
+    "required": [
+     "object_type",
+     "object_name"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "list_metadata_objects": {
+   "description": "Список объектов конфигурации.\n\nБез object_type - сводка: сколько объектов каждого типа есть в конфигурации.\nС object_type - перечень объектов этого типа (имя, синоним, количество модулей).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "default": 200,
+      "description": "Максимум объектов в перечне (по умолчанию 200, до 2000)",
+      "type": "integer"
+     },
+     "name_filter": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Фильтр по подстроке имени или синонима (без учёта регистра)"
+     },
+     "object_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Тип объекта (Справочник, Документ, РегистрСведений, ОбщийМодуль и т.д.)"
+     }
+    },
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "list_object_modules": {
+   "description": "Получить список всех модулей объекта конфигурации.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "object_name": {
+      "description": "Имя объекта",
+      "type": "string"
+     },
+     "object_type": {
+      "description": "Тип объекта (Справочник, Документ и т.д.)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "object_type",
+     "object_name"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "search_1c_code": {
+   "description": "Поиск в коде модулей конфигурации 1С: процедуры целиком (по их векторам) и части длинных процедур / код\nмодулей без процедур; одна процедура - один результат.\n\nИспользуйте для поиска конкретных функций, процедур или фрагментов кода.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "default": 5,
+      "description": "Максимальное количество результатов",
+      "type": "integer"
+     },
+     "module_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Фильтр по типу модуля"
+     },
+     "object_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Фильтр по имени объекта"
+     },
+     "object_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Фильтр по типу объекта"
+     },
+     "query": {
+      "description": "Текст для поиска в коде",
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "search_1c_objects": {
+   "description": "Поиск объектов конфигурации 1С по именам и описаниям.\n\nИспользуйте для поиска объектов конфигурации по их именам, синонимам или описанию.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "exclude_copies": {
+      "default": false,
+      "description": "не показывать копии объектов (имя другого объекта + суффикс: X1, X_old, X_Прод,\nX_1330). По умолчанию копии показываются с пометкой «копия X» сразу после оригинала -\nкопия бывает рабочей версией.",
+      "type": "boolean"
+     },
+     "limit": {
+      "default": 5,
+      "description": "Максимальное количество результатов (по умолчанию 5)",
+      "type": "integer"
+     },
+     "object_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Фильтр по типу объекта (Справочник, Документ, РегистрСведений и т.д.).\nБез него не ищутся картинки, стили, интерфейсы и языки - для них укажите тип явно"
+     },
+     "query": {
+      "description": "Текст запроса для поиска объекта",
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "search_1c_procedures": {
+   "description": "Поиск процедур и функций по их названию или назначению (блок «Совпадение по названию» - основы слов\nзапроса в имени процедуры, далее модули по смыслу).\n\nИспользуйте для поиска конкретных процедур/функций.\n\nЭтот инструмент возвращает только СПИСОК процедур и их сигнатуры.\nДля получения ПОЛНОГО КОДА используйте get_module_full_code() или find_procedure_code().",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "default": 5,
+      "description": "Максимальное количество результатов",
+      "type": "integer"
+     },
+     "module_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Фильтр по типу модуля"
+     },
+     "object_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Фильтр по имени объекта"
+     },
+     "object_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Фильтр по типу объекта"
+     },
+     "query": {
+      "description": "Описание или название процедуры/функции",
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "search_by_relationship": {
+   "description": "Поиск объектов конфигурации по связям с другими объектами.\n\nПозволяет найти объекты, которые:\n- Имеют определённого владельца (owners)\n- Основаны на определённом объекте (based_on)\n- Создают движения по определённому регистру (register_records)\n- Имеют любую связь с указанным объектом (any)",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "default": 20,
+      "description": "Максимальное количество результатов",
+      "type": "integer"
+     },
+     "object_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Фильтр по типу искомых объектов (Справочник, Документ и т.д.)"
+     },
+     "relationship_type": {
+      "description": "Тип связи для поиска\n- \"owners\": владельцы справочников\n- \"based_on\": документы/справочники, на основе которых создаётся объект\n- \"register_records\": регистры, по которым создаются движения\n- \"any\": любой тип связи",
+      "enum": [
+       "owners",
+       "based_on",
+       "register_records",
+       "any"
+      ],
+      "type": "string"
+     },
+     "target_object": {
+      "description": "Искомый объект (можно указать с типом или без)\nПримеры: \"Контрагенты\", \"Справочник.Контрагенты\", \"ОстаткиТоваров\"",
+      "type": "string"
+     }
+    },
+    "required": [
+     "relationship_type",
+     "target_object"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "search_by_structure": {
+   "description": "Поиск объектов конфигурации по структуре (реквизиты, табличные части, типы данных, индексирование).\n\nПозволяет найти объекты, которые:\n- Содержат реквизит с определённым именем или типом\n- Имеют табличную часть с определённым именем\n- Используют определённый тип данных\n- Имеют ресурсы или измерения (для регистров)\n- Имеют индексируемые поля (свойство «Индексирование»)",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "attribute_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Имя реквизита/ресурса/измерения (частичное совпадение, case-insensitive)"
+     },
+     "attribute_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Тип данных (точное совпадение одного из типов, например \"Справочник.Контрагенты\")"
+     },
+     "indexed": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "True - только индексируемые поля (результат сортируется по их количеству, по убыванию),\n     False - только неиндексируемые. Можно использовать без других критериев."
+     },
+     "limit": {
+      "default": 20,
+      "description": "Максимальное количество результатов",
+      "type": "integer"
+     },
+     "object_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Фильтр по типу объекта (Справочник, Документ, РегистрСведений и т.д.)"
+     },
+     "search_in": {
+      "default": "all",
+      "description": "Где искать (attributes, tabular_sections, resources, dimensions, all)",
+      "enum": [
+       "attributes",
+       "tabular_sections",
+       "resources",
+       "dimensions",
+       "all"
+      ],
+      "type": "string"
+     },
+     "tabular_section_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Имя табличной части (частичное совпадение); с ним реквизиты ищутся только в таких ТЧ"
+     }
+    },
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "search_code_text": {
+   "description": "Точный поиск по тексту кода всей конфигурации (не семантический) - замена Grep.\nБез учёта регистра. Ответ: объект, модуль, процедура, номер строки (как в файле), строка ±context.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "context": {
+      "default": 1,
+      "description": "строк контекста до и после (0-3)",
+      "type": "integer"
+     },
+     "exclude_copies": {
+      "default": false,
+      "description": "пропустить копии объектов (X1, X_old, X_Прод, X_1330 при наличии X); по умолчанию\nкопии ищутся, в разбивке по модулям помечены «копия»",
+      "type": "boolean"
+     },
+     "limit": {
+      "default": 30,
+      "description": "сколько строк показать (полный счёт - всегда, разбивка по модулям - на первой странице)",
+      "type": "integer"
+     },
+     "mode": {
+      "default": "substring",
+      "description": "substring | words | regex",
+      "enum": [
+       "substring",
+       "words",
+       "regex"
+      ],
+      "type": "string"
+     },
+     "module_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Сузить поиск по модулю объекта (МодульОбъекта, МодульМенеджера, МодульФормы_Форма ...)"
+     },
+     "object_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Сузить поиск по имени объекта 1С; при scope=\"sql\" - имя SQL-объекта (\"ИмяПроцедуры\" или\nпрефикс \"Префикс*\")"
+     },
+     "object_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Сузить поиск по типу объекта 1С (Документ, ОбщийМодуль, Обработка ...)"
+     },
+     "offset": {
+      "default": 0,
+      "description": "сколько совпадений 1С пропустить - следующая страница (в маркере обрезки: «далее: offset=N»)",
+      "type": "integer"
+     },
+     "query": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "То же, что text (синоним для единообразия с другими инструментами поиска); нужен один из двух"
+     },
+     "scope": {
+      "default": "all",
+      "description": "\"all\" - код 1С и тексты SQL-объектов базы (если загружены; отдельным блоком после 1С),\n\"1c\" - только 1С, \"sql\" - только SQL",
+      "enum": [
+       "all",
+       "1c",
+       "sql"
+      ],
+      "type": "string"
+     },
+     "text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Что искать: строка, слова (mode=\"words\") или регулярное выражение (mode=\"regex\")"
+     }
+    },
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "search_help": {
+   "description": "Поиск объектов по бизнес-описанию во встроенной справке конфигурации (семантика по разделам справки +\nсовпадение слов). Результат сгруппирован по объекту: лучший раздел и 2-3 строки текста. Используйте, когда\nобъект ищут по смыслу («как оформить возврат от покупателя»), а search_1c_objects не нашёл совпадений по имени.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "lang": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Код языка (ru, uk ...); по умолчанию - основной язык конфигурации"
+     },
+     "limit": {
+      "default": 8,
+      "description": "Сколько объектов вернуть (по умолчанию 8)",
+      "type": "integer"
+     },
+     "object_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Фильтр по виду объекта (Документ, Справочник, Отчет ...)"
+     },
+     "query": {
+      "description": "Описание на естественном языке",
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "search_procedures_direct": {
+   "description": "Прямой поиск процедур/функций в специализированной коллекции: по смыслу и по словам в названии процедуры\n(основы слов запроса ↔ слова имени, напр. «служебный внос вынос» → СлужебныйВносВыносДенег).\n\n**ПРЕИМУЩЕСТВА:**\n- ⚡ В 5-10 раз быстрее обычного поиска\n- 🎯 Каждая процедура - отдельная точка (метаданные и код)\n- 📍 Совпадение в хвосте длинной процедуры - `фрагмент: строки X-Y` и код именно этих строк\n- 🔍 Точнее старого search_1c_procedures()\n\n**Используйте этот инструмент когда:**\n- Ищете процедуру по её назначению: \"процедура расчета остатков\"\n- Нужны только экспортные методы\n- Хотите быстро найти реализацию функционала",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "is_export_only": {
+      "default": false,
+      "description": "Искать только экспортные процедуры (True/False)",
+      "type": "boolean"
+     },
+     "limit": {
+      "default": 5,
+      "description": "Количество результатов (по умолчанию 5)",
+      "type": "integer"
+     },
+     "object_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Фильтр по имени объекта"
+     },
+     "object_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Фильтр по типу объекта (Справочник, Документ и т.д.)"
+     },
+     "query": {
+      "description": "Описание искомой процедуры (например: \"процедура проверки реквизитов\")",
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  },
+  "search_sql_objects": {
+   "description": "Поиск объектов SQL базы по имени и смыслу (описание, параметры, какие таблицы изменяет).\n\nСначала совпадения имени (подстрока), затем вместе - слова запроса в имени объекта и в именах таблиц, которые он\nпишет / читает (в том числе в других базах; «совпадение: …» в строке), и семантический поиск. Копии\n(X_2024_01_01) помечены и идут после оригиналов.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "anyOf": [
+       {
+        "enum": [
+         "procedure",
+         "view",
+         "function",
+         "trigger",
+         "table"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "procedure | view | function | trigger | table"
+     },
+     "limit": {
+      "default": 10,
+      "description": "сколько показать",
+      "type": "integer"
+     },
+     "query": {
+      "description": "часть имени или описание задачи (\"резерв товара в адресе\", \"статистика сборки\")",
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "properties": {
+     "result": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object",
+    "x-fastmcp-wrap-result": true
+   }
+  }
+ }
+}

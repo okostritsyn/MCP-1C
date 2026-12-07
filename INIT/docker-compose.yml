@@ -22,9 +22,15 @@ services:
     container_name: parser-1c
     ports:
       - "8504:8504"
+    environment:
+      # Процедури 1С, що викликають збережену процедуру SQL за іменем з першого параметра-рядка
+      # (через кому). Порожньо - лише exec/dbo.X(...). Приклад: ВыполнитьПроцедуруSQL,ИнициализироватьВызовПроцедуры
+      - SQL_PROC_WRAPPERS=${SQL_PROC_WRAPPERS:-}
     volumes:
-      # Вхідні вивантаження (ZIP або папки з XML/BSL) - тільки читання
-      - ./parser/in_conf:/data/in_conf:ro
+      # Вхідні вивантаження
+      # Розпакована конфігурація: <CONFIG_ROOT>/<Ім'я>/Configuration.xml.
+      # Без CONFIG_ROOT (docker compose up напряму) - ./parser/in_conf (шлях відносно папки INIT)
+      - ${CONFIG_ROOT:-./parser/in_conf}:/data/in_conf:ro
       # Результат розбору: out_conf/parsed_<ім'я>/merged.zip -> завантажити в Loader
       - ./parser/out_conf:/data/out_conf
     restart: unless-stopped
@@ -81,6 +87,38 @@ services:
       - EMBEDDING_BATCH_SIZE=50
     volumes:
       - ./syntax_loader:/app
+    networks:
+      - mcp-network
+    restart: unless-stopped
+
+  # ========================================
+  # SQL-loader - тексти SQL-об'єктів бази (процедури, view, функції, тригери, таблиці) у Qdrant.
+  # До SQL Server не підключається: скрипти вивантажуються вручну (SSMS або export_sql_modules.ps1)
+  # у sql_loader/in_sql/<Набір> -> python parse_sql.py in_sql/WMS --name WMS -> UI або load_sql.py
+  # ========================================
+  sql-loader:
+    build:
+      context: ./sql_loader
+      dockerfile: Dockerfile
+    image: sql-loader-1c:latest
+    container_name: sql-loader-1c
+    ports:
+      - "8503:8501"
+    environment:
+      - PYTHONUNBUFFERED=1
+      - QDRANT_HOST=qdrant-1c
+      - QDRANT_PORT=6333
+      - EMBEDDING_SERVICE_URL=http://embedding-service:5000
+      - COLLECTION_SQL=1c_sql_objects
+      - EMBEDDING_BATCH_SIZE=50
+      # Структура хранения базы 1С (storage.json); индекс конфигурации - только для проверок
+      - COLLECTION_STORAGE=1c_db_storage
+      - STORAGE_MATCH_MIN=0.9
+      - STORAGE_KEEP_PREVIOUS=1
+      - COLLECTION_OBJECTS=1c_objects_meta
+      - COLLECTION_META=1c_meta
+    volumes:
+      - ./sql_loader:/app
     networks:
       - mcp-network
     restart: unless-stopped

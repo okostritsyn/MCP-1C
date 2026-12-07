@@ -1,5 +1,7 @@
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
+import asyncio
 import logging
 import json
 import os
@@ -9,6 +11,8 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import torch
 import gc
+import copy
+import threading
 import requests
 from collections import OrderedDict
 from starlette.middleware.gzip import GZipMiddleware
@@ -324,6 +328,16 @@ class SentenceTransformersBackend:
         with torch.no_grad():
             return self.model.encode(texts, **kwargs).tolist()
 
+    def tokenizer_info(self) -> Optional[Dict]:
+        """Токенайзер модели и предел входа (для нарезки текстов по токенам на стороне клиента)."""
+        tok = getattr(self.model, "tokenizer", None)
+        max_tokens = getattr(self.model, "max_seq_length", None)
+        if tok is None or not max_tokens or not getattr(tok, "is_fast", False):
+            return None  # смещения токенов есть только у fast-токенайзеров
+        return {"tokenizer": tok, "max_tokens": int(max_tokens),
+                "special_tokens": int(tok.num_special_tokens_to_add()),
+                "prompts": dict(getattr(self.model, "prompts", None) or {})}
+
     def extra_health(self) -> Dict:
         info = dict(self.gpu_info)
         if self.use_cuda:
@@ -397,6 +411,9 @@ class OpenAICompatibleBackend:
         norms[norms == 0] = 1.0
         return (arr / norms).tolist()
 
+    def tokenizer_info(self) -> Optional[Dict]:
+        return None  # токенайзер удалённой модели неизвестен - клиент режет по символам
+
     def extra_health(self) -> Dict:
         return dict(self.gpu_info)
 
@@ -405,6 +422,12 @@ class EmbeddingRequest(BaseModel):
     texts: List[str]
     task: str = config["model"].get("default_task", "retrieval.passage")
     dimensions: Optional[int] = None
+
+
+class TokenizeRequest(BaseModel):
+    texts: List[str]
+    task: str = config["model"].get("default_task", "retrieval.passage")
+    offsets: bool = True
 
 
 # Load the configured backend/model
@@ -446,6 +469,18 @@ except Exception as e:
 _embedding_cache: "OrderedDict[Tuple[str, str], List[float]]" = OrderedDict()
 MAX_CACHE_ITEMS = 20000
 
+# Один encode за раз: модель і так займає всі ядра (OMP_NUM_THREADS)
+_encode_lock = asyncio.Lock()
+# Черга до лока (для /health): скільки запитів і текстів чекають, скільки текстів рахується зараз і з якого часу.
+# Завантажувач після таймауту чекає, поки черга спорожніє, і повторює запит - він бере результат з кешу.
+_queue = {"waiting_requests": 0, "waiting_texts": 0, "encoding_texts": 0, "encoding_since": None}
+
+
+def _cache_get(key):
+    vec = _embedding_cache.pop(key)
+    _embedding_cache[key] = vec
+    return vec
+
 
 @app.post("/embed")
 async def generate_embeddings(request: EmbeddingRequest):
@@ -486,9 +521,7 @@ async def generate_embeddings(request: EmbeddingRequest):
         for t in unique_texts:
             key = (cache_scope, t)
             if key in _embedding_cache:
-                vec = _embedding_cache.pop(key)
-                _embedding_cache[key] = vec
-                cached_vectors[t] = vec
+                cached_vectors[t] = _cache_get(key)
             else:
                 to_encode.append(t)
 
@@ -499,11 +532,46 @@ async def generate_embeddings(request: EmbeddingRequest):
 
         encoded_map = {}
         if to_encode:
-            enc = backend.encode(
-                [prefix + t for t in to_encode] if prefix else to_encode,
-                task=task if supports_task else None,
-                prompt_name=prompt_name
-            )
+            # encode блокує CPU на хвилини (батч 300 текстів на CPU ~10 хв). Виконуємо його
+            # в потоці, щоб event loop і далі відповідав на /health та короткі запити MCP,
+            # а лок вишиковує паралельні батчі (два завантажувачі одночасно) у чергу,
+            # замість того щоб вони ділили ядра й обидва гальмували.
+            enc: List[List[float]] = []
+            _queue["waiting_requests"] += 1
+            _queue["waiting_texts"] += len(to_encode)
+            waiting = True
+            try:
+                async with _encode_lock:
+                    _queue["waiting_requests"] -= 1
+                    _queue["waiting_texts"] -= len(to_encode)
+                    waiting = False
+                    # Е1: кеш ще раз - уже під локом. Повтор запиту після таймауту клієнта стоїть у черзі за
+                    # першим розрахунком тих самих текстів і бере його результат, а не рахує батч удруге.
+                    still = []
+                    for t in to_encode:
+                        key = (cache_scope, t)
+                        if key in _embedding_cache:
+                            cached_vectors[t] = _cache_get(key)
+                        else:
+                            still.append(t)
+                    if len(still) < len(to_encode):
+                        logger.info(f"cache_hits after lock: {len(to_encode) - len(still)}, to_encode={len(still)}")
+                    to_encode = still
+                    if to_encode:
+                        _queue["encoding_texts"], _queue["encoding_since"] = len(to_encode), time.time()
+                        try:
+                            enc = await run_in_threadpool(
+                                backend.encode,
+                                [prefix + t for t in to_encode] if prefix else to_encode,
+                                task=task if supports_task else None,
+                                prompt_name=prompt_name
+                            )
+                        finally:
+                            _queue["encoding_texts"], _queue["encoding_since"] = 0, None
+            finally:
+                if waiting:  # запит скасовано, поки чекав лока
+                    _queue["waiting_requests"] -= 1
+                    _queue["waiting_texts"] -= len(to_encode)
             for t, vec in zip(to_encode, enc):
                 if len(_embedding_cache) >= MAX_CACHE_ITEMS:
                     _embedding_cache.popitem(last=False)
@@ -543,24 +611,76 @@ async def generate_embeddings(request: EmbeddingRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+_tokenizer_info: Optional[Dict] = None
+_tokenizer_lock = threading.Lock()
+
+
+def _tokenizer() -> Optional[Dict]:
+    """Своя копия токенайзера: fast-токенайзер нельзя вызывать из двух потоков с разными настройками
+    (encode батча в другом потоке включает truncation/padding - "Already borrowed")."""
+    global _tokenizer_info
+    if _tokenizer_info is None:
+        info = backend.tokenizer_info()
+        if info is None:
+            return None
+        _tokenizer_info = dict(info, tokenizer=copy.deepcopy(info["tokenizer"]))
+    return _tokenizer_info
+
+
+def _tokenize(texts: List[str], task: str, with_offsets: bool) -> Dict:
+    with _tokenizer_lock:
+        info = _tokenizer()
+        if info is None:
+            raise HTTPException(status_code=501, detail="Токенайзер недоступен для этого backend/модели")
+        tok = info["tokenizer"]
+        prefix, prompt_name = resolve_prompt(model_meta, task, use_prompts)
+        # Всё, что модель добавляет к тексту перед кодированием: текстовый префикс (E5) или prompt модели
+        lead = prefix + (info["prompts"].get(prompt_name, "") if prompt_name else "")
+        lead_tokens = len(tok(lead, add_special_tokens=False)["input_ids"]) if lead else 0
+        enc = tok(texts, add_special_tokens=False, return_offsets_mapping=with_offsets)
+    results = []
+    for i, ids in enumerate(enc["input_ids"]):
+        item = {"count": len(ids)}
+        if with_offsets:
+            item["offsets"] = [list(pair) for pair in enc["offset_mapping"][i]]
+        results.append(item)
+    return {"max_tokens": info["max_tokens"], "special_tokens": info["special_tokens"],
+            "prefix_tokens": lead_tokens, "results": results}
+
+
+@app.post("/tokenize")
+async def tokenize(request: TokenizeRequest):
+    """
+    Токены текстов без служебных: количество и смещения [начало, конец) в символах текста.
+    Бюджет на текст клиента: max_tokens - special_tokens - prefix_tokens (префикс/prompt задачи).
+    Без лока encode: токенизация быстрая и не ждёт батча эмбеддингов. 501 - токенайзера нет (OpenAI-backend).
+    """
+    return await run_in_threadpool(_tokenize, request.texts, request.task, request.offsets)
+
+
 @app.get("/health")
 async def health_check():
     """Health check endpoint for service monitoring"""
     try:
-        # Для удалённого API не тратим запрос на каждую проверку - модель проверена при старте
-        if backend_name == BACKEND_SENTENCE_TRANSFORMERS:
-            dimensions = len(backend.encode(["test"])[0])
-        else:
-            dimensions = model_dimensions
-
+        # Без encode: модель перевірена при старті (model_dimensions), а тестовий encode
+        # під час довгого батчу чекав би в черзі й /health віддавав би таймаут -
+        # завантажувач вважав би сервіс недоступним і обривав завантаження.
         return {
             "status": "healthy",
             "service": "embedding_service",
             "backend": backend_name,
             "model": model_name,
-            "dimensions": dimensions,
+            "dimensions": model_dimensions,
             "device": backend.device,
-            "gpu": backend.extra_health()
+            "gpu": backend.extra_health(),
+            # Е1: черга encode; busy_seconds - скільки триває поточний батч (None - вільний)
+            "queue": {
+                "waiting_requests": _queue["waiting_requests"],
+                "waiting_texts": _queue["waiting_texts"],
+                "encoding_texts": _queue["encoding_texts"],
+                "busy_seconds": (round(time.time() - _queue["encoding_since"], 1)
+                                 if _queue["encoding_since"] else None),
+            },
         }
     except Exception as e:
         logger.error(f"Health check failed: {e}")

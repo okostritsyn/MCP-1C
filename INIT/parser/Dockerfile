@@ -1,7 +1,7 @@
 # Parser конфигураций 1С (Streamlit UI)
 #
 # Папки монтируются из docker-compose.yml:
-#   ./parser/in_conf  -> /data/in_conf   (выгрузки конфигураций и расширений: ZIP или папки)
+#   ${CONFIG_ROOT}    -> /data/in_conf   (выгрузки: ../projects, иначе ./parser/in_conf; ZIP или папки)
 #   ./parser/out_conf -> /data/out_conf  (результат разбора: parsed_<имя>/merged.zip и т.д.)
 FROM python:3.12-slim
 

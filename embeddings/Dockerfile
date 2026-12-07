@@ -22,7 +22,7 @@ COPY config.json .
 COPY embedding_service.py .
 
 ENV PYTHONUNBUFFERED=1 \
-    OMP_NUM_THREADS=4
+    OMP_NUM_THREADS=10
 
 EXPOSE 5000
 

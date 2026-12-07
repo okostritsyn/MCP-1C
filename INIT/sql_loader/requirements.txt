@@ -1,0 +1,6 @@
+streamlit==1.28.0
+pyarrow==14.0.2
+numpy<2
+qdrant-client
+requests==2.31.0
+python-dotenv==1.0.0

@@ -38,10 +38,9 @@ def check_mcp() -> None:
 
 def check_db() -> None:
     from pyodbc import connect
-    from mssql_mcp_server.server import get_db_config
+    from http_main import connection_string
 
-    _, connection_string = get_db_config()
-    conn = connect(connection_string, timeout=TIMEOUT)
+    conn = connect(connection_string(), timeout=TIMEOUT)
     try:
         conn.cursor().execute("SELECT 1").fetchone()
     finally:

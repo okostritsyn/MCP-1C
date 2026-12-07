@@ -1,6 +1,7 @@
 # Environment variables (mssql-mcp/.env содержит пароль SQL)
 .env
 .env.*
+!.env.example
 
 # Python
 __pycache__/
@@ -31,11 +32,18 @@ embeddings/models/
 mcp/bsl_syntax_check/*.jar
 
 # Проекты 1С для проверки BSL (сохраняем только структуру папки)
-projects/1c/*
-!projects/1c/.gitkeep
+projects/*
+!projects/.gitkeep
 
 
 # Архивы
 *.zip
 *.7z
 *.rar
+
+# Синтакс-помічник: розпакований shcntx_ru.hbk і зібраний з нього structure.json (дані платформи 1С)
+INIT/syntax_loader/shcntx_ru/
+INIT/syntax_loader/structure.json
+
+# Локальні плани й нотатки (не в репозиторії)
+/docs/

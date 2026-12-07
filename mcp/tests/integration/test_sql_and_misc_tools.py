@@ -998,6 +998,13 @@ class HttpRoutesTest(unittest.TestCase):
         self.assertEqual(data["collections"]["procedures"], "test_1c_procedures")
         self.assertEqual(data["collections"]["syntax"], config.COLLECTION_SYNTAX)
         self.assertIn("bslcheck_code", data["bsl_syntax_checker"]["tools"])
+        # раніше (виправлено): список інструментів був вписаний руками і застарів (23 з 35) -
+        # тепер це всі зареєстровані інструменти з першим рядком опису
+        listed = {line.split(" - ", 1)[0] for line in data["tools"]}
+        registered = {t.name for t in asyncio.run(srv.mcp.list_tools())}
+        self.assertEqual(listed, registered)
+        self.assertIn("get_sql_object_code", listed)
+        self.assertTrue(all(" - " in line for line in data["tools"]), data["tools"])
 
     def test_health(self):
         """/health - healthy, тестові колекції існують і не порожні, ембеддинги працюють."""

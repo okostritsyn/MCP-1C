@@ -5978,6 +5978,9 @@ async def config_zip(request: Request) -> Response:
 
 @mcp.custom_route("/", methods=["GET"])
 async def root(request: Request) -> JSONResponse:
+    # Список інструментів - із зареєстрованих (з урахуванням SQL_INDEX / STORAGE_INDEX / HELP_INDEX), щоб не застарівав
+    tools = sorted(await mcp.list_tools(), key=lambda t: t.name)
+    names = [t.name for t in tools]
     return JSONResponse({
         "message": "MCP 1C RAG Server - Полнофункциональный RAG для 1С",
         "collections": {
@@ -5985,71 +5988,26 @@ async def root(request: Request) -> JSONResponse:
             "modules": COLLECTION_MODULES,
             "chunks": COLLECTION_CHUNKS,
             "procedures": COLLECTION_PROCEDURES,
-            "syntax": COLLECTION_SYNTAX
+            "syntax": COLLECTION_SYNTAX,
+            "meta": COLLECTION_META,
+            "sql": COLLECTION_SQL if SQL_ENABLED else None,
+            "storage": storage_tools.COLLECTION_STORAGE if STORAGE_ENABLED else None,
+            "help": help_tools.COLLECTION_HELP if HELP_ENABLED else None,
         },
-        "features": [
-            "Поиск объектов по именам/описаниям",
-            "Точный поиск в коде через чанки",
-            "Поиск процедур и функций с параметрами",
-            "Прямой поиск процедур",
-            "Анализ зависимостей процедур",
-            "Поиск похожих процедур",
-            "Получение полного кода модулей",
-            "Список модулей объекта с деталями",
-            "Прямое получение кода процедуры",
-            "Диагностика базы данных",
-            "Поиск по синтаксису 1С",
-            "Проверка кода BSL (BSL Language Server + стандарты) с построчными замечаниями",
-            "Форматирование кода BSL",
-            "Стандарты разработки для агента (get_dev_standards, standards://)",
-            "Список объектов конфигурации и поиск мест использования объекта",
-            "Поиск по структуре, в том числе по индексируемым полям"
-        ],
-        "tools": [
-            "diagnose_database - диагностика БД",
-            "list_metadata_objects - список объектов конфигурации",
-            "get_object_metadata - структура объекта",
-            "search_by_structure - поиск по реквизитам/типам/индексированию",
-            "search_by_relationship - поиск по связям",
-            "find_object_references - где используется объект",
-            "search_1c_objects - поиск объектов",
-            "search_1c_code - поиск в коде",
-            "search_1c_procedures - поиск процедур/функций",
-            "search_procedures_direct - прямой поиск процедур",
-            "analyze_procedure_calls - анализ зависимостей процедуры",
-            "find_similar_procedures - найти похожие процедуры",
-            "find_procedure_code - получить код процедуры",
-            "get_module_full_code - получить код модуля",
-            "list_object_modules - список модулей объекта",
-            "bslsyntax_search_global_function - поиск глобальных функций платформы",
-            "bslsyntax_search_method - поиск методов объектов",
-            "bslsyntax_search_property - поиск свойств объектов",
-            "bslsyntax_get_details - детальная информация о синтаксисе",
-            "bslcheck_code - проверка кода (текстом) BSL LS + стандарты",
-            "bslcheck_analyze - проверка .bsl файла",
-            "bslcheck_format - форматирование BSL кода",
-            "get_dev_standards - стандарты разработки"
-        ],
+        "tools": [f"{t.name} - {(t.description or '').strip().splitlines()[0].strip()}" if t.description else t.name
+                  for t in tools],
         "syntax_helper": {
             "enabled": True,
             "collection": COLLECTION_SYNTAX,
             "description": "Поиск по официальной документации 1С",
-            "tools": [
-                "bslsyntax_search_global_function",
-                "bslsyntax_search_method",
-                "bslsyntax_search_property",
-                "bslsyntax_get_details"
-            ]
+            "tools": [n for n in names if n.startswith("bslsyntax_")]
         },
         "bsl_syntax_checker": {
             "enabled": True,
             "description": "Проверка и форматирование BSL кода через BSL Language Server",
-            "tools": [
-                "bslcheck_code",
-                "bslcheck_analyze",
-                "bslcheck_format"
-            ]
-        }
+            "tools": [n for n in names if n.startswith("bslcheck_")]
+        },
+        "http": ["/mcp", "/health", "/config/manifest", "/config/file/{path}", "/config/zip"]
     })
 
 

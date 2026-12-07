@@ -22,7 +22,7 @@ from integration_base import FIXTURE_CONF, call  # noqa: E402
 
 BAD_MARKERS = ("[isError]", "Traceback (most recent call last)", "❌ Ошибка")
 
-# Усі 19 об'єктів фікстури (Configuration.xml)
+# Усі 20 об'єктів фікстури (Configuration.xml)
 ALL_OBJECTS = {
     "Справочник.Номенклатура", "Справочник.Номенклатура_old", "Справочник.Контрагенты", "Справочник.Склады",
     "Справочник.ДоговорыКонтрагентов",
@@ -30,7 +30,7 @@ ALL_OBJECTS = {
     "Перечисление.СтатусыЗаказов", "Константа.ОсновнойСклад", "Константа.СтрокаСоединенияSQL",
     "ОбщийМодуль.ОбщегоНазначения", "ОбщийМодуль.РаботаСSQL", "Отчет.АнализПродаж", "Обработка.ПечатьЭтикеток",
     "ПодпискаНаСобытие.ЗаказКлиентаПередЗаписью", "РегламентноеЗадание.СинхронизацияОстатков", "Язык.Русский",
-    "Язык.Украинский",
+    "Язык.Украинский", "Интерфейс.Основной",
 }
 
 
@@ -115,9 +115,15 @@ class SearchObjectsTest(ToolTestCase):
                          [("имя/синоним начинается с запроса", "РегистрСведений.ЦеныНоменклатуры")])
 
     def test_excluded_types_need_explicit_type(self):
-        """Мови без object_type не шукаються; з object_type="Язык" - точний збіг першим, далі лише мови."""
+        """Мови й інтерфейси без object_type не шукаються; з object_type="Язык" - точний збіг першим, далі лише мови;
+        з object_type="Интерфейс" - інтерфейс (за початком імені)."""
         text = self.call_ok("search_1c_objects", query="Русский")
         self.assertNotIn("Язык.", text)
+        text = self.call_ok("search_1c_objects", query="Основной")
+        self.assertIn("Константа.ОсновнойСклад", text)
+        self.assertNotIn("Интерфейс.", text)
+        text = self.call_ok("search_1c_objects", query="Основной", object_type="Интерфейс")
+        self.assertEqual([b[1] for b in search_blocks(text)], ["Интерфейс.Основной"])
         text = self.call_ok("search_1c_objects", query="Русский", object_type="Язык")
         blocks = search_blocks(text)
         self.assertEqual(blocks[0][:2], ("точное совпадение имени", "Язык.Русский"))
@@ -160,9 +166,9 @@ class ListMetadataObjectsTest(ToolTestCase):
     """list_metadata_objects: зведення за типами, перелік типу, name_filter, limit."""
 
     def test_summary_counts_by_type(self):
-        """Без параметрів - 19 об'єктів, кількість за кожним типом як у фікстурі."""
+        """Без параметрів - 20 об'єктів, кількість за кожним типом як у фікстурі."""
         text = self.call_ok("list_metadata_objects")
-        self.assertIn("Объектов в конфигурации: 19", text)
+        self.assertIn("Объектов в конфигурации: 20", text)
         rows = dict((t, int(n)) for t, n in re.findall(r"^\| (\S+) \| (\d+) \|$", text, re.M))
         expected = {}
         for full in ALL_OBJECTS:
@@ -338,6 +344,28 @@ class GetObjectMetadataTest(ToolTestCase):
         text = self.call_ok("get_object_metadata", object_type="Документ", object_name="ЗаказКлиента")
         self.assertIn("**Основан на:** Справочник.Контрагенты\n**Движения регистров:** РегистрНакопления.ОстаткиТоваров",
                       text)
+
+
+    def test_interface_menu_items(self):
+        """Интерфейс.Основной: пункти меню з Interface.bin - шлях «панель / підменю / пункт» і ціль (команда об'єкта,
+        конкретна форма, процедура загального модуля); роздільник пропущено; заголовок порожній - синонім команди,
+        у процедури - з перевизначення елемента."""
+        text = self.call_ok("get_object_metadata", object_type="Интерфейс", object_name="Основной")
+        self.assertTrue(text.startswith("# 📦 Интерфейс.Основной\n\n**Синоним:** Основной интерфейс\n"), text)
+        menu = text.split("## 🧭 Меню и панели (3 пунктов)\n\n")[1]
+        self.assertEqual(re.findall(r"^- (.+)$", menu, re.M), [
+            "Главное меню / Сервис / Печать этикеток → Обработка.ПечатьЭтикеток: Открыть обработку",
+            "Главное меню / Сервис / Номенклатура → Справочник.Номенклатура: Открыть список (форма ФормаСписка)",
+            "Главное меню / Сервис / Проверка сообщений → процедура СообщитьПользователю "
+            "(ОбщийМодуль.ОбщегоНазначения)"])
+        # процедура з меню є в модулі (ім'я - з Interface.bin, модуль - за uuid з ConfigDumpInfo)
+        self.assertTrue(any(l.startswith("Процедура СообщитьПользователю(")
+                            for l in fixture_lines("CommonModules/ОбщегоНазначения/Ext/Module.bsl")))
+
+    def test_menu_only_for_interface(self):
+        """Розділ меню - лише в об'єкта виду Интерфейс."""
+        text = self.call_ok("get_object_metadata", object_type="Обработка", object_name="ПечатьЭтикеток")
+        self.assertNotIn("🧭 Меню", text)
 
 
 # ============================================================================ search_by_structure
@@ -544,7 +572,7 @@ class FindObjectReferencesTest(ToolTestCase):
         """Справочник.Номенклатура: 6 посилань у метаданих, 6 рядків коду з номерами, як у файлах фікстури, SQL."""
         text = self.call_ok("find_object_references", object_type="Справочник", object_name="Номенклатура")
         self.assertIn("## Метаданные (6 ссылок в 6 объектах)", text)
-        meta = re.findall(r"^- \*\*.+$", text.split("## Код")[0], re.M)
+        meta = re.findall(r"^- \*\*.+$", text.split("## Метаданные")[1].split("## Код")[0], re.M)
         self.assertEqual(meta, self.META_NOMENKLATURA)
         self.assertIn("## Код (6 строк в 5 процедурах, 4 модулях)", text)
         refs = {  # процедура -> (файл фікстури, рядки)
@@ -567,7 +595,7 @@ class FindObjectReferencesTest(ToolTestCase):
         """include_code=False - лише метадані, без коду і SQL."""
         text = self.call_ok("find_object_references", object_type="Справочник", object_name="Номенклатура",
                             include_code=False)
-        self.assertEqual(re.findall(r"^- \*\*.+$", text, re.M), self.META_NOMENKLATURA)
+        self.assertEqual(re.findall(r"^- \*\*.+$", text.split("## Метаданные")[1], re.M), self.META_NOMENKLATURA)
         self.assertNotIn("## Код", text)
         self.assertNotIn("SQL-объекты", text)
 
@@ -608,6 +636,27 @@ class FindObjectReferencesTest(ToolTestCase):
         self.assertIn("ПрочитатьОстаткиSQL: стр. 52  [SQL]", text)
         self.assertIn("РегистрНакопления_ОстаткиТоваров",
                       fixture_lines("CommonModules/РаботаСSQL/Ext/Module.bsl")[51])
+
+    def test_menu_section(self):
+        """Розділ «Меню интерфейсов» перед метаданими: обробка (команда без форми), загальний модуль (процедура),
+        довідник (конкретна форма); об'єкт без пунктів меню - розділу немає."""
+        head = "## Меню интерфейсов (1 пунктов в 1 интерфейсах) - откуда открывает пользователь\n\n- **Интерфейс.Основной**: "
+        cases = {
+            ("Обработка", "ПечатьЭтикеток"): "Печать этикеток → Обработка.ПечатьЭтикеток: Открыть обработку",
+            ("ОбщийМодуль", "ОбщегоНазначения"):
+                "Проверка сообщений → процедура СообщитьПользователю (ОбщийМодуль.ОбщегоНазначения)",
+            ("Справочник", "Номенклатура"):
+                "Номенклатура → Справочник.Номенклатура: Открыть список (форма ФормаСписка)",
+        }
+        for (t, n), tail in cases.items():
+            text = self.call_ok("find_object_references", object_type=t, object_name=n)
+            self.assertIn(head + "Главное меню / Сервис / " + tail + "\n", text)
+            self.assertLess(text.index("## Меню интерфейсов"), text.index("## Метаданные"))
+        text = self.call_ok("find_object_references", object_type="Справочник", object_name="Контрагенты")
+        self.assertNotIn("Меню интерфейсов", text)
+        text = self.call_ok("find_object_references", object_type="Справочник", object_name="Номенклатура",
+                            include_code=False)
+        self.assertIn("## Меню интерфейсов (1 пунктов", text)
 
     def test_object_without_references(self):
         """Об'єкт, на який ніщо не посилається - окремі «нет» для коду й метаданих, таблиця в базі."""
@@ -692,9 +741,9 @@ class DiagnoseDatabaseTest(ToolTestCase):
     """diagnose_database: колекції test_*, метадані індексу, перелік об'єктів, object_name_pattern."""
 
     def test_default(self):
-        """Без шаблону: колекції з кількістю точок, версія конфігурації, усі 19 об'єктів."""
+        """Без шаблону: колекції з кількістю точок, версія конфігурації, усі 20 об'єктів."""
         text = self.call_ok("diagnose_database")
-        self.assertIn("✓ test_1c_objects_meta: 19 точек", text)
+        self.assertIn("✓ test_1c_objects_meta: 20 точек", text)
         self.assertIn("✓ test_1c_modules_full: 13 точек", text)
         self.assertNotIn("✗", text)
         for line in ("Конфигурация: TestConf, версия 1.0.0.1", "Полный текст модулей: 13 из 13",
@@ -718,11 +767,11 @@ class DiagnoseDatabaseTest(ToolTestCase):
         self.assertIn("❌ Объекты с 'ЗззНет' НЕ НАЙДЕНЫ", text)
 
     def test_object_count_not_misleading(self):
-        """Заголовок переліку - справжня кількість об'єктів (19), а не «показаны первые 20»."""
+        """Заголовок переліку - справжня кількість об'єктів (20), а не «показаны первые 20»."""
         # раніше (виправлено): «Всего объектов: показаны первые 20» при 17 об'єктах (загальної кількості не видно)
         text = self.call_ok("diagnose_database")
         self.assertNotIn("показаны первые 20", text)
-        self.assertRegex(text, r"Всего объектов: 19")
+        self.assertRegex(text, r"Всего объектов: 20")
 
 
 # ============================================================================ get_object_xml
@@ -995,6 +1044,20 @@ class GetFormStructureTest(ToolTestCase):
                      "## Где открывается в коде (1)",
                      "Обработка.ПечатьЭтикеток.МодульФормы_Форма.НоменклатураНачалоВыбора стр. 16"):
             self.assertIn(line, text)
+
+    def test_opened_from_menu(self):
+        """«Открывается из меню»: пункт з конкретною формою - лише в неї; пункт без форми - в основної форми;
+        інша форма об'єкта - без рядка."""
+        text = self.call_ok("get_form_structure", object_type="Справочник", object_name="Номенклатура",
+                            form_name="ФормаСписка")
+        self.assertIn("Открывается из меню: Интерфейс.Основной: Главное меню / Сервис / Номенклатура\n", text)
+        text = self.call_ok("get_form_structure", object_type="Справочник", object_name="Номенклатура",
+                            form_name="ФормаЭлемента")
+        self.assertNotIn("Открывается из меню", text)
+        text = self.call_ok("get_form_structure", object_type="Обработка", object_name="ПечатьЭтикеток",
+                            form_name="Форма")
+        self.assertIn("Основная форма объекта: Основная\n"
+                      "Открывается из меню: Интерфейс.Основной: Главное меню / Сервис / Печать этикеток\n", text)
 
     def test_missing_handler_matches_fixture(self):
         """Обробник без процедури: різниця між обробниками Form.xml і процедурами модуля фікстури = ПередЗаписью."""

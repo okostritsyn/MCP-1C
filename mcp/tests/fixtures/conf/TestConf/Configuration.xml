@@ -21,6 +21,7 @@
 		<ChildObjects>
 			<Language>Русский</Language>
 			<Language>Украинский</Language>
+			<Interface>Основной</Interface>
 			<CommonModule>ОбщегоНазначения</CommonModule>
 			<CommonModule>РаботаСSQL</CommonModule>
 			<Constant>ОсновнойСклад</Constant>

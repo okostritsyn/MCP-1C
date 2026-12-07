@@ -1,0 +1,10 @@
+# get_object_xml {"object_name": "СправочникПередЗаписью", "object_type": "ПодпискаНаСобытие", "section": "Source"}
+
+# XML ПодпискаНаСобытие.СправочникПередЗаписью
+Файл: EventSubscriptions/СправочникПередЗаписью.xml, строк 20, элемент <Source> (строки 13-15)
+
+```xml
+13: 			<Source>
+14: 				<v8:TypeSet>cfg:CatalogObject</v8:TypeSet>
+15: 			</Source>
+```

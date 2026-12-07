@@ -774,6 +774,25 @@ python mcp/tests/fixtures/build_fixture.py
 docker compose run --rm --no-deps -T -v "$(pwd)/mcp:/app" mcp-server python -m unittest discover -s tests/integration -v
 ```
 
+**Регрессия на живом индексе WMS** (`tools/mcp_golden.py`) — 113 запросов ко всем 35 инструментам
+(`tools/baseline/golden.json`) на рабочих коллекциях и выгрузке; эталонные ответы — в git
+(`tools/baseline/golden/<id>.txt`). Сравниваются нормализованные ответы: даты загрузки и снимков, хеши, число точек
+коллекций, режим загрузки и оценки семантического поиска заменены метками. Инварианты сверх эталона: ответ не пустой,
+без traceback и «❌ Ошибка», `isError` и обрезание по `MAX_RESPONSE_CHARS` — только у запросов с
+`"expect": ["error"]` / `["truncated"]`. Расхождение с эталоном перепроверяется повторными вызовами: совпавший повтор —
+«нестабильный порядок» (близкие оценки поиска меняются местами), а не ошибка. Запускать перед релизом и после
+переиндексации; код выхода 1 — есть изменения или нарушены инварианты.
+
+```bash
+# Код из рабочего дерева в контейнере, рабочие коллекции и выгрузка (как у mcp-server)
+MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -T -v "$(pwd -W)/mcp:/app" -v "$(pwd -W)/tools:/tools" \
+    mcp-server python /tools/mcp_golden.py check --inprocess
+# Запущенный сервер
+python tools/mcp_golden.py check --url http://localhost:9000/mcp
+# Осознанное изменение ответа (или после переиндексации) - перезаписать эталоны и просмотреть diff в git
+... python /tools/mcp_golden.py update --inprocess [id ...]
+```
+
 Тесты с комментарием `# раніше (виправлено):` — регрессионные: найденные и исправленные недочёты (комментарий описывает прежнее поведение).
 
 - Сознательное изменение интерфейса — обновить эталон и просмотреть diff в git:

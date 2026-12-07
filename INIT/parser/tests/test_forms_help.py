@@ -47,6 +47,36 @@ def form_text() -> str:
     return f'{{2,{window},{{}},{{0}},{events}}}'
 
 
+TABLE_FIELD = "ea83fe3a-ac3c-4cce-8045-3dddf35b28b1"
+TS_COLUMN = "c2cf1953-2796-4fe2-b78c-ff84140b124e"
+INPUT_FIELD = "381ed624-9217-4e63-85db-c4c3cb87daae"
+NO_EDIT = "00000000-0000-0000-0000-000000000000"
+CATALOG_GUID = "2f1d19c9-5b03-4842-837b-9a9a6ececaa6"
+
+
+def column(title: str, name: str, pattern: str, edit: str, version: int = 17) -> str:
+    """Колонка ТабличногоПоля (spec §7.1) в виде, как в Form.bin WMS."""
+    fmt = '{4,0,{0},"",-1,-1,1,0,""}'
+    return (f'{{{TS_COLUMN},{{1,{{8,{{{version},{{1,1,{{"ru","{title}"}}}},{{1,0}},{{1,0}},6e1,1,0,-1,-1,12590592,'
+            f'{fmt},{fmt},{fmt},16,16,d2314b5d-8da4-4e0f-822b-45e7500eae09,{{3,4,{{0}}}},{{7,3,0,1,100}},'
+            f'1,0,0,4,0,"{name}",{{}},13,0,{{1,0}},{pattern},0,1,{edit},{{#base64:AAA=}},0,0,0}},'
+            f'{{0,c748d982-2298-412a-8aee-53e8ba8a8308}},{{-1}},{{-1}}}},0,0}}}}')
+
+
+def table_form_text() -> str:
+    """Форма с ТабличнымПолем «Товары»: колонки НомерСтроки (без типа и элемента редактирования),
+    Товар (Справочник, ПолеВвода), Количество (Число, версия блока свойств 19 - встречается в WMS)."""
+    cols = [column("N", "НомерСтроки", '{"Pattern"}', NO_EDIT),
+            column("Товар", "Товар", f'{{"Pattern",{{"#",{CATALOG_GUID}}}}}', INPUT_FIELD),
+            column("Кол-во", "Количество", '{"Pattern",{"N",7,0,0}}', INPUT_FIELD, version=19)]
+    tf = (f'{{{TABLE_FIELD},5,{{5,{{"Pattern",{{"#",{CATALOG_GUID}}}}},{{{{10,0}},{{17,0,'
+          f'{{{len(cols)},{",".join(cols)}}}}}}},{{1,{handler(34, "ТоварыВыбор")}}}}},'
+          f'{{8,0}},{{14,"Товары",0}},{{0}}}}')
+    panel = f'{{{PANEL},{{1,{{0}}}},{{1,{tf}}}}}'
+    window = f'{{0,{{{{1,1,{{"ru","Форма"}}}}}},{panel}}}'
+    return f'{{2,{window},{{}},{{0}},{{0}}}}'
+
+
 class OrdinaryFormTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -85,6 +115,35 @@ class OrdinaryFormTest(unittest.TestCase):
         self.assertIn({"event": "ОбработкаПроверкиЗаполнения", "handler": "ОбработкаПроверкиЗаполнения"},
                       self.st["events"])
         self.assertEqual(self.st["unknown"], [])
+
+
+class TableFieldColumnsTest(unittest.TestCase):
+    """Колонки ТабличногоПоля (spec §7.1): имя, заголовок, тип, элемент редактирования."""
+
+    @classmethod
+    def setUpClass(cls):
+        st = parse_ordinary_form(table_form_text(), {CATALOG_GUID: "Справочник.Товары"})
+        cls.tf = next(e for e in st["elements"] if e["name"] == "Товары")
+        cls.unknown = st["unknown"]
+
+    def test_columns(self):
+        self.assertEqual(self.tf["type"], "ТабличноеПоле")
+        self.assertEqual(self.tf["columns"], [
+            {"name": "НомерСтроки", "title": "N"},
+            {"name": "Товар", "title": "Товар", "type": "Справочник.Товары", "edit": "ПолеВвода"},
+            {"name": "Количество", "title": "Кол-во", "type": "Число(7,0)", "edit": "ПолеВвода"},
+        ])
+        self.assertEqual(self.unknown, [])
+
+    def test_events_kept(self):
+        self.assertEqual(self.tf["events"], [{"event": "Выбор", "handler": "ТоварыВыбор"}])
+
+    def test_empty_title_not_written(self):
+        """Колонка без заголовка ({1,0}) - без ключа title."""
+        text = table_form_text().replace('{"ru","Товар"}', '{1,0}').replace('{1,1,{1,0}}', '{1,0}')
+        st = parse_ordinary_form(text, {CATALOG_GUID: "Справочник.Товары"})
+        tf = next(e for e in st["elements"] if e["name"] == "Товары")
+        self.assertNotIn("title", tf["columns"][1])
 
 
 WMS = Path(__file__).resolve().parents[3] / "projects" / "WMS"

@@ -7,15 +7,16 @@
   * обработчик - {<код>, e1692cc2-…, {3,"Процедура",…}} (spec §9);
   * команда командной панели - {6,<GUID команды>,1,<GUID вида>,{тело},…} (spec §8.1-8.2), также {7,…};
   * кнопка - {8,"Имя",…,{подпись},…}, связана с командой GUID, стоящим перед ней (spec §8.1);
-  * реквизит - {{<id>},<флаг>,0,1,"Имя",{"Pattern",…}} (spec §10.1).
+  * реквизит - {{<id>},<флаг>,0,1,"Имя",{"Pattern",…}} (spec §10.1);
+  * колонка ТабличногоПоля - {<GUID вида колонки>,{…{16|17,{заголовок},…,"Имя",…,{"Pattern",…},…}}} (spec §7.1).
 Неизвестный тип элемента - «? <GUID>», неизвестный код события - «код N».
 """
 import re
 from typing import Any, Callable, Dict, List, Optional
 
-from form_codes import (COMMAND_KINDS, HANDLER_GUID, ORDINARY_ELEMENT_EVENTS, ORDINARY_ELEMENT_TYPES,
-                        ORDINARY_FORM_EVENTS, ORDINARY_FORM_KINDS, ORDINARY_OBJECT_EVENTS, ORDINARY_REPORT_EVENTS,
-                        ORDINARY_REPORT_KINDS, PLATFORM_TYPE_IDS, STANDARD_ACTIONS)
+from form_codes import (COMMAND_KINDS, HANDLER_GUID, NO_GUID, ORDINARY_COLUMN_KINDS, ORDINARY_ELEMENT_EVENTS,
+                        ORDINARY_ELEMENT_TYPES, ORDINARY_FORM_EVENTS, ORDINARY_FORM_KINDS, ORDINARY_OBJECT_EVENTS,
+                        ORDINARY_REPORT_EVENTS, ORDINARY_REPORT_KINDS, PLATFORM_TYPE_IDS, STANDARD_ACTIONS)
 
 _GUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', re.IGNORECASE)
 PANEL_GUID = "09ccdc77-ea1a-4a6d-ab1c-3435eada2433"
@@ -240,6 +241,45 @@ def _pages(props: list) -> List[Dict[str, str]]:
     return pages
 
 
+# ------------------------------------------------------------------ колонки ТабличногоПоля (spec §7.1)
+def _column(record: list, type_ids: Dict[str, str]) -> Optional[Dict[str, str]]:
+    """{<вид>,{…{16|17|19,{заголовок},{1,0},{1,0},…,"Имя",{},…,{"Pattern",…},0,1,<GUID редактирования>,…}}}
+    -> {name, title?, type?, edit?}; имя - первая непустая строка блока, остальное - по содержимому."""
+    # версия блока свойств колонки: 16, 17, 19 (WMS) - по версии не фильтруем, только по форме блока
+    block = next((x for x in _walk(record[1:]) if len(x) >= 2 and (_num(x[0]) or 0) >= 16
+                  and multilang(x[1]) is not None and any(isinstance(y, list) and y and y[0] == "Pattern" for y in x)),
+                 None)
+    if block is None:
+        return None
+    i_name = next((i for i, x in enumerate(block) if isinstance(x, QStr) and x), None)
+    if i_name is None:
+        return None
+    col: Dict[str, str] = {"name": str(block[i_name])}
+    title = multilang(block[1])
+    if title:
+        col["title"] = title
+    i_pat = next((i for i, x in enumerate(block[i_name:], i_name)
+                  if isinstance(x, list) and x and x[0] == "Pattern"), None)
+    if i_pat is not None:
+        if len(block[i_pat]) > 1:  # {"Pattern"} без типов - колонка без значения (НомерСтроки, Картинка)
+            col["type"] = _pattern_type(block[i_pat], type_ids)
+        edit = next((x for x in block[i_pat + 1:i_pat + 5] if _is_guid(x)), None)
+        if edit and edit != NO_GUID:
+            col["edit"] = ORDINARY_ELEMENT_TYPES.get(edit.lower(), f"? {edit}")
+    return col
+
+
+def _columns(props: list, type_ids: Dict[str, str]) -> List[Dict[str, str]]:
+    """Колонки табличного поля: записи {<GUID вида колонки>,{…}} в его свойствах (не элементы формы)."""
+    result = []
+    for lst in _walk(props, skip=_is_element):
+        if len(lst) >= 2 and _is_guid(lst[0]) and lst[0].lower() in ORDINARY_COLUMN_KINDS and isinstance(lst[1], list):
+            col = _column(lst, type_ids)
+            if col and not any(c["name"] == col["name"] for c in result):
+                result.append(col)
+    return result
+
+
 # ------------------------------------------------------------------ реквизиты (spec §10)
 def _pattern_type(pattern: list, type_ids: Dict[str, str]) -> str:
     """{"Pattern",{"B"},{"#",<GUID>},…} -> "Булево, Справочник.X"."""
@@ -349,6 +389,10 @@ def parse_ordinary_form(text: str, type_ids: Optional[Dict[str, str]] = None) ->
                     pages = _pages(props)
                     if pages:
                         el["pages"] = pages
+                elif etype == "ТабличноеПоле":
+                    columns = _columns(props, type_ids)
+                    if columns:
+                        el["columns"] = columns
                 elements.append(el)
                 for child in lst[3:]:
                     if isinstance(child, list) and child and _num(child[0]) is not None:

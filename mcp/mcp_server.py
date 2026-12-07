@@ -8,7 +8,7 @@ import json
 import requests
 from qdrant_client import QdrantClient
 from qdrant_client.models import Filter, Prefetch, FusionQuery, Fusion, FieldCondition, MatchValue, MatchAny, HasIdCondition
-from typing import Dict, Any, List, Literal, Tuple
+from typing import Dict, Any, List, Literal, Optional, Tuple
 import xml.etree.ElementTree as ET
 from pydantic import BaseModel, Field
 from datetime import datetime, timezone
@@ -5439,7 +5439,8 @@ def get_form_structure(object_type: str, object_name: str, form_name: str | None
     из меню интерфейсов, для чего форма основная (DefaultObjectForm и т.п.).
 
     Без form_name - список форм объекта: вид (управляемая/обычная), заголовок, назначение по умолчанию.
-    Для обычных форм (Form.bin) - то, что хранится в форме: имена событий восстановлены по кодам.
+    Для обычных форм (Form.bin) - то, что хранится в форме: имена событий восстановлены по кодам; колонки
+    табличных полей (имя, заголовок; с section="elements" - тип и элемент редактирования).
 
     Args:
         object_type: Тип объекта (Документ, Обработка, ОбщаяФорма, ...)
@@ -5508,29 +5509,14 @@ def get_form_structure(object_type: str, object_name: str, form_name: str | None
             # Обычная форма: кнопки командных панелей лежат в commands (panel), а не среди элементов -
             # показываются в строке панели (в управляемой кнопки - отдельные элементы с parent)
             panel_buttons = _form_panel_buttons(st) if st.get("kind") != "managed" else {}
+            # Колонки ТабличногоПоля обычной формы (в управляемой колонки - отдельные элементы с parent)
             shown = elements if section == "elements" else [
-                e for e in elements if e.get("events") or e.get("pages")
+                e for e in elements if e.get("events") or e.get("pages") or e.get("columns")
                 or any(b["active"] for b in panel_buttons.get(e.get("name"), []))]
             out.append(f"## Элементы ({len(elements)}" + ("" if section == "elements" else ", с обработчиками")
                        + f": {len(shown)})")
             for el in shown[:300]:
-                line = f"- {el.get('type', '')} **{el['name']}**" + (f" «{el['title']}»" if el.get("title") else "")
-                if el.get("data_path"):
-                    line += f" [{el['data_path']}]"
-                if el.get("parent"):
-                    line += f" в {el['parent']}"
-                if el.get("events"):
-                    line += ": " + ", ".join(f"{e['event']} → {e['handler']}" for e in el["events"])
-                if el.get("pages"):
-                    line += "; страницы: " + ", ".join(p["name"] + (f" «{p['title']}»" if p.get("title") and
-                                                                    p["title"] != p["name"] else "")
-                                                       for p in el["pages"])
-                buttons = panel_buttons.get(el.get("name"))
-                if buttons:
-                    line += "; кнопки: " + ", ".join(b["text"] for b in buttons[:FORM_PANEL_BUTTONS])
-                    if len(buttons) > FORM_PANEL_BUTTONS:
-                        line += f" … ещё {len(buttons) - FORM_PANEL_BUTTONS} - section=\"commands\""
-                out.append(line)
+                out.append(_form_element_line(el, panel_buttons.get(el.get("name")), full=section == "elements"))
             if len(shown) > 300:
                 out.append(f"⚠️ обрезано: ещё {len(shown) - 300} элементов")
             out.append("")
@@ -5574,7 +5560,44 @@ def get_form_structure(object_type: str, object_name: str, form_name: str | None
         return f"❌ Ошибка: {e}"
 
 
+def _form_element_line(el: Dict[str, Any], buttons: Optional[List[Dict[str, Any]]] = None,
+                       full: bool = False) -> str:
+    """Строка элемента формы для get_form_structure: вид, имя, подпись, данные, родитель, обработчики, страницы,
+    колонки ТабличногоПоля (full - с типом и элементом редактирования и без ограничения числа), кнопки панели."""
+    line = f"- {el.get('type', '')} **{el['name']}**" + (f" «{el['title']}»" if el.get("title") else "")
+    if el.get("data_path"):
+        line += f" [{el['data_path']}]"
+    if el.get("parent"):
+        line += f" в {el['parent']}"
+    if el.get("events"):
+        line += ": " + ", ".join(f"{e['event']} → {e['handler']}" for e in el["events"])
+    if el.get("pages"):
+        line += "; страницы: " + ", ".join(p["name"] + (f" «{p['title']}»" if p.get("title") and
+                                                        p["title"] != p["name"] else "")
+                                           for p in el["pages"])
+    columns = el.get("columns") or []
+    if columns:
+        shown = columns if full else columns[:FORM_COLUMNS_SHOWN]
+
+        def col_text(c: Dict[str, str]) -> str:
+            text = c["name"] + (f" «{c['title']}»" if c.get("title") and c["title"] != c["name"] else "")
+            if full:
+                details = ", ".join(x for x in (c.get("type"), c.get("edit")) if x)
+                text += f" ({details})" if details else ""
+            return text
+
+        line += f"; колонки ({len(columns)}): " + ", ".join(col_text(c) for c in shown)
+        if len(columns) > len(shown):
+            line += f" … ещё {len(columns) - len(shown)} - section=\"elements\""
+    if buttons:
+        line += "; кнопки: " + ", ".join(b["text"] for b in buttons[:FORM_PANEL_BUTTONS])
+        if len(buttons) > FORM_PANEL_BUTTONS:
+            line += f" … ещё {len(buttons) - FORM_PANEL_BUTTONS} - section=\"commands\""
+    return line
+
+
 FORM_PANEL_BUTTONS = 10   # get_form_structure: кнопок в строке командной панели
+FORM_COLUMNS_SHOWN = 20   # get_form_structure: колонок ТабличногоПоля в строке (section="elements" - все)
 FORM_MENU_SHOWN = 5        # get_form_structure: пунктов «Открывается из меню»
 INTERFACE_MENU_SHOWN = 300  # get_object_metadata("Интерфейс"): пунктов меню
 

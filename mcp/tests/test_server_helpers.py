@@ -6,7 +6,7 @@ _copies_index / _copy_of / _copies_after_originals, _outside_procedures, _with_l
 _module_items, _format_outline, _procedure_code_excerpt, _sql_call_pattern (у т.ч. обгортки SQL_PROC_WRAPPERS),
 _in_sql_comment, _sql_access_kind, _sql_call_entries, _hit_key, _defined_type_name, _source_label,
 _all_of_kind_suffix, _proc_label, _proc_key, _is_global_method, form_module_name, _form_name_for_module,
-_chunk_group_key, _is_indexed_field, _field_flags, _refs_text.
+_chunk_group_key, _is_indexed_field, _field_flags, _refs_text, _form_element_line.
 
 Функції, що читають індекс (_name_index, _copies_index, config_files.module_file_line), підмінено малими
 підробками - тести не залежать від вмісту індексу WMS. Потрібен лише доступний Qdrant (mcp_server підключається
@@ -567,6 +567,42 @@ class TestFormModuleNames(unittest.TestCase):
     def test_round_trip(self):
         for form in ("ФормаДокумента", "Т.ФормаЗаписи"):
             self.assertEqual(srv._form_name_for_module("Документ", "Х", srv.form_module_name(form)), form)
+
+
+@unittest.skipUnless(QDRANT, "Qdrant недоступен или нет fastmcp")
+class TestFormElementLine(unittest.TestCase):
+    """Рядок елемента get_form_structure: колонки ТабличногоПоля звичайної форми."""
+    TF = {"name": "Товары", "type": "ТабличноеПоле",
+          "events": [{"event": "Выбор", "handler": "ТоварыВыбор"}],
+          "columns": [{"name": "НомерСтроки", "title": "N"},
+                      {"name": "Товар", "title": "Товар", "type": "Справочник.Товары", "edit": "ПолеВвода"},
+                      {"name": "Количество", "type": "Число(7,0)", "edit": "ПолеВвода"}]}
+
+    def test_columns_short(self):
+        """Без full - імена, заголовок лише відмінний від імені; без типу."""
+        self.assertEqual(srv._form_element_line(self.TF),
+                         "- ТабличноеПоле **Товары**: Выбор → ТоварыВыбор; колонки (3): НомерСтроки «N», Товар, "
+                         "Количество")
+
+    def test_columns_full(self):
+        self.assertEqual(srv._form_element_line(self.TF, full=True),
+                         "- ТабличноеПоле **Товары**: Выбор → ТоварыВыбор; колонки (3): НомерСтроки «N», "
+                         "Товар (Справочник.Товары, ПолеВвода), Количество (Число(7,0), ПолеВвода)")
+
+    def test_columns_cut(self):
+        el = {"name": "Т", "type": "ТабличноеПоле",
+              "columns": [{"name": f"К{i}"} for i in range(srv.FORM_COLUMNS_SHOWN + 3)]}
+        line = srv._form_element_line(el)
+        self.assertIn(f"колонки ({srv.FORM_COLUMNS_SHOWN + 3}): К0, ", line)
+        self.assertTrue(line.endswith(f"К{srv.FORM_COLUMNS_SHOWN - 1} … ещё 3 - section=\"elements\""), line)
+        self.assertNotIn("…", srv._form_element_line(el, full=True))
+
+    def test_pages_and_buttons_unchanged(self):
+        el = {"name": "Панель1", "type": "Панель", "pages": [{"name": "Стр1", "title": "Основная"},
+                                                             {"name": "Стр2", "title": "Стр2"}]}
+        self.assertEqual(srv._form_element_line(el), "- Панель **Панель1**; страницы: Стр1 «Основная», Стр2")
+        line = srv._form_element_line({"name": "П", "type": "КоманднаяПанель"}, [{"text": "OK"}])
+        self.assertEqual(line, "- КоманднаяПанель **П**; кнопки: OK")
 
 
 # ------------------------------------------------------------------------------------------- поля і посилання

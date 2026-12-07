@@ -146,7 +146,9 @@ class TableFieldColumnsTest(unittest.TestCase):
         self.assertNotIn("title", tf["columns"][1])
 
 
-WMS = Path(__file__).resolve().parents[3] / "projects" / "WMS"
+# раніше (виправлено): parents[3] падав у контейнері (/app/tests - лише 2 рівні вище), модуль не імпортувався
+_PARENTS = Path(__file__).resolve().parents
+WMS = (_PARENTS[3] / "projects" / "WMS") if len(_PARENTS) > 3 else Path("/nonexistent")
 
 
 @unittest.skipUnless(WMS.is_dir(), "нет выгрузки WMS")

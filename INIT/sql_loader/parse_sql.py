@@ -10,6 +10,7 @@
 Результат: <out-root>/<name>/sql_structure.json и dump_report.txt.
 """
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -57,7 +58,8 @@ def main() -> int:
     ap.add_argument("--name", required=True, help="имя набора (папка в out_sql), напр. WMS")
     ap.add_argument("--database", help="имя базы (по умолчанию - из USE [...] в скриптах)")
     ap.add_argument("--snapshot-date", help="дата снимка ГГГГ-ММ-ДД (по умолчанию - Script Date из шапки SSMS)")
-    ap.add_argument("--out-root", default="out_sql")
+    ap.add_argument("--out-root", default=os.getenv("OUT_SQL_DIR", "out_sql"),
+                    help="куда писать результат (по умолчанию OUT_SQL_DIR или out_sql)")
     args = ap.parse_args()
 
     folder = Path(args.folder)

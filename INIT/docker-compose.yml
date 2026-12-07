@@ -57,8 +57,6 @@ services:
       - COLLECTION_PROCEDURES=1c_procedures
       - CHUNK_SIZE=1000
       - MIN_LINES_FOR_CHUNKING=800
-      - ROW_BATCH_SIZE=100
-      - EMBEDDING_BATCH_SIZE=50
     volumes:
       # Код монтується, щоб правки loader.py підхоплювались без перебудови
       - ./loader:/app
@@ -84,7 +82,6 @@ services:
       - EMBEDDING_SERVICE_URL=http://embedding-service:5000
       - COLLECTION_SYNTAX=1c_syntax_help
       - BATCH_SIZE=100
-      - EMBEDDING_BATCH_SIZE=50
     volumes:
       - ./syntax_loader:/app
     networks:

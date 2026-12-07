@@ -11,5 +11,4 @@ COLLECTION_SYNTAX = os.getenv("COLLECTION_SYNTAX", "1c_syntax_help")
 
 # Параметры батчинга
 BATCH_SIZE = int(os.getenv("BATCH_SIZE", "500"))
-EMBEDDING_BATCH_SIZE = int(os.getenv("EMBEDDING_BATCH_SIZE", "50"))
 

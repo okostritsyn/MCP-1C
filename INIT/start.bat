@@ -10,9 +10,17 @@ if errorlevel 1 (
     exit /b 1
 )
 
-rem Вход парсера: ..\projects (общая с MCP-сервером); нет папки или доступа к ней - parser\in_conf.
-rem Результат - parser\out_conf. CONFIG_ROOT читает docker-compose.yml (путь относительно INIT).
+rem Вход парсера: CONFIG_ROOT из окружения или INIT\.env (абсолютный путь или относительно INIT);
+rem иначе ..\projects (общая с MCP-сервером); нет папки или доступа к ней - parser\in_conf.
+rem Результат - parser\out_conf. CONFIG_ROOT читает docker-compose.yml.
 rem set "X=..." - без кавычек и пробелов в значении, иначе compose получит неверный путь.
+if not defined CONFIG_ROOT if exist ".env" (
+    for /f "usebackq eol=# tokens=1,* delims==" %%a in (".env") do if /i "%%a"=="CONFIG_ROOT" set "CONFIG_ROOT=%%b"
+)
+if defined CONFIG_ROOT (
+    set "CONFIG_ROOT_WIN=%CONFIG_ROOT:/=\%"
+    goto config_root_done
+)
 if exist "..\projects\*" (
     set "CONFIG_ROOT=../projects"
     set "CONFIG_ROOT_WIN=..\projects"
@@ -21,6 +29,8 @@ if exist "..\projects\*" (
     set "CONFIG_ROOT=./parser/in_conf"
     set "CONFIG_ROOT_WIN=parser\in_conf"
 )
+:config_root_done
+if not exist "%CONFIG_ROOT_WIN%\*" echo Внимание: папка выгрузок %CONFIG_ROOT_WIN% не найдена ^(CONFIG_ROOT^).
 if not exist "parser\out_conf" mkdir "parser\out_conf"
 
 set QDRANT_RUNNING=

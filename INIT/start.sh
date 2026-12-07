@@ -14,9 +14,16 @@ else
     COMPOSE="docker-compose"
 fi
 
-# Вход парсера: ../projects (общая с MCP-сервером); нет папки или доступа к ней - parser/in_conf.
-# Результат - parser/out_conf. CONFIG_ROOT читает docker-compose.yml (путь относительно INIT).
-if [ -d ../projects ] && [ -r ../projects ] && [ -x ../projects ]; then
+# Вход парсера: CONFIG_ROOT из окружения или INIT/.env (абсолютный путь или относительно INIT);
+# иначе ../projects (общая с MCP-сервером); нет папки или доступа к ней - parser/in_conf.
+# Результат - parser/out_conf. CONFIG_ROOT читает docker-compose.yml.
+if [ -z "$CONFIG_ROOT" ] && [ -f .env ]; then
+    CONFIG_ROOT=$(sed -n 's/^[[:space:]]*CONFIG_ROOT[[:space:]]*=[[:space:]]*//p' .env | tail -1 | tr -d '\r"'"'")
+fi
+if [ -n "$CONFIG_ROOT" ]; then
+    export CONFIG_ROOT
+    [ -d "$CONFIG_ROOT" ] || echo "Внимание: папка выгрузок $CONFIG_ROOT не найдена (CONFIG_ROOT)."
+elif [ -d ../projects ] && [ -r ../projects ] && [ -x ../projects ]; then
     export CONFIG_ROOT=../projects
 else
     mkdir -p parser/in_conf

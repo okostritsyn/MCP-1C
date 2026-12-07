@@ -213,6 +213,9 @@ class IntelligentConfigMerger:
         print("   [HELP] Объединение справки...")
         self.merge_help()
 
+        # 5.2 build_info.json - loader пишет из него версию и дату разбора в 1c_meta
+        self.merge_build_info()
+
         # 6. Архив создаётся в parser_ui.py после всех объединений
         # print("   📦 Создание архива merged.zip...")
         # self._create_merged_archive()
@@ -249,6 +252,37 @@ class IntelligentConfigMerger:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(page["text"], encoding='utf-8')
         print(f"      ✓ Страниц справки: {len(pages)}")
+
+    def merge_build_info(self):
+        """build_info.json объединения: имя/версия основной конфигурации, список расширений (при цепочке
+        расширений - накапливается), дата объединения и отпечаток кода объединённых модулей (как в парсере)."""
+        import hashlib
+        from datetime import datetime, timezone
+
+        def read(src: Path) -> dict:
+            f = src / "build_info.json"
+            return json.loads(f.read_text(encoding='utf-8')) if f.exists() else {}
+
+        main, ext = read(self.main_output), read(self.ext_output)
+        info = dict(main)
+        extensions = list(main.get("extensions", []))
+        extensions.append({k: v for k, v in (("name", ext.get("config_name") or self.ext_name),
+                                             ("version", ext.get("config_version")),
+                                             ("parsed_at", ext.get("parsed_at"))) if v})
+        info["extensions"] = extensions
+        info["merged_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        modules_dir = self.merged_output / "modules"
+        if modules_dir.exists():
+            h = hashlib.md5()
+            for f in sorted(modules_dir.rglob("*.bsl"), key=lambda p: p.relative_to(modules_dir).as_posix()):
+                h.update(f.relative_to(modules_dir).as_posix().encode('utf-8'))
+                h.update(b'\0')
+                h.update(f.read_text(encoding='utf-8-sig').encode('utf-8'))
+            info["modules_code_md5"] = h.hexdigest()
+        (self.merged_output / "build_info.json").write_text(
+            json.dumps(info, ensure_ascii=False, indent=2), encoding='utf-8')
+        names = ", ".join(e.get("name", "?") for e in extensions)
+        print(f"   [INFO] build_info.json: {info.get('config_name', '?')} {info.get('config_version', '')} + {names}")
 
     def _create_merged_archive(self):
         """Создание ZIP-архива объединенного результата"""

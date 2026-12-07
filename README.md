@@ -1,9 +1,10 @@
 # 🔍 MCP 1C RAG Server + MCP SQL
 
 Рабочий проект: **MCP-сервер 1С** (семантический поиск по конфигурации 1С:Предприятие через Qdrant,
-синтакс-помощник, проверка кода BSL) и **MCP-сервер MS SQL** (чтение данных базы, только SELECT).
+синтакс-помощник, проверка кода BSL) и **MCP-сервер MS SQL** (только чтение данных базы: T-SQL пакеты
+под логином без прав на запись).
 
-Загрузка данных в Qdrant (parser, loader, syntax-loader) лежит в папке **[INIT/](INIT/README.md)**:
+Загрузка данных в Qdrant (parser, loader, syntax-loader, sql-loader) лежит в папке **[INIT/](INIT/README.md)**:
 эти контейнеры поднимаются поверх базового набора только при первичной загрузке и обновлении данных
 и используют тот же Qdrant и Embedding Service.
 
@@ -39,10 +40,10 @@ qdrant-1c  (./qdrant_storage) ◄──────────── сеть m
 
 | Контейнер | Порт | Назначение |
 |---|---|---|
-| `qdrant-1c` | `127.0.0.1:6333` | Векторная БД с загруженной конфигурацией (`./qdrant_storage`) |
+| `qdrant-1c` | `6333` (все интерфейсы) | Векторная БД с загруженной конфигурацией (`./qdrant_storage`) |
 | `embedding-service` | `127.0.0.1:5000` | Эмбеддинги: поисковые запросы MCP и массовая загрузка из INIT. CPU — `embeddings/Dockerfile`, при NVIDIA GPU — `embeddings/Dockerfile.gpu` |
-| `mcp-server-1c` | `9000` | MCP 1C (`/mcp`), `/health` |
-| `mssql-mcp` | `127.0.0.1:9001` | MCP SQL (`/mcp`), только чтение |
+| `mcp-server-1c` | `9000` | MCP 1C (`/mcp`), `/health`, `GET /` (список инструментов, коллекций и HTTP-маршрутов), `/config/...` |
+| `mssql-mcp` | `127.0.0.1:9001` (в контейнере `8000`) | MCP SQL (`/mcp`), только чтение |
 
 `embedding-service` нужен MCP 1C постоянно: инструменты семантического поиска (`search_1c_*`,
 `search_procedures_direct`, `bslsyntax_*`) превращают текст запроса в вектор. Остальные инструменты
@@ -58,6 +59,12 @@ qdrant-1c  (./qdrant_storage) ◄──────────── сеть m
 | `1c_procedures` | Полный код процедур/функций, сигнатуры, вызовы 1С (`calls_to`) и SQL (`sql_calls`) |
 | `1c_syntax_help` | Синтакс-помощник платформы 1С |
 | `1c_meta` | Служебная: имя и версия конфигурации, даты разбора и загрузки индекса (показывает `diagnose_database`) |
+| `1c_sql_objects` | *Необязательная*: SQL-объекты базы (процедуры, представления, функции, триггеры, таблицы) — [INIT/sql_loader](INIT/sql_loader/README.md) |
+| `1c_db_storage` | *Необязательная*: структура хранения базы 1С (объект ↔ таблица, реквизит ↔ колонка) — INIT/sql_loader `load_storage.py` |
+| `1c_help` | *Необязательная*: встроенная справка конфигурации — loader (`help.json` парсера) |
+
+Инструменты необязательных коллекций регистрируются при запуске MCP, если коллекция есть и не пуста
+(`SQL_INDEX` / `STORAGE_INDEX` / `HELP_INDEX` = `auto`, `on`, `off`); подробнее — [mcp/README.md](mcp/README.md).
 
 В `1c_objects_meta` кроме реквизитов хранятся реквизиты форм (управляемых и обычных), поля, параметры и
 тексты запросов СКД, регламентные задания и подписки на события. Для фильтров по `object_type`,
@@ -74,12 +81,16 @@ qdrant-1c  (./qdrant_storage) ◄──────────── сеть m
 | [mcp/](mcp/) | MCP-сервер 1С (FastMCP, BSL Language Server). 📖 [README](mcp/README.md) |
 | [mssql-mcp/](mssql-mcp/) | MCP-сервер MS SQL. Настройки подключения — `mssql-mcp/.env`. 📖 [README](mssql-mcp/README.md) |
 | [embeddings/](embeddings/) | Сервис эмбеддингов, оба варианта в одной папке: **CPU** — `Dockerfile` + `config.json` (`python:3.11-slim` + PyTorch CPU, ~1.4 GB); **GPU** — `Dockerfile.gpu` + `config.gpu.json` (`pytorch/pytorch` + CUDA, FP16, ~8 GB), подключается `docker-compose.gpu.yml` при наличии NVIDIA GPU. Кэш модели — `embeddings/models/`, общий для обоих. 📖 [README](embeddings/README.md) |
-| [INIT/](INIT/README.md) | Контейнеры загрузки данных: parser, loader, syntax-loader |
+| [INIT/](INIT/README.md) | Контейнеры загрузки данных: parser (`8504`), loader (`8501`), syntax-loader (`8502`), [sql-loader](INIT/sql_loader/README.md) (`8503`, SQL-объекты и структура хранения базы) |
 | `qdrant_storage/` | Данные Qdrant (переносимы между машинами) |
 | [standards/](standards/) | Стандарты команды для `get_dev_standards` |
 | [specs/](specs/1c-specs-index.md) | Спецификации XML-формата выгрузки 1С для `get_format_spec` (индекс — `1c-specs-index.md`) |
 | [projects/](projects/) | **Единая папка выгрузок конфигурации**: `projects/<Имя>/Configuration.xml`. Её разбирает парсер (INIT, как `in_conf`), из неё MCP-сервер отдаёт файлы (`/config/...`) и проверяет `.bsl` (`/workspaces`) |
 | [tools/config-fetch.ps1](tools/config-fetch.ps1) | Скрипт для скилов: забирает файлы выгрузки с MCP-сервера в локальный кеш и печатает путь |
+| [tools/](tools/) | Также служебные скрипты: [mcp_golden.py](tools/mcp_golden.py) — регрессия MCP на живом индексе (эталонные ответы в [tools/baseline/](tools/baseline/)), `mcp_baseline.py`, `mcp_tool_docs.py`, `estimate_embeddings.py` |
+| `cache/` | Локальный кеш `tools/config-fetch.ps1` (`cache/<Имя>`) и рабочие файлы скриптов; в git не попадает |
+| [docs/](docs/) | Планы доработок (`PLAN-*.md`) и [MCP-TOOLS.md](docs/MCP-TOOLS.md) (инструменты 1c-rag и статистика их вызовов) |
+| [CLAUDE.template.md](CLAUDE.template.md) | Шаблон `CLAUDE.md` для проекта 1С, работающего с MCP-1C |
 | [standards/1C_DEVELOPMENT_RULES.md](standards/1C_DEVELOPMENT_RULES.md) | Правила разработки (отдаются через `get_dev_standards`, идут первыми). Лежат в `standards/`, отдельно не монтируются |
 | `docker-compose.yml`, `docker-compose.gpu.yml` | Базовый набор и GPU-оверлей для embedding-service |
 | `start.bat`/`stop.bat` (`start.sh`/`stop.sh`) | Запуск базового набора / остановка всего, включая INIT |
@@ -100,8 +111,9 @@ qdrant-1c  (./qdrant_storage) ◄──────────── сеть m
 1. **MCP SQL** — заполните `mssql-mcp/.env` (хост, база, SQL-логин с правами `db_datareader`),
    см. [mssql-mcp/README.md](mssql-mcp/README.md).
 2. **Выгрузка конфигурации** — распакуйте «Выгрузить конфигурацию в файлы» в `projects/<Имя>/`
-   (в корне папки — `Configuration.xml`). Другая папка — абсолютный путь в `CONFIG_ROOT`
-   (переменная окружения или одинаково в `.env` и `INIT/.env`), например `CONFIG_ROOT=D:/1C/Dumps`.
+   (в корне папки — `Configuration.xml`). Другая папка — абсолютный путь в `CONFIG_ROOT`, например
+   `CONFIG_ROOT=D:/1C/Dumps`: переменная окружения или одинаково в двух файлах — в `.env` в корне (монтируется
+   в MCP-сервер как `/workspaces`) и в `INIT/.env` (вход парсера `in_conf`).
    Несколько конфигураций в одной папке — `CONFIG_NAME=<Имя>` в `.env` (иначе берётся первая).
 
 ### Запуск
@@ -110,7 +122,7 @@ qdrant-1c  (./qdrant_storage) ◄──────────── сеть m
 start.bat
 ```
 
-Скрипт сам определяет NVIDIA GPU (`nvidia-smi`): если GPU есть, подключается `docker-compose.gpu.yml`
+Скрипт (`start.bat` на Windows, `start.sh` на Linux/Mac) сам определяет NVIDIA GPU (`nvidia-smi`): если GPU есть, подключается `docker-compose.gpu.yml`
 и embedding-service собирается из `embeddings/Dockerfile.gpu`, иначе — CPU-образ из `embeddings/Dockerfile`.
 
 Ручной запуск и проверка:
@@ -180,15 +192,22 @@ claude mcp add --transport http --scope user mssql http://localhost:9001/mcp
 **n8n и собственные агенты** — MCP-клиент (например, *MCP Client Tool*) с теми же URL.
 
 **Сервер для команды** — разверните стек на одной машине и укажите в клиентах
-`http://<адрес-сервера>:9000/mcp`. MCP SQL и Qdrant привязаны к `127.0.0.1`; чтобы открыть их по сети,
-измените `ports` в `docker-compose.yml`.
+`http://<адрес-сервера>:9000/mcp`. MCP SQL и embedding-service привязаны к `127.0.0.1`; чтобы открыть их
+по сети, измените `ports` в `docker-compose.yml`. Qdrant (`6333`) и MCP 1C (`9000`) слушают все интерфейсы —
+закройте их файрволом, если сеть не доверенная.
 
-**Правила для агента** — содержимое [1C_DEVELOPMENT_RULES.md](standards/1C_DEVELOPMENT_RULES.md) и
-[1C_DEVELOPMENT_PROMPT.md](../old/1C_DEVELOPMENT_PROMPT.md) добавьте в правила проекта (`.cursor/rules`, `CLAUDE.md` и т.п.).
+**Правила для агента** — скопируйте [CLAUDE.template.md](CLAUDE.template.md) в корень своего проекта 1С как
+`CLAUDE.md` (или в `.cursor/rules`) и поправьте разделы «Проект» и «SQL». Подробные правила
+([1C_DEVELOPMENT_RULES.md](standards/1C_DEVELOPMENT_RULES.md) и стандарты команды) агент получает через
+`get_dev_standards` и MCP-промпт `develop_1c`.
 
 ---
 
 ## 🔧 Инструменты (MCP Tools)
+
+MCP 1C — 35 инструментов (эталон — `mcp/tests/snapshots/contract.json`); 5 из них — только когда загружена
+соответствующая коллекция (SQL-объекты, структура хранения, справка). Фактический список сервера — `GET http://localhost:9000/`.
+Параметры и ответы — [mcp/README.md](mcp/README.md).
 
 ### MCP 1C — метаданные
 
@@ -199,6 +218,11 @@ claude mcp add --transport http --scope user mssql http://localhost:9001/mcp
 - **`search_by_structure`** - Поиск по реквизитам/типам/ТЧ, в т.ч. по индексируемым полям (`indexed=True`)
 - **`search_by_relationship`** - Поиск по связям (владельцы, основания, движения)
 - **`find_object_references`** - Где используется объект: метаданные (в т.ч. реквизиты форм, поля и параметры СКД, подписки на события) + обращения в коде
+- **`get_object_xml`** - Исходный XML объекта из выгрузки (первоисточник для проверки сводок), строки пронумерованы
+- **`get_template_structure`** - Структура макета объекта: табличный документ (MXL) или СКД, и где макет используется в коде
+- **`get_db_table`** - *(если загружена структура хранения базы, `1c_db_storage`)* Таблицы и колонки SQL, в которых хранится объект 1С, и расшифровка `_InfoRgNNN` / `_FldNNN`
+- **`get_object_help`** - *(если загружена справка, `1c_help`)* Встроенная справка объекта или формы в markdown
+- **`search_help`** - *(если загружена справка)* Поиск объектов по бизнес-описанию во встроенной справке
 
 ### MCP 1C — код
 
@@ -213,7 +237,7 @@ claude mcp add --transport http --scope user mssql http://localhost:9001/mcp
 - **`analyze_procedure_calls`** - Граф вызовов по всей конфигурации: кто вызывает (`callers`) / что вызывает (`callees`), глубина `depth`; для процедуры модуля формы — к какому событию, элементу или кнопке формы она привязана
 - **`get_form_structure`** - Структура формы (управляемой и обычной): события, элементы с обработчиками, команды и кнопки, реквизиты, параметры, страницы, колонки табличных полей обычных форм, обработчики без процедуры в модуле, где форма открывается в коде, для чего она основная
 - **`find_sql_usage`** - Где используются объекты SQL: в коде 1С (`exec [dbo].[X]`, `dbo.udf_X(...)`, таблицы, обёртки `SQL_PROC_WRAPPERS`) и — если загружены SQL-объекты — в других процедурах SQL
-- **`get_sql_object_code`** - *(если загружены SQL-объекты базы, [INIT/sql_loader](INIT/sql_loader/README.md))* Текст процедуры/представления/функции/триггера/таблицы с номерами строк и связями: что вызывает, читает, изменяет, кто использует, таблица и поля 1С, копии
+- **`get_sql_object_code`** - *(если загружены SQL-объекты базы, `1c_sql_objects`, [INIT/sql_loader](INIT/sql_loader/README.md))* Текст процедуры/представления/функции/триггера/таблицы с номерами строк и связями: что вызывает, читает, изменяет, кто использует, таблица и поля 1С, копии
 - **`search_sql_objects`** - *(если загружены SQL-объекты)* Поиск объектов SQL по имени и смыслу
 - **`find_similar_procedures`** - Поиск похожих процедур
 
@@ -263,8 +287,13 @@ powershell -NoProfile -File tools\config-fetch.ps1 -All
 
 ### MCP SQL
 
-- **`list_tables`** - Список таблиц базы
-- **`query_sql`** - Выполнение SELECT (`execute_sql` доступен только при `MCP_READ_ONLY=false`)
+- **`query_sql(query, max_rows=200, check_only=false)`** - Выполнение T-SQL пакета целиком: `DECLARE`/`SET`
+  переменных, временные таблицы `#t`, несколько запросов и результатов, пакеты через `GO`; результаты — CSV,
+  первая строка ответа — `-- source: server X, database Y`. `check_only=true` — только компиляция (`SET NOEXEC ON`)
+  без выполнения. Запись запрещена правами логина, транзакция вызова всегда откатывается
+- **`list_tables(pattern, limit=200)`** - Таблицы и представления по маске имени с числом строк; без маски — только их количество
+
+Подробнее — [mssql-mcp/README.md](mssql-mcp/README.md).
 
 ---
 

@@ -2,7 +2,7 @@
 
 Контейнеры для подготовки и загрузки данных в Qdrant: разбор конфигурации 1С (**parser**),
 загрузка конфигурации (**loader**), синтакс-помощника (**syntax-loader**) и — по желанию — SQL-объектов базы
-(**sql-loader**).
+и структуры хранения базы 1С (**sql-loader**).
 
 Они поднимаются **поверх базового набора** MCP-1C (`..\start.bat`) и используют его
 **Qdrant** и **Embedding Service** — своих экземпляров не запускают. После загрузки контейнеры INIT
@@ -20,7 +20,7 @@ MCP-1C/ (базовый набор, ..\start.bat)          MCP-1C/INIT/ (это�
 qdrant-1c          127.0.0.1:6333  ◄─── запись ── loader          :8501
 embedding-service  127.0.0.1:5000  ◄─ векторы ─── syntax-loader   :8502
                                                   sql-loader      :8503  (in_sql → out_sql, опционально)
-  CPU: ../embeddings/Dockerfile                   parser          :8504  (projects → out_conf)
+  CPU: ../embeddings/Dockerfile                   parser          :8504  (CONFIG_ROOT → out_conf)
   GPU: ../embeddings/Dockerfile.gpu (при NVIDIA GPU)
 mcp-server-1c :9000, mssql-mcp :9001
                  └──────────── общая сеть mcp-1c-network ───────────┘
@@ -39,12 +39,23 @@ mcp-server-1c :9000, mssql-mcp :9001
 
 | Каталог / файл | Назначение |
 |---|---|
-| [parser/](parser/) | Разбор выгрузки конфигурации и объединение с расширениями (Streamlit UI, контейнер `parser-1c`). Входные выгрузки — `../projects/` (общая с MCP-сервером), результат — `parser/out_conf/`. Код встроен в образ — после правок `.py` нужна пересборка. 📖 [README](parser/README.md) |
-| [loader/](loader/) | Загрузка конфигурации в Qdrant (коллекции `1c_objects_meta`, `1c_modules_full`, `1c_code_chunks`, `1c_procedures`). Код монтируется томом. 📖 [README](loader/README.md) |
+| [parser/](parser/) | Разбор выгрузки конфигурации и объединение с расширениями (Streamlit UI, контейнер `parser-1c`). Входные выгрузки — папка `CONFIG_ROOT`, по умолчанию `../projects/` (общая с MCP-сервером, см. ниже), результат — `parser/out_conf/`. Код встроен в образ — после правок `.py` нужна пересборка. 📖 [README](parser/README.md) |
+| [loader/](loader/) | Загрузка конфигурации в Qdrant (коллекции `1c_objects_meta`, `1c_modules_full`, `1c_code_chunks`, `1c_procedures`, а также `1c_meta` — сведения о загруженной конфигурации и `1c_help` — встроенная справка). Код монтируется томом. 📖 [README](loader/README.md) |
 | [syntax_loader/](syntax_loader/) | Загрузка синтакс-помощника (`1c_syntax_help`), готовый `structure.json` в комплекте. Код монтируется томом. 📖 [README](syntax_loader/README.md) |
-| [sql_loader/](sql_loader/) | **Опционально.** Тексты процедур, представлений, функций, триггеров и структура таблиц MS SQL (`1c_sql_objects`) — для баз с собственным SQL. Скрипты выгружаются вручную в `sql_loader/in_sql/<Набор>`. Код монтируется томом. 📖 [README](sql_loader/README.md) |
+| [sql_loader/](sql_loader/) | **Опционально.** Тексты процедур, представлений, функций, триггеров и структура таблиц MS SQL (`1c_sql_objects`) — для баз с собственным SQL. Скрипты выгружаются вручную в `sql_loader/in_sql/<Набор>`. Там же — структура хранения базы 1С (`storage.json` → алиас `1c_db_storage`). Код монтируется томом. 📖 [README](sql_loader/README.md) |
 | `docker-compose.yml` | parser, loader, syntax-loader, sql-loader (сеть `mcp-1c-network` — внешняя, из базового набора) |
+| `.env` | Локальные настройки compose для INIT (не в git): `CONFIG_ROOT`, `SQL_PROC_WRAPPERS` — см. «Настройки» |
 | `start.bat` / `stop.bat` (`start.sh` / `stop.sh`) | Запуск / остановка контейнеров INIT |
+
+### Настройки (`INIT/.env`)
+
+Compose читает `.env` из папки, где запущен, — корневой `..\.env` сюда **не попадает**, поэтому нужные
+значения задаются в `INIT/.env` (или переменными окружения):
+
+| Переменная | Назначение |
+|---|---|
+| `CONFIG_ROOT` | Папка выгрузок конфигурации для парсера (в контейнере `/data/in_conf`). Абсолютный путь или относительно `INIT`; укажите ту же папку, что и в корневом `.env` для MCP. `start.bat` / `start.sh` берут её из окружения, иначе из `INIT/.env`; если не задана — `../projects`, а при её отсутствии — `parser/in_conf`. Если заданной папки нет, скрипт выводит предупреждение. **`docker compose up` напрямую без `CONFIG_ROOT` монтирует `./parser/in_conf`.** |
+| `SQL_PROC_WRAPPERS` | Процедуры 1С, вызывающие хранимую процедуру SQL по имени из первого параметра-строки (через запятую), например `ВыполнитьПроцедуруSQL,ИнициализироватьВызовПроцедуры`. Нужна парсеру; **должна совпадать** с `SQL_PROC_WRAPPERS` в корневом `.env` (MCP). |
 
 ---
 
@@ -74,11 +85,15 @@ docker compose up -d --build           # всё
 docker compose up -d --build parser    # только parser
 ```
 
+При ручном запуске `CONFIG_ROOT` берётся из окружения или `INIT/.env`; если её нет — монтируется
+`./parser/in_conf`, а не `../projects`.
+
 | Сервис | Адрес |
 |---|---|
 | Parser | http://localhost:8504 |
 | Loader | http://localhost:8501 |
 | Syntax Loader | http://localhost:8502 |
+| SQL Loader (опционально) | http://localhost:8503 |
 | Embedding Service (базовый) | http://localhost:5000 |
 | Qdrant (базовый) | http://localhost:6333/dashboard |
 
@@ -88,7 +103,8 @@ docker compose up -d --build parser    # только parser
 2. Распакуйте выгрузку в `../projects/<Имя>/` (расширения — туда же, отдельными папками).
    Это единая папка выгрузок: её же MCP-сервер отдаёт скилам (`/config/...`). В контейнере парсера это
    `/data/in_conf` (только чтение); в UI выгрузка видна как «📁 <Имя>», новые папки появляются без перезапуска.
-   ZIP-архивы в этой папке тоже работают. Другая папка — `CONFIG_ROOT` (см. [README](../README.md#настройка)).
+   ZIP-архивы в этой папке тоже работают. Другая папка — `CONFIG_ROOT` в `INIT/.env` и в корневом `.env`
+   (см. «Настройки» выше и [README](../README.md#настройка)).
 3. Откройте http://localhost:8504, выберите основную конфигурацию и расширения, нажмите «Начать парсинг».
 4. Результат — в `parser/out_conf/parsed_<имя>/` (в контейнере `/data/out_conf`).
 
@@ -127,7 +143,19 @@ docker compose run --rm sql-loader python parse_sql.py in_sql/WMS --name WMS
 ```
 
 и http://localhost:8503 → набор `WMS` → «Загрузить» (коллекция перезаписывается целиком). После первой загрузки
-перезапустите MCP-сервер (`docker restart mcp-server-1c`). Подробно — [sql_loader/README.md](sql_loader/README.md).
+перезапустите MCP-сервер (`docker restart mcp-server-1c`).
+
+**Структура хранения базы 1С** (таблицы и колонки объектов 1С, нужна и базе без собственного SQL): обработкой
+`sql_loader/ПолучениеСтруктуриБДВФайл.epf` выгрузите `storage.json` в `sql_loader/in_sql/<Набор>/`, затем
+http://localhost:8503 → вкладка «Структура хранения» или
+
+```bash
+docker compose run --rm sql-loader python load_storage.py in_sql/WMS/storage.json
+```
+
+Коллекция пишется заново и подключается алиасом `1c_db_storage`. Обновляйте её после каждого обновления
+конфигурации; после первой загрузки перезапустите MCP-сервер (`STORAGE_INDEX=auto`).
+Подробно — [sql_loader/README.md](sql_loader/README.md).
 
 ### 7. Остановите контейнеры INIT
 
@@ -148,7 +176,8 @@ stop.bat
 - Ориентировочное время полной (первоначальной) загрузки: УТ на RTX 3060 Ti — 2-3 часа, ERP + 2 расширения — около
   4 часов; Без GPU полная загрузка ERP занимает 10-12 часов. Инкрементальное обновление — 10-30 минут.
 - Во время загрузки не перезапускайте базовый набор. Если embedding-service всё же перезапустился,
-  Loader подождёт его готовности (до 10 минут, `EMBEDDING_SERVICE_WAIT_SECONDS`) и продолжит.
+  Loader подождёт его готовности (до 10 минут, `EMBEDDING_SERVICE_WAIT_SECONDS`) и продолжит. После таймаута
+  запроса Loader ждёт, пока сервис досчитает очередь (до 1 часа, `EMBEDDING_QUEUE_WAIT_SECONDS`), и повторяет батч.
 - Переключение CPU ↔ GPU: остановите INIT, выполните `..\stop.bat` и `..\start.bat` на нужной машине.
 
 ## 🐛 Проверка

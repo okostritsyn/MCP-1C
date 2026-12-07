@@ -41,8 +41,13 @@
 
 ### Через Docker
 
+Loader работает поверх базового набора MCP-1C (Qdrant `qdrant-1c` и `embedding-service` в сети
+`mcp-1c-network`), поэтому сначала запустите `..\start.bat` (`../start.sh`) в корне репозитория, затем в папке `INIT`:
+
 ```bash
-docker-compose up -d loader
+start.bat          # Windows (Linux/Mac: ./start.sh) - parser, loader, syntax-loader, sql-loader
+# или только loader:
+docker compose up -d --build loader
 ```
 
 Откройте http://localhost:8501
@@ -63,7 +68,7 @@ docker-compose up -d loader
 
 ### Оптимизации
 
-- 💾 **Минимальное использование ОЗУ** - обработка чанками по 50 объектов
+- 💾 **Минимальное использование ОЗУ** - обработка пакетами по 250 объектов (`PROCESSING_CHUNK_SIZE`)
 - ⚡ **Параллельная обработка** - использование ThreadPoolExecutor для ускорения
 - 🔄 **Connection pooling** - переиспользование HTTP соединений к embedding service
 - 📊 **Детальная статистика** - метрики производительности в реальном времени
@@ -88,7 +93,7 @@ docker-compose up -d loader
 ### Коллекции Qdrant
 
 **1c_objects_meta** - метаданные объектов
-- Векторы: `object_name`, `friendly_name`, `description`
+- Векторы: `object_name`, `friendly_name`, `description`, `structure`, `relationships`
 - Payload: метаданные, реквизиты, табличные части, связи
 
 **1c_modules_full** - метаданные модулей, без векторов (хранилище для MCP: состав модуля и полный текст;
@@ -102,7 +107,8 @@ docker-compose up -d loader
   payload - процедура, `procedure_key` (`Тип.Объект.Модуль.Процедура`, у `full` - `Тип.Объект.Модуль`; для `group_by`),
   строки окна, `part_index` / `total_parts`; WMS - ~13,2 тыс. окон.
   Без `/tokenize` (старый сервис, OpenAI-backend) - по символам: `PROC_EMBED_MAX_CHARS` / `CHUNK_WINDOW_CHARS`
-  (1000; около 1% текстов всё равно длиннее 512 токенов). Оценка - `tools/estimate_embeddings.py`
+  (1000; около 1% текстов всё равно длиннее 512 токенов). Оценка - `tools/estimate_embeddings.py` в корне
+  репозитория (`../../tools/estimate_embeddings.py`)
 - `full` - окна модуля без процедур
 - `1c_modules_full` - без вектора (раньше - среднее векторов процедур и окон; MCP его не читал)
 - Коллекции создаются с `default_segment_number=2` (раньше - по числу ядер; меньше места на диске)
@@ -122,6 +128,14 @@ docker-compose up -d loader
   неизменённые страницы не пересчитываются; архив без `help.json` удаляет коллекцию. Справка не входит в хеш
   объекта - векторы объектов, модулей и процедур из-за неё не пересчитываются
 
+**1c_meta** - служебная коллекция без векторов (`rag_extras.py`, `write_index_meta`): одна точка `id=1`,
+поля сливаются с уже записанными; обновляется при каждой загрузке
+- из `build_info.json` архива: `config_name`, `config_version`, `parsed_at`, `modules_code_md5`;
+  от загрузчика: `archive_md5`, `loaded_at`, `load_mode` (полная / инкрементальная);
+  после справки: `help_pages`, `help_languages`, `help_default_language`, `help_loaded_at`
+- архив `merged.zip` (конфигурация + расширения) тоже содержит `build_info.json`, поэтому `1c_meta` заполняется
+  так же, как для архива одной конфигурации
+
 ---
 
 ## ⚙️ Конфигурация
@@ -136,11 +150,21 @@ COLLECTION_OBJECTS=1c_objects_meta           # Имена коллекций (д
 COLLECTION_MODULES=1c_modules_full
 COLLECTION_CHUNKS=1c_code_chunks
 COLLECTION_PROCEDURES=1c_procedures
-CHUNK_SIZE=1000                # Строк кода в чанке
-MIN_LINES_FOR_CHUNKING=800     # Минимум строк модуля для разбиения на чанки
+COLLECTION_HELP=1c_help                      # Встроенная справка (help_indexer.py)
+COLLECTION_META=1c_meta                      # Служебная коллекция (rag_extras.py)
+HELP_FRAGMENT_CHARS=1500       # Максимум символов во фрагменте справки
+PROC_EMBED_MAX_CHARS=1000      # Без /tokenize: символов кода процедуры в её векторе
+CHUNK_WINDOW_CHARS=1000        # Без /tokenize: размер окна в 1c_code_chunks
+CHUNK_WINDOW_OVERLAP=300       # Перекрытие окон, символов
+EMBEDDING_SERVICE_WAIT_SECONDS=600   # Сколько ждать готовности сервиса эмбеддингов
+EMBEDDING_QUEUE_WAIT_SECONDS=3600    # Сколько ждать пустой очереди сервиса перед повтором после таймаута
+# Устаревшие (читаются в config.py и задаются в docker-compose.yml, но не используются:
+# механическое чанкование chunk_code() не вызывается, окна строятся по токенам/символам)
+CHUNK_SIZE=1000
+MIN_LINES_FOR_CHUNKING=800
 ```
 
-Значения читаются в `config.py`.
+Значения читаются в `config.py` (коллекции и Qdrant), `rag_extras.py`, `help_indexer.py` и `loader.py`.
 
 ### Отчёт об изменениях (инкрементальное обновление)
 
@@ -169,10 +193,10 @@ MIN_LINES_FOR_CHUNKING=800     # Минимум строк модуля для �
 - `scroll_batch_size` - размер страницы для Scroll API (100-5000)
 
 **Обработка данных:**
-- `max_workers` - количество потоков для параллельной обработки (2-20)
-- `max_chunk_lines` - максимальный размер чанка процедуры в строках (200-1000)
-- `overlap_lines` - размер перекрытия между чанками длинных процедур (10-200)
-- `max_context_lines` - размер контекста модуля из начала (20-150)
+- `max_workers` - количество потоков для параллельной обработки (1-32)
+- `max_chunk_lines` (100-2000), `overlap_lines` (0-200), `max_context_lines` (0-200) - поля остались в UI,
+  но **не используются**: окна в `1c_code_chunks` строятся по токенам (или `CHUNK_WINDOW_CHARS` /
+  `CHUNK_WINDOW_OVERLAP`), см. `chunk_by_procedures` в `loader.py`
 
 ### Пресеты настроек
 
@@ -197,11 +221,14 @@ loader/
 ├── loader.py              # Основной скрипт загрузчика
 ├── loader_cli.py          # Загрузка из командной строки (без Streamlit)
 ├── backfill_index.py      # Дополнение индекса без пересчёта векторов
-├── rag_extras.py          # Payload-индексы, текст эмбеддинга процедуры, коллекция 1c_meta
+├── rag_extras.py          # Payload-индексы, текст эмбеддинга процедуры, окна кода, коллекция 1c_meta
+├── token_windows.py       # Нарезка процедур и модулей по токенам (/tokenize сервиса эмбеддингов)
+├── help_indexer.py        # Встроенная справка: help.json -> 1c_help
 ├── config.py              # Конфигурация
-├── requirements.txt        # Зависимости Python
+├── requirements.txt       # Зависимости Python
 ├── Dockerfile             # Docker образ
-└── temp_extracted/        # Временная папка для распаковки архивов
+├── tests/                 # Тесты и вспомогательные скрипты (окна по токенам, комментарии процедур)
+└── temp_extracted/        # Временная папка для распаковки архивов (и .checkpoint.json)
 ```
 
 ---
@@ -210,11 +237,8 @@ loader/
 
 ### Зависимости
 
-- Python 3.7+
-- Streamlit
-- qdrant-client
-- requests
-- numpy
+- Python 3.10+ (образ - `python:3.11-slim`)
+- streamlit, qdrant-client, requests, pandas, python-dotenv, psutil (метрики памяти, необязателен), einops
 
 **Установка:**
 ```bash
@@ -232,15 +256,17 @@ pip install -r requirements.txt
 
 ### 1. Подготовка данных
 
-Используйте парсер (контейнер `parser-1c`, запускается `start.bat` проекта MCP-1C_INIT) для создания
-ZIP архива с результатами парсинга: http://localhost:8504.
+Используйте парсер (контейнер `parser-1c`, запускается `start.bat` / `start.sh` из папки `INIT`) для создания
+ZIP архива с результатами парсинга: http://localhost:8504. Результат - `parser/out_conf/parsed_<имя>/merged.zip`.
 
 ```
-parsed_config.zip
+merged.zip
 ├── objects.csv              # Список объектов
 ├── modules_metadata.json    # Метаданные модулей
+├── build_info.json          # Имя/версия конфигурации, дата разбора, расширения, modules_code_md5 -> 1c_meta
+├── help.json                # Встроенная справка -> 1c_help (если есть)
 ├── modules/                 # BSL файлы
-└── metadata/               # JSON метаданные
+└── metadata/                # JSON метаданные
 ```
 
 ### 2. Загрузка в Qdrant
@@ -283,7 +309,10 @@ parsed_config.zip
 
 ```bash
 python loader_cli.py <архив или папка парсера> [--incremental] [--yes] [--sync-payload] [--resume] [--help-only]
-docker exec loader-1c python loader_cli.py /data/out_conf/<архив>.zip --incremental --yes
+                      [--embedding-batch-size N] [--max-workers N]
+# в контейнере смонтирована только папка loader (./loader -> /app): скопируйте архив в INIT/loader
+copy parser\out_conf\parsed_<имя>\merged.zip loader\merged.zip
+docker exec loader-1c python loader_cli.py /app/merged.zip --incremental --yes
 ```
 
 | Флаг | Что делает |
@@ -293,6 +322,8 @@ docker exec loader-1c python loader_cli.py /data/out_conf/<архив>.zip --inc
 | `--sync-payload` | Перед загрузкой обновить payload модулей и процедур с неизменённым кодом (`calls_to`, `sql_calls`, параметры, `comments`) без пересчёта векторов |
 | `--resume` | Продолжить с checkpoint прерванной загрузки |
 | `--help-only` | Только встроенная справка (`help.json` → `1c_help`); объекты, модули и процедуры не затрагиваются |
+| `--embedding-batch-size N` | Размер батча эмбеддингов (по умолчанию 50) |
+| `--max-workers N` | Потоков для чтения и разбора файлов (по умолчанию 4) |
 
 Долгую полную загрузку - в фоне, чтобы не зависеть от терминала:
 `docker exec -d loader-1c sh -c "python loader_cli.py /app/<архив>.zip --yes > /app/load_full.log 2>&1"`.
@@ -311,8 +342,11 @@ docker exec loader-1c python loader_cli.py /data/out_conf/<архив>.zip --inc
 
 ```bash
 python backfill_index.py <parsed WMS.zip> [--configuration-xml <путь к Configuration.xml>] [--dry-run]
-docker exec loader-1c python backfill_index.py /data/out_conf/<архив>.zip
+                         [--host <Qdrant host>] [--port <Qdrant port>]
+docker exec loader-1c python backfill_index.py /app/merged.zip
 ```
+
+`--host` / `--port` по умолчанию - `QDRANT_HOST` / `QDRANT_PORT` из `config.py`.
 
 Добавляет в уже загруженный индекс:
 - полный текст модуля в payload `1c_modules_full` (`code`) — только если код совпадает с проиндексированным (по `content_hash`);
@@ -412,7 +446,7 @@ object_type,object_name,friendly_name,modules_count
 
 ### Оптимизация памяти
 
-- Обработка объектов чанками по 50 штук
+- Обработка объектов пакетами по 250 штук (`PROCESSING_CHUNK_SIZE` в `loader.py`)
 - Немедленная загрузка в Qdrant после генерации эмбеддингов
 - Принудительная очистка памяти (`gc.collect()`) после каждого чанка
 - Переиспользование эмбеддингов для чанков процедур
@@ -448,5 +482,6 @@ HTTP сессия с connection pooling для переиспользовани�
 ## 📚 Дополнительная документация
 
 - [Parser README](../parser/README.md) - документация парсера конфигураций
-- [MCP Server](../README.md) - общая документация проекта
+- [INIT](../README.md) - контейнеры загрузки данных (parser, loader, syntax-loader, sql-loader) и их запуск
+- [MCP-1C](../../README.md) - общая документация проекта
 

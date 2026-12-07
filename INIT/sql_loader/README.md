@@ -48,7 +48,8 @@ docker compose run --rm sql-loader python parse_sql.py in_sql/WMS --name WMS
 (из папки `INIT`; локально — `python parse_sql.py in_sql/WMS --name WMS` из `INIT/sql_loader`)
 
 - вид объекта — из текста `CREATE PROCEDURE/VIEW/FUNCTION/TRIGGER/TABLE`, имя файла не важно;
-- база — из `USE [...]` (или `--database`), дата снимка — `Script Date` (или `--snapshot-date`);
+- база — из `USE [...]` (или `--database`), дата снимка — `Script Date` (или `--snapshot-date` ГГГГ-ММ-ДД);
+- папка результата — `--out-root` (по умолчанию `OUT_SQL_DIR`, иначе `out_sql`), внутри — `<--name>`;
 - для каждого объекта: параметры, комментарий в начале, что вызывает, читает, изменяет
   (insert/update/delete/merge/select into, в т.ч. `top (N)`, через псевдоним и через CTE — запись в таблицу,
   над которой построен CTE), внешние объекты (другие базы, linked server, `OPENQUERY`) с операцией
@@ -70,12 +71,20 @@ UI: http://localhost:8503 → набор из `out_sql` (или файл) → «
 docker compose run --rm sql-loader python load_sql.py out_sql/WMS/sql_structure.json
 ```
 
+(`load_sql.py` принимает ровно один аргумент — путь к `sql_structure.json`; без него печатает справку и
+завершается с кодом 1.)
+
 Загрузка **полностью перезаписывает** коллекцию: сначала проверяются файл, Qdrant и сервис эмбеддингов, затем
 коллекция пересоздаётся и загружается с нуля. Прервалась — запустите ещё раз. WMS (647 объектов) — около 36 минут
 на CPU.
 
 После **первого** создания коллекции перезапустите MCP-сервер: SQL-инструменты включаются при запуске
 (`SQL_INDEX=auto`; `on` / `off` — принудительно).
+
+Коллекция `1c_sql_objects`: два именованных вектора `name` и `description` (Cosine, размер — от сервиса
+эмбеддингов), payload-индексы `name_lower`, `kind` (keyword). Точка на объект (id с 1): поля объекта из
+`sql_structure.json` + `database`, `snapshot_date`, `dbms`, `name_lower`; описание снимка (`source`) — только
+в первой точке.
 
 ## 4. Структура хранения базы 1С
 
@@ -108,14 +117,24 @@ docker compose run --rm sql-loader python load_sql.py out_sql/WMS/sql_structure.
 docker compose run --rm sql-loader python load_storage.py in_sql/WMS/storage.json [--check]
 ```
 
-- коллекция без векторов (эмбеддинги не нужны, WMS — секунды) пишется заново как `1c_db_storage__<время>`,
-  затем на неё одним запросом переключается алиас `1c_db_storage`; хранится одна предыдущая версия;
-- проверки (предупреждения, загрузку не останавливают): с индексом конфигурации — объекты и реквизиты без
-  таблиц/колонок и наоборот, структура старше разобранной конфигурации; со снимком SQL — таблицы и колонки,
-  на которые он ссылается, а в базе их нет (доля совпадения ниже `STORAGE_MATCH_MIN` — «похоже, другая база»);
+- коллекция без векторов (эмбеддинги не нужны, WMS — секунды) пишется заново как `1c_db_storage__<время UTC>`,
+  затем на неё одним запросом переключается алиас `1c_db_storage`; хранится `STORAGE_KEEP_PREVIOUS` (1)
+  предыдущих версий. Точка на таблицу (payload — таблица из `storage.json` в нормализованном виде),
+  payload-индексы `kind`, `db_table_lower`, `object_key`, `field_names`, `purpose` (keyword), `ref_type_code` (integer);
+- проверки (предупреждения, загрузку не останавливают; даты выгрузки структуры и разбора конфигурации
+  не сравниваются): с индексом конфигурации — объекты и реквизиты без таблиц/колонок и наоборот
+  (`N объектов конфигурации без таблиц - структура и конфигурация в индексе с разных версий?`); со снимком SQL —
+  таблицы и колонки, на которые он ссылается, а в базе их нет. Если доля совпадения ниже `STORAGE_MATCH_MIN` —
+  предупреждение `совпадение со снимком SQL N% - структура, похоже, из другой базы`, иначе при расхождениях —
+  `снимок SQL ссылается на то, чего в базе нет: таблиц N, объектов с пропавшими колонками M`; в отчёте —
+  строки `⚠ таблицы X нет в базе; обращаются: …` и `⚠ <объект>: колонок … нет в <таблица>`;
 - изменения относительно прошлой загрузки: таблицы и колонки добавлены/удалены, переименованные реквизиты,
   реквизиты в новой колонке (SQL-код со старой колонкой сломается);
-- отчёт — `out_sql/<Набор>/storage_report.txt`, итог — в служебной точке `id=0` коллекции.
+- отчёт — `out_sql/<Набор>/storage_report.txt` (набор — имя папки файла), итог — в служебной точке `id=0`
+  коллекции (`kind=source`).
+
+После **первой** загрузки структуры перезапустите MCP-сервер: `get_db_table` и колонки в ответах MCP
+включаются при запуске (`STORAGE_INDEX=auto`; `on` / `off` — принудительно).
 
 Тесты: `python -m unittest discover -s tests` (проверки и изменения — в контейнере, нужен `qdrant_client`).
 
@@ -128,19 +147,23 @@ docker compose run --rm sql-loader python load_storage.py in_sql/WMS/storage.jso
 - `find_sql_usage(name)` — кроме мест в 1С: есть ли объект в снимке и какие SQL-объекты к нему обращаются;
 - `find_object_references` — какие SQL-объекты читают/изменяют таблицы объекта 1С;
 - `analyze_procedure_calls(direction="callees")` — какие SQL-объекты вызывает процедура 1С (в т.ч. через обёртки);
-- `diagnose_database` — состояние коллекции.
+- `diagnose_database` — состояние коллекции (и структуры хранения);
+- `get_db_table` — структура хранения: таблица и колонки базы для объекта 1С и наоборот (из `1c_db_storage`).
 
-В каждом ответе — база и дата снимка.
+В каждом ответе по SQL-объектам — база и дата снимка.
 
 ## Настройки
+
+По умолчанию — значения в коде (`config.py`, для локального запуска); в `docker-compose.yml` для контейнера
+заданы `QDRANT_HOST=qdrant-1c`, `EMBEDDING_SERVICE_URL=http://embedding-service:5000`, остальные — как в таблице.
 
 | Переменная | По умолчанию | |
 |---|---|---|
 | `COLLECTION_SQL` | `1c_sql_objects` | коллекция (то же значение — у MCP) |
-| `QDRANT_HOST`, `QDRANT_PORT` | `qdrant-1c`, `6333` | |
-| `EMBEDDING_SERVICE_URL` | `http://embedding-service:5000` | |
+| `QDRANT_HOST`, `QDRANT_PORT` | `localhost`, `6333` | в compose — `qdrant-1c` |
+| `EMBEDDING_SERVICE_URL` | `http://localhost:5000` | в compose — `http://embedding-service:5000` |
 | `EMBEDDING_BATCH_SIZE` | `50` | объектов в одном запросе эмбеддингов |
-| `IN_SQL_DIR`, `OUT_SQL_DIR` | `in_sql`, `out_sql` | |
+| `IN_SQL_DIR`, `OUT_SQL_DIR` | `in_sql`, `out_sql` | наборы в UI; `OUT_SQL_DIR` — и для `parse_sql.py --out-root`, отчёта `load_storage.py` |
 | `COLLECTION_STORAGE` | `1c_db_storage` | алиас коллекции структуры хранения |
 | `STORAGE_MATCH_MIN` | `0.9` | доля совпадения со снимком SQL, ниже — предупреждение |
 | `STORAGE_KEEP_PREVIOUS` | `1` | сколько прошлых версий коллекции структуры хранить |

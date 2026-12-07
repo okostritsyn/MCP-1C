@@ -42,8 +42,11 @@ CLI-инструменты для парсинга документации 1С 
 Если 7-Zip не установлен, можно распаковать в контейнере syntax-loader (в образе есть `p7zip`):
 
 ```bash
-docker run --rm -v "E:/Programs/1C/1cv8/8.3.27.2214/bin:/hbk:ro" -v "./data/syntax:/out" mcp1cserver-syntax-loader 7z x /hbk/shcntx_ru.hbk -o/out/shcntx -y
+docker run --rm -v "E:/Programs/1C/1cv8/8.3.27.2214/bin:/hbk:ro" -v "./syntax_loader:/out" syntax-loader-1c 7z x /hbk/shcntx_ru.hbk -o/out/shcntx_ru -y
 ```
+
+(запуск из папки `INIT`; образ `syntax-loader-1c` собирается `start.bat` / `docker compose build syntax-loader`;
+результат - `syntax_loader/shcntx_ru/`, папка в `.gitignore` и `.dockerignore`)
 
 **Где:**
 - Первый аргумент — путь к файлу `shcntx_ru.hbk` (замените версию платформы на свою)
@@ -54,7 +57,10 @@ docker run --rm -v "E:/Programs/1C/1cv8/8.3.27.2214/bin:/hbk:ro" -v "./data/synt
 
 Сообщение 7-Zip `Headers Error` для .hbk можно игнорировать, если в результате есть папка `objects/`.
 
-**Результат:** В папке распаковки должен быть подкаталог с папками `objects/` и `tables/`.
+**Результат:** В корне папки распаковки должны быть папки `objects/` и `tables/` (с файлами `__categories__`).
+
+Поддерживаются форматы синтакс-помощника старых платформ и 8.3.12+ (в новых версиях заголовки разделов
+`V8SH_chapter` / `V8SH_heading` / `V8SH_title` лежат в `<div>`, а не в `<p>`; `.st` шаблоны - в UTF-8 с BOM).
 
 ### 1.2. Построение структуры (JSON) через CLI
 
@@ -64,12 +70,15 @@ python parse_structure.py "E:\temp\syntax_extracted" --output "E:\temp\structure
 ```
 
 **Где:**
-- Первый аргумент — путь к корню распаковки (где находится папка `objects/`)
-- `--output` — путь для сохранения `structure.json`
+- Первый аргумент — путь к корню распаковки (где находятся папки `objects/` и `tables/`)
+- `--output` / `-o` — путь для сохранения `structure.json` (по умолчанию `structure.json`). **Относительный путь
+  считается от папки `syntax_loader/` (папки скрипта), а не от текущей**
+- `--markdown` / `-m` — дополнительно выгрузить Markdown в указанную папку (относительный путь - от текущей папки)
 
 **Результат:** Скрипт выведет статистику и создаст файл `structure.json` с полной структурой синтаксиса 1С.
 
-**Примечание:** Если в папке `syntax_loader/` уже есть готовый файл `structure.json`, вы можете пропустить шаги 1.1 и 1.2 и сразу перейти к загрузке через UI (Шаг 2).
+**Примечание:** Если готовый `structure.json` уже есть (например, в `syntax_loader/`; файл в `.gitignore`), шаги
+1.1 и 1.2 можно пропустить — но в UI его всё равно нужно выбрать через загрузку файла: UI не читает файл с диска сам.
 
 ### 1.3. Выгрузка в Markdown (опционально)
 
@@ -84,15 +93,21 @@ python syntax_loader/export_md.py syntax_loader/structure.json --output syntax_m
 python syntax_loader/parse_structure.py "E:\temp\syntax_extracted" --output structure.json --markdown syntax_md
 ```
 
+У `export_md.py` аргумент с `structure.json` необязателен (по умолчанию - `structure.json` рядом со скриптом),
+`--output` / `-o` - папка (по умолчанию `syntax_md`, относительно текущей папки).
+
 Папку `syntax_md/` можно положить в проект, чтобы агент читал документацию напрямую.
 
 ---
 
 ## Шаг 2: Загрузка готового JSON через UI
 
-1. Запустите инфраструктуру (если требуется):
+1. Запустите базовый набор MCP-1C (`..\start.bat` / `../start.sh` в корне репозитория - Qdrant и сервис
+   эмбеддингов), затем контейнеры загрузки из папки `INIT`:
 ```bash
-docker-compose up -d
+start.bat          # Windows (Linux/Mac: ./start.sh)
+# или только syntax-loader:
+docker compose up -d --build syntax-loader
 ```
 
 2. Откройте UI: http://localhost:8502
@@ -119,6 +134,16 @@ docker-compose up -d
 - **Свойства объектов** (например: ТаблицаЗначений.Колонки)
 - Описание, параметры, синтаксис и примеры (если присутствуют в источнике)
 
+Методы «Глобального контекста» попадают в коллекцию дважды: как `global_function` и как `object_method`
+с `object_name = "Глобальный контекст"` (`flatten_structure_for_indexing` в `syntax_loader.py`).
+
+**Коллекция `1c_syntax_help`** (`parsers/syntax_indexer.py`):
+- два именованных вектора (COSINE): `name` (имя функции или `Объект.Метод` / `Объект.Свойство`) и `description`
+- payload: `item_type` (`global_function` / `object_method` / `property`), `name`, `name_en`, `object_name`,
+  `category`, `description`, `syntax`, `remarks`; у функций и методов - `parameters`, `return_type`, `examples`;
+  у свойств - `property_type`
+- id точек - последовательные с 1 (коллекция каждый раз пересоздаётся)
+
 Ожидаемые порядки величин (могут отличаться по версии HBK):
 - Глобальные функции: ~350
 - Методы объектов: ~1 000–7 000
@@ -133,7 +158,11 @@ docker-compose up -d
 - `QDRANT_PORT` — порт Qdrant (по умолчанию: 6333)
 - `EMBEDDING_SERVICE_URL` — URL сервиса эмбеддингов
 - `COLLECTION_SYNTAX` — имя коллекции (по умолчанию: 1c_syntax_help)
-- `BATCH_SIZE` — размер батча при загрузке (по умолчанию: 100)
+- `BATCH_SIZE` — размер батча при загрузке: один запрос эмбеддингов и один upsert на батч (по умолчанию в
+  `config.py`: 500; `docker-compose.yml` задаёт 100)
+
+Streamlit настроен в `.streamlit/config.toml`: `fileWatcherType = "poll"` и `shcntx_ru` в `folderWatchBlacklist` -
+иначе распакованный синтакс-помощник (~43 тыс. файлов) в смонтированной `/app` тормозит запуск UI.
 
 ---
 

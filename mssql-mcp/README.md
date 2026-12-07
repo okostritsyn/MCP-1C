@@ -5,17 +5,23 @@ It only executes queries and returns results.
 
 | | |
 |---|---|
+| Version | 2.1.0 (image `mssql-mcp:2.1.0`) |
 | Tools | `query_sql`, `list_tables` |
-| Auth to SQL Server | SQL login + password (Windows auth is not possible from a Linux container) |
+| Endpoint | `http://localhost:9001/mcp` — port `8000` in the container, published on `127.0.0.1:9001` only (root `docker-compose.yml`) |
+| Auth to SQL Server | SQL login + password. `Trusted_Connection=yes` is passed to the driver, but from a Linux container it needs Kerberos, which the image does not set up — use a SQL login |
 
 ## Tools
 
 **`query_sql(query, max_rows=200, check_only=false)`** — runs a T-SQL batch as a whole:
-- the first line of every answer, errors included, is `-- source: server X, database Y` (`@@SERVERNAME`,
-  `DB_NAME()` of the connection), so a number quoted from it names its database;
+- the first line of every answer and of every SQL Server error is `-- source: server X, database Y`
+  (`@@SERVERNAME`, `DB_NAME()` of the connection; a `USE` inside the query is not reflected), so a number quoted
+  from it names its database. Errors raised before a connection exists have no such line: `Cannot connect to
+  SQL Server: …`, configuration errors (missing `MSSQL_DATABASE` / login), `Empty query.` and a refused `GO N`;
 - `check_only=true` compiles the query under `SET NOEXEC ON` without running it: syntax errors, an aggregate
   inside an aggregate (`Msg 130`), an unknown column of an existing table are reported; a missing table is
-  not (name resolution is deferred to run time); the answer is `-- check_only: OK, N batches compiled`;
+  not (name resolution is deferred to run time). The answer is
+  `-- check_only: OK, N batches compiled, nothing executed` (plus a `-- messages` block if any); an error is
+  reported as `SQL Server error (check_only, nothing executed)`;
 - `DECLARE` / `SET` of variables, temporary tables (`#t`, live only for this call), several statements and
   result sets, batches separated by `GO` lines (`GO -- comment` is fine, `GO N` is refused);
 - every result set is returned as CSV under `-- result set N: K rows`; `NULL` is an empty field, an empty
@@ -30,7 +36,9 @@ It only executes queries and returns results.
   the result sets and messages returned before it (in the same batch and in earlier `GO` batches).
 
 **`list_tables(pattern, limit=200)`** — tables and views whose name matches the pattern (`*` or `%` — any text,
-`_` — a literal underscore), with row counts. Without a pattern — only the number of tables and views.
+`_` — a literal underscore; a pattern without `*`/`%` matches anywhere in the name), as CSV
+`schema,name,type,rows`. Row counts are given for tables only (empty for views). Without a pattern — only the
+number of tables and views. `limit` is capped by `MSSQL_MAX_ROWS_LIMIT`; there is no `-- source:` line.
 
 ## Read-only
 
@@ -67,15 +75,16 @@ Writes are prevented by the database login, not by checking the query text:
    The server needs SQL Server and Windows Authentication mode, TCP/IP enabled and
    port 1433 open in Windows Firewall.
 
-2. Copy `.env.example` to `.env` and fill it in.
+2. Copy `mssql-mcp/.env.example` to `mssql-mcp/.env` and fill it in (the root `docker-compose.yml` requires
+   `./mssql-mcp/.env`).
 
-3. Build and start:
+3. Build and start from the repository root:
 
    ```bash
    start.bat
    ```
 
-   or only this service: `docker compose up -d --build mssql-mcp`.
+   (`start.sh` on Linux/Mac) or only this service: `docker compose up -d --build mssql-mcp`.
 
 4. Register it in Claude Code:
 
@@ -87,14 +96,18 @@ Writes are prevented by the database login, not by checking the query text:
 
 | Variable | Default | |
 |---|---|---|
-| `MSSQL_HOST`, `MSSQL_DATABASE`, `MSSQL_USER`, `MSSQL_PASSWORD` | | connection |
+| `MSSQL_HOST`, `MSSQL_DATABASE`, `MSSQL_USER`, `MSSQL_PASSWORD` | `MSSQL_HOST`: `localhost` | connection; `MSSQL_SERVER` is accepted instead of `MSSQL_HOST` |
+| `Trusted_Connection` | `no` | `yes` — Windows auth instead of user/password (needs Kerberos in the container, see above) |
 | `MSSQL_DRIVER` | `ODBC Driver 18 for SQL Server` | |
 | `TrustServerCertificate` | `no` | `yes` for a self-signed certificate |
+| `MSSQL_LOGIN_TIMEOUT` | `15` | seconds to connect |
 | `MSSQL_QUERY_TIMEOUT` | `60` | seconds per statement, `0` — no limit |
 | `MSSQL_LOCK_TIMEOUT_MS` | `10000` | lock wait before an error |
 | `MSSQL_MAX_ROWS` / `MSSQL_MAX_ROWS_LIMIT` | `200` / `5000` | default / maximum `max_rows` |
 | `MCP_MAX_RESPONSE_CHARS` | `60000` | response size limit |
-| `MCP_HEALTHCHECK_DB` | `true` | healthcheck also runs `SELECT 1` |
+| `MCP_HEALTHCHECK_DB` | `true` | healthcheck also runs `SELECT 1` (`true` is set in the Dockerfile; `healthcheck.py` run outside the image defaults to `false`) |
+| `MCP_HOST`, `MCP_PORT`, `MCP_PATH` | `0.0.0.0`, `8000`, `/mcp` | where the server listens inside the container |
+| `MCP_ALLOWED_HOSTS` | `localhost:*,127.0.0.1:*` | allowed `Host` headers (DNS rebinding protection); `docker-compose.yml` adds `mssql-mcp:*` for other containers |
 
 Tests of the formatting helpers (no database needed): `python -m unittest discover -s tests`.
 

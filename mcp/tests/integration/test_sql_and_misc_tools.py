@@ -15,17 +15,19 @@ SQL і структура зберігання - на фікстурі mcp/tests
 Коментар «# раніше (виправлено): ...» - регресійні тести знайдених і виправлених недоліків."""
 import asyncio
 import io
+import json
 import logging
 import os
 import re
 import sys
 import unittest
+import urllib.request
 import zipfile
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from integration_base import FIXTURE_CONF, Client, call, srv  # noqa: E402
+from integration_base import FIXTURE_CONF, QDRANT_URL, Client, call, srv  # noqa: E402
 
 import config  # noqa: E402  (вже імпортований integration_base з тестовими налаштуваннями)
 
@@ -39,6 +41,8 @@ SQL_OBJECTS = {
     "usp_SyncStock": "процедура", "usp_UpdateStock": "процедура", "usp_WriteMovement": "процедура",
     "Документ_ЗаказКлиента_Товары": "представление", "РегистрНакопления_ОстаткиТоваров": "представление",
     "РегистрСведений_ЦеныНоменклатуры": "представление", "Справочник_Номенклатура": "представление",
+    "ext_MoveArchive": "таблица", "ext_ReportSnapshot": "таблица", "usp_CompactArchive": "процедура",
+    "usp_RebuildReport": "процедура",
 }
 _RESULT_LINE = re.compile(r"^- (.+?) \*\*(\w+)\*\*", re.M)
 
@@ -64,16 +68,17 @@ def section(text: str, header: str) -> str:
 # =====================================================================================================
 class FindSqlUsageTest(unittest.TestCase):
     def test_summary_lists_sql_objects_used_from_1c(self):
-        """Без name - зведення: 5 об'єктів SQL, на які посилається код 1С, з видом і кількістю процедур."""
+        """Без name - зведення: 6 об'єктів SQL, на які посилається код 1С (з динамічним «usp_Sync*»), з видом
+        і кількістю процедур."""
         text = call("find_sql_usage")
-        self.assertIn("Объекты SQL, используемые в 1С: 5 (процедура: 3, функция: 1", text)
+        self.assertIn("Объекты SQL, используемые в 1С: 6 (процедура: 4, функция: 1", text)
         rows = {m.group(3): (int(m.group(1)), m.group(2).strip())
                 for m in re.finditer(r"^\s*(\d+) \|\s+\d+ \| (\S+(?: \S+)?)\s*\| (\S+)$", text, re.M)}
-        self.assertEqual(set(rows), {"fn_StockBalance", "usp_RecalcPrices", "usp_SyncStock", "usp_UpdateStock",
-                                     "РегистрНакопления_ОстаткиТоваров"})
+        self.assertEqual(set(rows), {"fn_StockBalance", "usp_RecalcPrices", "usp_Sync*", "usp_SyncStock",
+                                     "usp_UpdateStock", "РегистрНакопления_ОстаткиТоваров"})
         self.assertTrue(all(procs == 1 for procs, _ in rows.values()), rows)
         self.assertEqual(rows["fn_StockBalance"][1], "функция")
-        for name in ("usp_RecalcPrices", "usp_SyncStock", "usp_UpdateStock"):
+        for name in ("usp_RecalcPrices", "usp_Sync*", "usp_SyncStock", "usp_UpdateStock"):
             self.assertEqual(rows[name][1], "процедура", name)
         # вид представлення - окремий тест test_summary_kind_of_view_is_view
         # usp_WriteMovement викликається лише з SQL - у зведенні 1С його немає
@@ -88,7 +93,7 @@ class FindSqlUsageTest(unittest.TestCase):
     def test_summary_limit(self):
         """limit обрізає зведення і каже, скільки всього."""
         text = call("find_sql_usage", limit=1)
-        self.assertIn("⚠️ обрезано: показано 1 из 5", text)
+        self.assertIn("⚠️ обрезано: показано 1 из 6", text)
         self.assertEqual(len(re.findall(r"^\s*\d+ \|", text, re.M)), 1)
 
     def test_summary_object_name_filter(self):
@@ -111,6 +116,48 @@ class FindSqlUsageTest(unittest.TestCase):
         # номер рядка відповідає файлу вивантаження
         line27 = SQL_MODULE.read_text(encoding="utf-8-sig").splitlines()[26]
         self.assertIn('ВыполнитьПроцедуруSQL("usp_UpdateStock"', line27)
+
+    def test_dynamic_name_prefix(self):
+        """Обгортка з ім'ям, зібраним у коді (ВыполнитьПроцедуруSQL("usp_Sync" + ...)): «usp_Sync*» - місце виклику
+        з позначкою «имя частично» і процедури снімка з таким початком; префікс має збігатися точно."""
+        text = call("find_sql_usage", name="usp_Sync*")
+        self.assertIn("🗄️ Обращения к объекту SQL «usp_Sync*»: 1 строк в 1 процедурах 1С (вызывает: 1)", text)
+        self.assertIn("📄 ОбщийМодуль.РаботаСSQL.Модуль.СинхронизироватьВид  ← обёртка, вызывающих: 0", text)
+        self.assertIn('66 [вызывает]: ВыполнитьПроцедуруSQL("usp_Sync" + ВидДанных);  [имя частично: usp_Sync*]',
+                      text)
+        module = (FIXTURE_CONF / "CommonModules/РаботаСSQL/Ext/Module.bsl").read_text(encoding="utf-8-sig")
+        self.assertIn('ВыполнитьПроцедуруSQL("usp_Sync" + ВидДанных)', module.split("\n")[65])
+        self.assertIn("🗄️ Процедуры снимка с таким началом (1): usp_SyncStock", text)
+        self.assertIn("в коде 1С не найдено", call("find_sql_usage", name="usp_Sy*"))
+
+    def test_dynamic_call_counts_for_full_name(self):
+        """Повне ім'я, що починається з префікса динамічного виклику, - і прямий виклик, і динамічний
+        (з позначкою); ім'я з іншим початком динамічного виклику не отримує."""
+        text = call("find_sql_usage", name="usp_SyncStock")
+        self.assertIn("«usp_SyncStock»: 2 строк в 2 процедурах 1С (вызывает: 2)", text)
+        self.assertIn('57 [вызывает]: ВыполнитьПроцедуруSQL("usp_SyncStock");\n', text)
+        self.assertIn("[имя частично: usp_Sync*]", text)
+        text = call("find_sql_usage", name="usp_UpdateStock")
+        self.assertNotIn("СинхронизироватьВид", text)
+        self.assertNotIn("имя частично", text)
+
+    def test_summary_dynamic_name_note(self):
+        """Зведення: рядок «usp_Sync*» (процедура, без виду зі снімка) і пояснення «Имя*»."""
+        text = call("find_sql_usage")
+        self.assertRegex(text, r"(?m)^\s+1 \|\s+1 \| процедура\s+\| usp_Sync\*$")
+        self.assertIn("«Имя*» - имя собирается в коде, известно начало.", text)
+
+    def test_parser_sql_calls_of_dynamic_wrapper(self):
+        """Парсер INIT (SQL_PROC_WRAPPERS) пише в test_1c_procedures sql_calls [{usp_Sync*, proc}] - звідси зведення
+        бере виклики і без пошуку обгорток у тексті."""
+        body = json.dumps({"filter": {"must": [{"key": "procedure_name", "match": {"value": "СинхронизироватьВид"}}]},
+                           "with_payload": ["sql_calls", "object_name"], "limit": 5}).encode("utf-8")
+        req = urllib.request.Request(f"{QDRANT_URL}/collections/test_1c_procedures/points/scroll", data=body,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            points = json.loads(r.read().decode("utf-8"))["result"]["points"]
+        self.assertEqual([p["payload"]["object_name"] for p in points], ["РаботаСSQL"])
+        self.assertEqual(points[0]["payload"]["sql_calls"], [{"name": "usp_Sync*", "kind": "proc"}])
 
     def test_schema_qualified_name(self):
         """dbo.X і [dbo].[X] - те саме, що X."""
@@ -306,12 +353,14 @@ class GetSqlObjectCodeTest(unittest.TestCase):
         self.assertIn("из 1С (1): ОбщийМодуль.РаботаСSQL.Модуль.ОстатокТовараSQL", text)
 
     def test_sync_stock(self):
-        """usp_SyncStock: виклик usp_UpdateStock, зміни ext_Stock (delete, insert), виклик з 1С (регл. завдання)."""
+        """usp_SyncStock: виклик usp_UpdateStock, зміни ext_Stock (delete, insert), виклики з 1С (регл. завдання
+        і динамічне ім'я «usp_Sync» + ...)."""
         text = call("get_sql_object_code", name="usp_SyncStock")
         self.assertEqual(section(text, "Вызывает"), "usp_UpdateStock")
         self.assertEqual(section(text, "Изменяет"), "ext_Stock (delete, insert)")
         self.assertIn("РегистрНакопления_ОстаткиТоваров", section(text, "Читает"))
-        self.assertIn("из 1С (1): ОбщийМодуль.РаботаСSQL.Модуль.СинхронизацияОстатков", text)
+        self.assertIn("из 1С (2): ОбщийМодуль.РаботаСSQL.Модуль.СинхронизацияОстатков, "
+                      "ОбщийМодуль.РаботаСSQL.Модуль.СинхронизироватьВид", text)
 
     def test_sync_stock_does_not_read_ext_stock(self):
         """usp_SyncStock лише видаляє/вставляє в ext_Stock - серед «Читает» його бути не повинно."""
@@ -325,6 +374,80 @@ class GetSqlObjectCodeTest(unittest.TestCase):
         text = call("get_sql_object_code", name="usp_NoSuchProc")
         self.assertTrue(text.startswith("❌ Объекта SQL «usp_NoSuchProc» в снимке нет"), text)
         self.assertIn("search_sql_objects", text)
+
+
+# =====================================================================================================
+# get_sql_object_code / search_sql_objects / find_sql_usage: довгі тексти
+# =====================================================================================================
+class LongSqlObjectTest(unittest.TestCase):
+    """Довгі тексти: карта тексту (> 200 рядків), обрізання (> 600), сторінки, запис лише в хвості."""
+
+    def test_text_map_without_truncation(self):
+        """269 рядків: карта (розділи з «--», select into, однакові update підряд - діапазоном, транзакція,
+        динамічний SQL), увесь текст без обрізання; короткий текст - без карти."""
+        text = call("get_sql_object_code", name="usp_CompactArchive")
+        self.assertIn("## Структура текста (строки → операции и разделы; 269 строк)", text)
+        mapped = text.split("## Структура текста")[1].split("```")[1]
+        for row in (r"^\s+9  select into #ToCompact$", r"^\s+12  -- 2\. Приведение старых кодов складов к новым$",
+                    r"^ 13-252  update #ToCompact$", r"^\s+260  begin tran$", r"^\s+261  delete ext_MoveArchive$",
+                    r"^\s+262  insert ext_MoveArchive$", r"^\s+264  commit tran$",
+                    r"^\s+266  delete ext_MoveArchive \(динамический SQL\)$"):
+            self.assertRegex(mapped, re.compile(row, re.M))
+        self.assertNotIn("update #ToCompact", mapped.replace(" 13-252  update #ToCompact", ""))
+        self.assertIn('Нужная часть: get_sql_object_code("usp_CompactArchive", start_line=N, end_line=M)', text)
+        self.assertIn("## Текст (строки 1-269 из 269)", text)
+        lines = code_lines(text)
+        self.assertEqual(sorted(lines), list(range(1, 270)))
+        self.assertIn("N'Склад 240'", lines[252])
+        self.assertNotIn("обрезано", text)
+        self.assertNotIn("Структура текста", call("get_sql_object_code", name="usp_UpdateStock"))
+
+    def test_truncated_with_map_overflow(self):
+        """630 рядків: перші 600 і маркер «ещё 30 … start_line=601»; карта - 80 пунктів і «… ещё 71»;
+        «Изменяет» - за всім текстом (запис у ext_ReportSnapshot лише в рядках 623-624)."""
+        text = call("get_sql_object_code", name="usp_RebuildReport")
+        self.assertIn("**Изменяет:** ext_ReportSnapshot (delete, insert)", text)
+        self.assertIn("**Читает:** ext_MoveArchive", text)
+        mapped = text.split("## Структура текста (строки → операции и разделы; 630 строк)")[1].split("```")[1]
+        rows = [r for r in mapped.split("\n") if r.strip()]
+        self.assertEqual(len(rows), 81)
+        self.assertEqual(rows[-1], "… ещё 71 - дальше по start_line / end_line")
+        self.assertRegex(rows[0], r"^\s+1  -- Пересборка помесячного отчёта по складам")
+        self.assertRegex(mapped, re.compile(r"^\s+7  create table #Report$", re.M))
+        self.assertNotIn("ext_ReportSnapshot", mapped)   # хвіст - поза 80 пунктами карти
+        self.assertIn("## Текст (строки 1-600 из 630)", text)
+        self.assertEqual(sorted(code_lines(text)), list(range(1, 601)))
+        self.assertTrue(text.rstrip().endswith('⚠️ обрезано: показаны строки 1-600 из 630, ещё 30: '
+                                               'get_sql_object_code("usp_RebuildReport", start_line=601)'),
+                        text[-300:])
+
+    def test_pages(self):
+        """Друга сторінка за маркером - до кінця, без карти й маркера; заданий діапазон - «ℹ️», не «обрезано»."""
+        text = call("get_sql_object_code", name="usp_RebuildReport", start_line=601)
+        self.assertIn("## Текст (строки 601-630 из 630)", text)
+        lines = code_lines(text)
+        self.assertEqual(sorted(lines), list(range(601, 631)))
+        self.assertIn("DELETE FROM dbo.ext_ReportSnapshot", lines[623])
+        self.assertIn("INSERT INTO dbo.ext_ReportSnapshot", lines[624])
+        self.assertNotIn("Структура текста", text)
+        self.assertNotIn("обрезано", text)
+        self.assertNotIn("ℹ️", text)
+        text = call("get_sql_object_code", name="usp_RebuildReport", start_line=300, end_line=320)
+        self.assertEqual(sorted(code_lines(text)), list(range(300, 321)))
+        self.assertIn('ℹ️ показаны строки 300-320 из 630, далее ещё 310: '
+                      'get_sql_object_code("usp_RebuildReport", start_line=321)', text)
+        self.assertNotIn("⚠️", text)
+
+    def test_tail_write_found(self):
+        """Запис лише в хвості (після 600-го рядка) знаходять search_sql_objects, find_sql_usage, search_code_text."""
+        text = call("search_sql_objects", query="ReportSnapshot")
+        self.assertIn("- процедура **usp_RebuildReport**; изменяет: ext_ReportSnapshot", text)
+        text = call("find_sql_usage", name="ext_ReportSnapshot")
+        self.assertIn("изменяет (1): usp_RebuildReport (delete, insert)", text)
+        text = call("search_code_text", text="ext_ReportSnapshot", scope="sql", object_name="usp_RebuildReport")
+        self.assertIn("🗄️ SQL-объекты базы в «usp_RebuildReport»: 2 строк в 1 объектах", text)
+        self.assertIn(">623: \tDELETE FROM dbo.ext_ReportSnapshot", text)
+        self.assertIn(">624: \tINSERT INTO dbo.ext_ReportSnapshot", text)
 
 
 # =====================================================================================================
@@ -348,16 +471,15 @@ class SearchSqlObjectsTest(unittest.TestCase):
         self.assertIn("**usp_RecalcPrices** - Пересчёт цен на дату по регистру цен 1С (совпадение: имя", text)
 
     def test_kind_filter(self):
-        """kind - лише об'єкти цього виду."""
-        expected = {
-            "table": {"ext_Stock", "ext_StockAudit"},
-            "trigger": {"tr_ext_Stock_Audit"},
-            "function": {"fn_StockBalance"},
-        }
-        for kind, names in expected.items():
+        """kind - лише об'єкти цього виду (корпус малий: семантика добирає всі об'єкти виду), збіги імені - першими."""
+        labels = {"table": "таблица", "trigger": "триггер", "function": "функция (скалярная)"}
+        by_name = {"table": ["ext_Stock", "ext_StockAudit"], "trigger": ["tr_ext_Stock_Audit"],
+                   "function": ["fn_StockBalance"]}
+        for kind, label in labels.items():
             with self.subTest(kind=kind):
                 hits = sql_hits(call("search_sql_objects", query="Stock", kind=kind))
-                self.assertEqual({n for _, n in hits}, names)
+                self.assertEqual({n for _, n in hits}, {n for n, k in SQL_OBJECTS.items() if k == label})
+                self.assertEqual(sorted(n for _, n in hits[:len(by_name[kind])]), by_name[kind])
         hits = sql_hits(call("search_sql_objects", query="остатки", kind="view"))
         self.assertTrue(hits)
         self.assertEqual({k for k, _ in hits}, {"представление"})
@@ -663,13 +785,13 @@ class BslCheckCodeTest(unittest.TestCase):
 
 class BslCheckAnalyzeTest(unittest.TestCase):
     def test_fixture_module(self):
-        """Файл фікстури: замечания з номерами рядків файлу (ТекущаяДата у рядку 33, COMОбъект у 12 і 66)."""
+        """Файл фікстури: замечания з номерами рядків файлу (ТекущаяДата у рядку 33, COMОбъект у 12 і 74)."""
         text = call("bslcheck_analyze", file_path=str(SQL_MODULE))
         self.assertTrue(text.startswith("# Проверка Module.bsl"), text[:200])
         diags = diagnostics(text)
         self.assertIn((33, 72, "DeprecatedCurrentDate"), diags)
         self.assertIn((12, 12, "UsingObjectNotAvailableUnix"), diags)
-        self.assertIn((66, 15, "UsingObjectNotAvailableUnix"), diags)
+        self.assertIn((74, 15, "UsingObjectNotAvailableUnix"), diags)
         lines = SQL_MODULE.read_text(encoding="utf-8-sig").splitlines()
         self.assertIn("ТекущаяДата()", lines[32])
         self.assertIn(f"    > {lines[32].strip()}", text)

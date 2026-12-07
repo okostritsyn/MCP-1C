@@ -380,16 +380,17 @@ class ModuleOutlineTest(_Base):
         text = self.run_tool("get_module_outline", object_type="ОбщийМодуль", object_name="РаботаСSQL")
         self.assertIn("Объект: ОбщийМодуль.РаботаСSQL\nМодуль: Модуль\n", text)
         self.assertIn(f"Файл: {F_SQL}", text)
-        self.assertIn("процедур: 3, функций: 4", text)
+        self.assertIn("процедур: 4, функций: 4", text)
         rows = self.outline_rows(text)
         names = [re.match(r"\w+", s).group(0) for _, _, _, s, _ in rows]
         self.assertEqual(names, ["ВыполнитьПроцедуруSQL", "ОбновитьОстаткиВSQL", "ПересчитатьЦеныSQL",
                                  "ОстатокТовараSQL", "ПрочитатьОстаткиSQL", "СинхронизацияОстатков",
-                                 "ПолучитьСоединение"])
+                                 "СинхронизироватьВид", "ПолучитьСоединение"])
         by_name = {re.match(r"\w+", s).group(0): (a, b, k, s, n) for a, b, k, s, n in rows}
         self.assertEqual(by_name["ОбновитьОстаткиВSQL"], (22, 28, "П", "ОбновитьОстаткиВSQL(ДокументСсылка) Экспорт", 1))
         self.assertEqual(by_name["СинхронизацияОстатков"], (55, 59, "П", "СинхронизацияОстатков() Экспорт", 2))
-        self.assertEqual(by_name["ПолучитьСоединение"], (65, 69, "Ф", "ПолучитьСоединение()", 0))
+        self.assertEqual(by_name["СинхронизироватьВид"], (61, 67, "П", "СинхронизироватьВид(ВидДанных) Экспорт", 1))
+        self.assertEqual(by_name["ПолучитьСоединение"], (73, 77, "Ф", "ПолучитьСоединение()", 0))
         a, b, k, s, n = by_name["ВыполнитьПроцедуруSQL"]
         self.assertEqual((a, b, k, n), (3, 20, "Ф", 1))
         self.assertTrue(s.endswith(" Экспорт"))
@@ -464,7 +465,7 @@ class ModuleFullCodeTest(_Base):
         self.assertIn("⚠️ Нет в модуле: НетТакойПроцедуры", text)
         code = code_block(text)
         expected = ("// [строки 22-28]\n" + file_range(F_SQL, 22, 28) + "\n\n"
-                    "// [строки 65-69]\n" + file_range(F_SQL, 65, 69))
+                    "// [строки 73-77]\n" + file_range(F_SQL, 73, 77))
         self.assertEqual(code, expected)
         self.assertNotIn("Функция ВыполнитьПроцедуруSQL", code)
 
@@ -538,10 +539,10 @@ class SearchCodeTextTest(_Base):
     def test_substring_default(self):
         """substring за замовчуванням: рядки з номерами як у файлі, процедура, контекст ±1, блок SQL (scope=all)."""
         text = self.run_tool("search_code_text", text="ВыполнитьПроцедуруSQL")
-        self.assertIn("«ВыполнитьПроцедуруSQL» (substring, вся конфигурация): 3 строк в 1 модулях", text)
+        self.assertIn("«ВыполнитьПроцедуруSQL» (substring, вся конфигурация): 4 строк в 1 модулях", text)
         self.assertIn(f"📄 ОбщийМодуль.РаботаСSQL.Модуль  →  {F_SQL}", text)
         self.assertEqual(self.hit_lines(text), [(11, "ВыполнитьПроцедуруSQL"), (27, "ОбновитьОстаткиВSQL"),
-                                                (57, "СинхронизацияОстатков")])
+                                                (57, "СинхронизацияОстатков"), (66, "СинхронизироватьВид")])
         lines = file_lines(F_SQL)
         self.assertIn(f"  >27 [ОбновитьОстаткиВSQL]: {lines[26]}", text)
         self.assertIn(f"   26: {lines[25]}", text)    # контекст до
@@ -592,7 +593,7 @@ class SearchCodeTextTest(_Base):
         # ^ - початок рядка коду: виклики (з відступом) - так, оголошення «Функция ВыполнитьПроцедуруSQL(» - ні
         anchored = self.run_tool("search_code_text", text=r"^[ \t]*ВыполнитьПроцедуруSQL\(", mode="regex",
                                  scope="1c")
-        self.assertEqual([n for n, _ in self.hit_lines(anchored)], [27, 57])
+        self.assertEqual([n for n, _ in self.hit_lines(anchored)], [27, 57, 66])
 
     def test_invalid_regex(self):
         """Неправильний regex - зрозуміла помилка, без exception."""
@@ -662,7 +663,7 @@ class AnalyzeProcedureCallsTest(_Base):
     CHAIN = ["ОбщийМодуль.ОбщегоНазначения.Модуль.ЗарегистрироватьИзменениеОстатков Экспорт (стр. 69-78)",
              "ОбщийМодуль.РаботаСSQL.Модуль.ОбновитьОстаткиВSQL Экспорт (стр. 22-28)",
              "ОбщийМодуль.РаботаСSQL.Модуль.ВыполнитьПроцедуруSQL Экспорт (стр. 3-20)",
-             "ОбщийМодуль.РаботаСSQL.Модуль.ПолучитьСоединение (стр. 65-69)"]
+             "ОбщийМодуль.РаботаСSQL.Модуль.ПолучитьСоединение (стр. 73-77)"]
 
     def test_callees_depth_tree(self):
         """callees: рівні дерева з відступом; depth обмежено 3 (4 → 3, ПолучитьСоединение - рівень 4 - не видно)."""
@@ -700,7 +701,8 @@ class AnalyzeProcedureCallsTest(_Base):
         """callers: depth=1 - прямі; depth=2 - викликаючі викликаючих з відступом."""
         d1 = self.run_tool("analyze_procedure_calls", object_type="ОбщийМодуль", object_name="РаботаСSQL",
                            procedure_name="ВыполнитьПроцедуруSQL", direction="callers")
-        self.assertIn("🔙 Вызывают (2 напрямую, глубина 1):", d1)
+        self.assertIn("🔙 Вызывают (3 напрямую, глубина 1):", d1)
+        self.assertIn("   ← ОбщийМодуль.РаботаСSQL.Модуль.СинхронизироватьВид Экспорт (стр. 61-67)", d1)
         self.assertIn("   ← " + self.CHAIN[1], d1)
         self.assertIn("   ← ОбщийМодуль.РаботаСSQL.Модуль.СинхронизацияОстатков Экспорт (стр. 55-59)", d1)
         self.assertNotIn("ЗарегистрироватьИзменениеОстатков", d1)
@@ -710,7 +712,8 @@ class AnalyzeProcedureCallsTest(_Base):
         self.assertIn("   ← " + self.CHAIN[1] + "\n      ← " + self.CHAIN[0], d2)
 
     def test_sql_called_by_wrapper_and_exec(self):
-        """Блок «🗄️ Вызывает SQL»: через обгортку ВыполнитьПроцедуруSQL("usp_...") і через exec у тексті."""
+        """Блок «🗄️ Вызывает SQL»: через обгортку ВыполнитьПроцедуруSQL("usp_..."), через exec у тексті,
+        динамічне ім'я обгортки («usp_Sync*»)."""
         wrapper = self.run_tool("analyze_procedure_calls", object_type="ОбщийМодуль", object_name="РаботаСSQL",
                                 procedure_name="ОбновитьОстаткиВSQL", direction="both")
         self.assertIn("🗄️ Вызывает SQL (1):\n   → процедура usp_UpdateStock", wrapper)
@@ -719,6 +722,10 @@ class AnalyzeProcedureCallsTest(_Base):
                               procedure_name="ПересчитатьЦеныSQL", direction="callees")
         self.assertIn("🗄️ Вызывает SQL (1):\n   → процедура usp_RecalcPrices", exec_)
         self.assertIn("   → " + self.CHAIN[3], exec_)
+        dynamic = self.run_tool("analyze_procedure_calls", object_type="ОбщийМодуль", object_name="РаботаСSQL",
+                                procedure_name="СинхронизироватьВид", direction="callees")
+        # динамічне ім'я - як є, без «(нет в снимке SQL)»
+        self.assertIn("🗄️ Вызывает SQL (1):\n   → usp_Sync*\n", dynamic)
         # Рішення щодо «SQL лише для кореня»: docstring обіцяє граф «что вызывает она» (сама процедура), а
         # _sql_called_from - «какие объекты SQL вызывает процедура 1С»; SQL глибших рівнів не обіцяно - не баг,
         # тому тут не перевіряємо ні наявність, ні відсутність SQL на глибших рівнях.

@@ -20,6 +20,7 @@
 		</Properties>
 		<ChildObjects>
 			<Language>Русский</Language>
+			<Language>Украинский</Language>
 			<CommonModule>ОбщегоНазначения</CommonModule>
 			<CommonModule>РаботаСSQL</CommonModule>
 			<Constant>ОсновнойСклад</Constant>

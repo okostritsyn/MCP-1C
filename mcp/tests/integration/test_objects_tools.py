@@ -22,7 +22,7 @@ from integration_base import FIXTURE_CONF, call  # noqa: E402
 
 BAD_MARKERS = ("[isError]", "Traceback (most recent call last)", "❌ Ошибка")
 
-# Усі 18 об'єктів фікстури (Configuration.xml)
+# Усі 19 об'єктів фікстури (Configuration.xml)
 ALL_OBJECTS = {
     "Справочник.Номенклатура", "Справочник.Номенклатура_old", "Справочник.Контрагенты", "Справочник.Склады",
     "Справочник.ДоговорыКонтрагентов",
@@ -30,7 +30,13 @@ ALL_OBJECTS = {
     "Перечисление.СтатусыЗаказов", "Константа.ОсновнойСклад", "Константа.СтрокаСоединенияSQL",
     "ОбщийМодуль.ОбщегоНазначения", "ОбщийМодуль.РаботаСSQL", "Отчет.АнализПродаж", "Обработка.ПечатьЭтикеток",
     "ПодпискаНаСобытие.ЗаказКлиентаПередЗаписью", "РегламентноеЗадание.СинхронизацияОстатков", "Язык.Русский",
+    "Язык.Украинский",
 }
+
+
+def line_of(lines: list, fragment: str) -> int:
+    """Номер (від 1) першого рядка файла фікстури з фрагментом."""
+    return next(i for i, l in enumerate(lines, 1) if fragment in l)
 
 
 def fixture_lines(rel: str) -> list:
@@ -109,11 +115,13 @@ class SearchObjectsTest(ToolTestCase):
                          [("имя/синоним начинается с запроса", "РегистрСведений.ЦеныНоменклатуры")])
 
     def test_excluded_types_need_explicit_type(self):
-        """Мови без object_type не шукаються; з object_type="Язык" - точний збіг."""
+        """Мови без object_type не шукаються; з object_type="Язык" - точний збіг першим, далі лише мови."""
         text = self.call_ok("search_1c_objects", query="Русский")
-        self.assertNotIn("Язык.Русский", text)
+        self.assertNotIn("Язык.", text)
         text = self.call_ok("search_1c_objects", query="Русский", object_type="Язык")
-        self.assertEqual([b[:2] for b in search_blocks(text)], [("точное совпадение имени", "Язык.Русский")])
+        blocks = search_blocks(text)
+        self.assertEqual(blocks[0][:2], ("точное совпадение имени", "Язык.Русский"))
+        self.assertEqual({b[1] for b in blocks}, {"Язык.Русский", "Язык.Украинский"})
 
     def test_no_name_match_hints_search_help(self):
         """Немає збігу за іменем - підказка шукати бізнес-опис у довідці."""
@@ -152,9 +160,9 @@ class ListMetadataObjectsTest(ToolTestCase):
     """list_metadata_objects: зведення за типами, перелік типу, name_filter, limit."""
 
     def test_summary_counts_by_type(self):
-        """Без параметрів - 18 об'єктів, кількість за кожним типом як у фікстурі."""
+        """Без параметрів - 19 об'єктів, кількість за кожним типом як у фікстурі."""
         text = self.call_ok("list_metadata_objects")
-        self.assertIn("Объектов в конфигурации: 18", text)
+        self.assertIn("Объектов в конфигурации: 19", text)
         rows = dict((t, int(n)) for t, n in re.findall(r"^\| (\S+) \| (\d+) \|$", text, re.M))
         expected = {}
         for full in ALL_OBJECTS:
@@ -286,6 +294,28 @@ class GetObjectMetadataTest(ToolTestCase):
         # з XML «Копия справочника Номенклатура до переделки»), search_1c_objects - «Копия: Справочник.Номенклатура»
         text = self.call_ok("get_object_metadata", object_type="Справочник", object_name="Номенклатура_old")
         self.assertRegex(text, r"[Кк]опия:?[^\n]*Справочник\.Номенклатура(?!_)")
+
+    def test_help_line_languages_and_forms(self):
+        """Рядок довідки: обсяг сторінки основною мовою (ru), усі мови, форми з довідкою; назначение - ru."""
+        text = self.call_ok("get_object_metadata", object_type="Справочник", object_name="Номенклатура")
+        line = next(l for l in text.split("\n") if l.startswith("**📖 Справка:**"))
+        self.assertRegex(line, r"^\*\*📖 Справка:\*\* \d+ символов, языки ru/uk, формы со справкой: ФормаЭлемента → "
+                               r'`get_object_help\("Справочник", "Номенклатура"\)`$')
+        ru_size = int(re.search(r"(\d+) символов", line).group(1))
+        page = self.call_ok("get_object_help", object_type="Справочник", object_name="Номенклатура")
+        self.assertIn("**Назначение (справка):** Справочник содержит перечень товаров и услуг", text)
+        self.assertLess(ru_size, len(page))  # лише текст ru-сторінки, без uk і форми
+        self.assertNotIn("Довідник", text)
+
+    def test_standard_attributes_by_properties(self):
+        """Повний блок <StandardAttributes> у XML (з Owner, як вивантажує 1С) - стандартні реквізити за властивостями:
+        ієрархія груп - Родитель і ЭтоГруппа, власників немає - без Владелец."""
+        text = self.call_ok("get_object_metadata", object_type="Справочник", object_name="Номенклатура")
+        std = re.findall(r"^- (\S+)$", text.split("## ⚙️ Стандартные реквизиты")[1].split("\n## ")[0], re.M)
+        self.assertIn("Родитель", std)
+        self.assertIn("ЭтоГруппа", std)
+        self.assertNotIn("Владелец", std)
+        self.assertEqual(len(std), 8)
 
     def test_owned_catalog(self):
         """Підпорядкований довідник: «Владельцы», стандартний реквізит Владелец, колонка SQL, позначка підпорядкування."""
@@ -632,14 +662,14 @@ class ListObjectModulesTest(ToolTestCase):
         self.assertNotIn("Экспортных", self.module_block(text, "МодульОбъекта"))
 
     def test_document_and_common_module(self):
-        """ЗаказКлиента - 1 модуль 34 рядки; РаботаСSQL - 3 процедури, 4 функції, 6 експортних."""
+        """ЗаказКлиента - 1 модуль 34 рядки; РаботаСSQL - 4 процедури, 4 функції, 7 експортних."""
         text = self.call_ok("list_object_modules", object_type="Документ", object_name="ЗаказКлиента")
         self.assertIn("Всего модулей: 1", text)
         self.assertIn("Строк: 34", self.module_block(text, "МодульОбъекта"))
         self.assertIn("get_module_full_code('Документ', 'ЗаказКлиента', 'МодульОбъекта')", text)
         text = self.call_ok("list_object_modules", object_type="ОбщийМодуль", object_name="РаботаСSQL")
         block = self.module_block(text, "Модуль")
-        for line in ("Процедур: 3", "Функций: 4", "Экспортных методов: 6"):
+        for line in ("Процедур: 4", "Функций: 4", "Экспортных методов: 7"):
             self.assertIn(line, block)
 
     def test_object_without_modules(self):
@@ -662,13 +692,13 @@ class DiagnoseDatabaseTest(ToolTestCase):
     """diagnose_database: колекції test_*, метадані індексу, перелік об'єктів, object_name_pattern."""
 
     def test_default(self):
-        """Без шаблону: колекції з кількістю точок, версія конфігурації, усі 18 об'єктів."""
+        """Без шаблону: колекції з кількістю точок, версія конфігурації, усі 19 об'єктів."""
         text = self.call_ok("diagnose_database")
-        self.assertIn("✓ test_1c_objects_meta: 18 точек", text)
+        self.assertIn("✓ test_1c_objects_meta: 19 точек", text)
         self.assertIn("✓ test_1c_modules_full: 13 точек", text)
         self.assertNotIn("✗", text)
         for line in ("Конфигурация: TestConf, версия 1.0.0.1", "Полный текст модулей: 13 из 13",
-                     "Языки справки: ru", "Структура хранения: TestConf 1.0.0.1"):
+                     "Языки справки: ru, uk", "Страниц справки: 4", "Структура хранения: TestConf 1.0.0.1"):
             self.assertIn(line, text)
         listed = set(re.findall(r"^  • (\S+)$", text, re.M))
         self.assertEqual(listed, ALL_OBJECTS)
@@ -688,11 +718,11 @@ class DiagnoseDatabaseTest(ToolTestCase):
         self.assertIn("❌ Объекты с 'ЗззНет' НЕ НАЙДЕНЫ", text)
 
     def test_object_count_not_misleading(self):
-        """Заголовок переліку - справжня кількість об'єктів (18), а не «показаны первые 20»."""
+        """Заголовок переліку - справжня кількість об'єктів (19), а не «показаны первые 20»."""
         # раніше (виправлено): «Всего объектов: показаны первые 20» при 17 об'єктах (загальної кількості не видно)
         text = self.call_ok("diagnose_database")
         self.assertNotIn("показаны первые 20", text)
-        self.assertRegex(text, r"Всего объектов: 18")
+        self.assertRegex(text, r"Всего объектов: 19")
 
 
 # ============================================================================ get_object_xml
@@ -701,14 +731,53 @@ class GetObjectXmlTest(ToolTestCase):
 
     REL = "Catalogs/Номенклатура.xml"
 
-    def test_whole_file_numbered_as_in_fixture(self):
-        """Без параметрів - увесь файл, рядки пронумеровані як у фікстурі."""
+    def test_first_page_numbered_as_in_fixture(self):
+        """Без параметрів - перші 400 рядків файла (понад 400), пронумеровані як у фікстурі, і маркер наступної сторінки."""
         lines = fixture_lines(self.REL)
+        self.assertGreater(len(lines), 400)
         text = self.call_ok("get_object_xml", object_type="Справочник", object_name="Номенклатура")
         self.assertIn(f"Файл: {self.REL}, строк {len(lines)}", text)
-        width = len(str(len(lines)))
-        for n in (1, 27, 48, 139, len(lines)):
-            self.assertIn(f"{n:>{width}}: {lines[n - 1].rstrip()}", text)
+        for n in (1, 27, line_of(lines, "<Name>Артикул</Name>"), 400):
+            self.assertIn(f"{n:>3}: {lines[n - 1].rstrip()}", text)
+        numbers = [int(n) for n in re.findall(r"^\s*(\d+): ", text, re.M)]
+        self.assertEqual(numbers, list(range(1, 401)))
+        self.assertTrue(text.rstrip().endswith(
+            f"⚠️ обрезано: показаны строки 1-400 из 1-{len(lines)}; далее: start_line=401"), text[-300:])
+
+    def test_next_page_from_marker(self):
+        """Друга сторінка за маркером «далее: start_line=401» - до кінця файла, без маркера."""
+        lines = fixture_lines(self.REL)
+        text = self.call_ok("get_object_xml", object_type="Справочник", object_name="Номенклатура", start_line=401)
+        numbers = [int(n) for n in re.findall(r"^\s*(\d+): ", text, re.M)]
+        self.assertEqual(numbers, list(range(401, len(lines) + 1)))
+        self.assertIn(f"{len(lines)}: </MetaDataObject>", text)
+        self.assertNotIn("обрезано", text)
+
+    def test_section_across_page_boundary(self):
+        """Елемент довший за сторінку (<Catalog>) - обрізаний з маркером у межах елемента; друга сторінка - до його кінця."""
+        lines = fixture_lines(self.REL)
+        lo, hi = line_of(lines, "<Catalog uuid="), line_of(lines, "</Catalog>")
+        self.assertGreater(hi - lo + 1, 400)
+        text = self.call_ok("get_object_xml", object_type="Справочник", object_name="Номенклатура", section="Catalog")
+        self.assertIn(f"элемент <Catalog> (строки {lo}-{hi})", text)
+        numbers = [int(n) for n in re.findall(r"^\s*(\d+): ", text, re.M)]
+        self.assertEqual(numbers, list(range(lo, lo + 400)))
+        self.assertIn(f"⚠️ обрезано: показаны строки {lo}-{lo + 399} из {lo}-{hi}; далее: start_line={lo + 400}", text)
+        text = self.call_ok("get_object_xml", object_type="Справочник", object_name="Номенклатура", section="Catalog",
+                            start_line=lo + 400)
+        numbers = [int(n) for n in re.findall(r"^\s*(\d+): ", text, re.M)]
+        self.assertEqual(numbers, list(range(lo + 400, hi + 1)))  # без </MetaDataObject> - він поза елементом
+        self.assertNotIn("обрезано", text)
+
+    def test_standard_attributes_block(self):
+        """Блок <StandardAttributes> (як у реальній вивантаженні) - section показує його цілком, у межах сторінки."""
+        lines = fixture_lines(self.REL)
+        lo, hi = line_of(lines, "<StandardAttributes>"), line_of(lines, "</StandardAttributes>")
+        text = self.call_ok("get_object_xml", object_type="Справочник", object_name="Номенклатура",
+                            section="StandardAttributes")
+        self.assertIn(f"элемент <StandardAttributes> (строки {lo}-{hi})", text)
+        self.assertEqual(text.count("<xr:StandardAttribute name="), 9)
+        self.assertIn('<xr:StandardAttribute name="Owner">', text)
         self.assertNotIn("обрезано", text)
 
     def test_section(self):
@@ -723,7 +792,8 @@ class GetObjectXmlTest(ToolTestCase):
         self.assertNotIn("<Name>Артикул</Name>", text)
         text = self.call_ok("get_object_xml", object_type="Справочник", object_name="Номенклатура",
                             section="TabularSection")
-        self.assertRegex(text, r"элемент <TabularSection> \(строки 137-190\)")
+        ts_lo, ts_hi = line_of(lines, "<TabularSection uuid="), line_of(lines, "</TabularSection>")
+        self.assertIn(f"элемент <TabularSection> (строки {ts_lo}-{ts_hi})", text)
         self.assertIn("<Name>Штрихкоды</Name>", text)
         self.assertNotIn("<Name>Артикул</Name>", text)
 
@@ -736,12 +806,14 @@ class GetObjectXmlTest(ToolTestCase):
 
     def test_line_range(self):
         """start_line/end_line - лише цей діапазон; лише start_line - до кінця файлу."""
+        lines = fixture_lines(self.REL)
+        n = line_of(lines, "<Name>Артикул</Name>")
         text = self.call_ok("get_object_xml", object_type="Справочник", object_name="Номенклатура",
-                            start_line=46, end_line=66)
+                            start_line=n - 2, end_line=n + 18)
         numbers = [int(n) for n in re.findall(r"^\s*(\d+): ", text, re.M)]
-        self.assertEqual(numbers, list(range(46, 67)))
-        self.assertIn("48: \t\t\t\t\t<Name>Артикул</Name>", text)
-        total = len(fixture_lines(self.REL))
+        self.assertEqual(numbers, list(range(n - 2, n + 19)))
+        self.assertIn(f"{n}: \t\t\t\t\t<Name>Артикул</Name>", text)
+        total = len(lines)
         text = self.call_ok("get_object_xml", object_type="Справочник", object_name="Номенклатура", start_line=190)
         numbers = [int(n) for n in re.findall(r"^\s*(\d+): ", text, re.M)]
         self.assertEqual(numbers, list(range(190, total + 1)))
@@ -751,9 +823,11 @@ class GetObjectXmlTest(ToolTestCase):
         text = self.call_ok("get_object_xml", object_type="Справочник", object_name="Номенклатура",
                             start_line=60, end_line=50)
         self.assertEqual(text.strip(), "❌ start_line (60) больше end_line (50)")
+        lines = fixture_lines(self.REL)
+        hi = line_of(lines, "</Properties>")
         text = self.call_ok("get_object_xml", object_type="Справочник", object_name="Номенклатура",
-                            section="Properties", start_line=100, end_line=120)
-        self.assertIn("❌ Строки 100-120 вне элемента <Properties>: строки 26-44", text)
+                            section="Properties", start_line=hi + 20, end_line=hi + 40)
+        self.assertIn(f"❌ Строки {hi + 20}-{hi + 40} вне элемента <Properties>: строки 26-{hi}", text)
 
     def test_file_param(self):
         """file - XML форми; разом із section."""
@@ -1019,19 +1093,56 @@ class GetObjectHelpTest(ToolTestCase):
                             section="НетРаздела")
         self.assertIn("Раздел 'НетРаздела' не найден. Разделы: Порядок заполнения; Штрихкоды", text)
 
-    def test_lang(self):
-        """lang=ru - та сама сторінка; мова без довідки - перелік мов."""
+    def test_default_language_is_main_configuration_language(self):
+        """Без lang - основна мова конфігурації (DefaultLanguage → Язык.Русский, код ru), інші мови названо;
+        lang=ru - та сама сторінка."""
         default = self.call_ok("get_object_help", object_type="Справочник", object_name="Номенклатура")
+        self.assertTrue(default.startswith("# 📖 Справка: Справочник.Номенклатура [ru]\n_другие языки: uk_"), default)
+        self.assertNotIn("Довідник", default)
         text = self.call_ok("get_object_help", object_type="Справочник", object_name="Номенклатура", lang="ru")
         self.assertEqual(text, default)
-        text = self.call_ok("get_object_help", object_type="Справочник", object_name="Номенклатура", lang="uk")
-        self.assertIn("Справки на языке 'uk' нет; языки: ru", text)
 
-    def test_form_without_help(self):
-        """form_name - у форми фікстури довідки немає (позитивний шлях - прогалина фікстури)."""
+    def test_second_language(self):
+        """lang=uk - українська сторінка з її розділами (h2 з uk.html), section - за назвою розділу цією мовою;
+        мова без довідки - перелік мов."""
+        text = self.call_ok("get_object_help", object_type="Справочник", object_name="Номенклатура", lang="uk")
+        self.assertTrue(text.startswith("# 📖 Справка: Справочник.Номенклатура [uk]\n_другие языки: ru_"), text)
+        h2 = re.findall(r"<h2>(.+?)</h2>", "\n".join(fixture_lines("Catalogs/Номенклатура/Ext/Help/uk.html")))
+        self.assertEqual(re.findall(r"^## (.+)$", text, re.M), h2)
+        self.assertIn("Довідник містить перелік товарів і послуг", text)
+        self.assertIn("Контрагенти [Справочник.Контрагенты]", text)  # посилання з uk-сторінки - той самий об'єкт
+        text = self.call_ok("get_object_help", object_type="Справочник", object_name="Номенклатура", lang="uk",
+                            section="Штрихкоди")
+        self.assertIn("## Штрихкоди\n\nНа закладці штрихкодів", text)
+        self.assertNotIn("## Порядок заповнення", text)
+        text = self.call_ok("get_object_help", object_type="Справочник", object_name="Номенклатура", lang="en")
+        self.assertIn("Справки на языке 'en' нет; языки: ru, uk", text)
+
+    def test_form_help(self):
+        """form_name (без урахування регістру) - довідка форми з позначкою «не в общем оглавлении»
+        (IncludeHelpInContents=false у метаданих форми); без form_name - сторінка об'єкта з переліком форм."""
         text = self.call_ok("get_object_help", object_type="Справочник", object_name="Номенклатура",
-                            form_name="ФормаЭлемента")
-        self.assertIn("У формы ФормаЭлемента нет справки", text)
+                            form_name="формаэлемента")
+        self.assertTrue(text.startswith("# 📖 Справка: Справочник.Номенклатура, форма ФормаЭлемента [ru]\n"
+                                        "_не в общем оглавлении_"), text)
+        self.assertIn("## Поле Артикул", text)
+        self.assertIn("При изменении артикула форма подсказывает", text)
+        self.assertNotIn("Справочник содержит перечень", text)
+        self.assertNotIn("Формы со своей справкой", text)
+        self.assertIn("<IncludeHelpInContents>false</IncludeHelpInContents>",
+                      "\n".join(fixture_lines("Catalogs/Номенклатура/Forms/ФормаЭлемента.xml")))
+        text = self.call_ok("get_object_help", object_type="Справочник", object_name="Номенклатура")
+        self.assertIn('Формы со своей справкой: ФормаЭлемента → get_object_help(..., form_name="<форма>")', text)
+        self.assertNotIn("При изменении артикула", text)
+
+    def test_form_help_errors(self):
+        """Форма без довідки - перелік форм з довідкою; мова, якої в довідки форми немає, - мови форми."""
+        text = self.call_ok("get_object_help", object_type="Справочник", object_name="Номенклатура",
+                            form_name="ФормаСписка")
+        self.assertIn("У формы ФормаСписка нет справки. Формы со справкой: ФормаЭлемента", text)
+        text = self.call_ok("get_object_help", object_type="Справочник", object_name="Номенклатура",
+                            form_name="ФормаЭлемента", lang="uk")
+        self.assertIn("Справки на языке 'uk' нет; языки: ru", text)
 
     def test_object_without_help(self):
         """Об'єкт без довідки / неіснуючий - зрозуміле повідомлення з підказкою."""
@@ -1074,11 +1185,29 @@ class SearchHelpTest(ToolTestCase):
         self.assertEqual(len(help_hits(text)), 1)
 
     def test_lang(self):
-        """lang=ru - знайдено; мова без довідки - «ничего не найдено (язык uk)»."""
+        """Без lang - основна мова (ru): українські слова знаходять лише російський розділ; lang=uk - українська
+        сторінка з її розділом; теми, якої в uk-довідці немає, - «нет, язык uk»; мова без довідки - «ничего»."""
+        text = self.call_ok("search_help", query="штрихкоди пакувань")
+        self.assertIn("язык ru", text)
+        self.assertEqual(help_hits(text)[0], ("Справочник.Номенклатура", "Штрихкоды"))
+        self.assertNotIn("пакувань із", text)
+        text = self.call_ok("search_help", query="штрихкоди пакувань", lang="uk")
+        self.assertIn("Справка: найдено объектов 1 по запросу 'штрихкоди пакувань', язык uk", text)
+        self.assertEqual(help_hits(text), [("Справочник.Номенклатура", "Штрихкоди")])
+        self.assertIn("На закладці штрихкодів перелічуються штрихкоди пакувань", text)
         text = self.call_ok("search_help", query="заказ покупателя", lang="ru")
         self.assertIn("Документ.ЗаказКлиента", [h[0] for h in help_hits(text)])
         text = self.call_ok("search_help", query="заказ покупателя", lang="uk")
-        self.assertIn("В справке по запросу 'заказ покупателя' ничего не найдено (язык uk)", text)
+        self.assertIn("фрагментов со словами запроса 'заказ покупателя' нет, язык uk", text)
+        self.assertNotIn("Документ.ЗаказКлиента", text)   # у ЗаказКлиента довідки uk немає
+        text = self.call_ok("search_help", query="заказ покупателя", lang="en")
+        self.assertIn("В справке по запросу 'заказ покупателя' ничего не найдено (язык en)", text)
+
+    def test_form_help_hit(self):
+        """Збіг у довідці форми - підпис «Тип.Имя, форма Ф» з розділом."""
+        text = self.call_ok("search_help", query="подсказка артикул уже есть у другого товара")
+        self.assertRegex(text, r"(?m)^1\. Справочник\.Номенклатура, форма ФормаЭлемента — Поле Артикул \(оценка")
+        self.assertIn("При изменении артикула форма подсказывает", text)
 
     def test_empty_query_rejected(self):
         """Порожній запит - зрозуміле повідомлення, а не довільні розділи."""

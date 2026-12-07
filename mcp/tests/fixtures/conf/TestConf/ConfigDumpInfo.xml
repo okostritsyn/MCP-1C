@@ -60,6 +60,7 @@
 		<Metadata name="InformationRegister.ЦеныНоменклатуры.Dimension.Номенклатура" id="74884208-5641-5212-8cd6-c9233b213dc6"/>
 		<Metadata name="InformationRegister.ЦеныНоменклатуры.Resource.Цена" id="1a101769-60cb-5d2e-b8be-1ddbf513b342"/>
 		<Metadata name="Language.Русский" id="1aa8ac04-6e04-5060-84af-8018ab68af40"/>
+		<Metadata name="Language.Украинский" id="cf4b511c-c01c-5945-94e8-d1a677c12520"/>
 		<Metadata name="Report.АнализПродаж" id="0c3bfd0c-a3e2-573d-8ca1-dab4cb61b7e1"/>
 		<Metadata name="Report.АнализПродаж.Template.ОсновнаяСхемаКомпоновкиДанных" id="d3de5c83-6b7f-5d23-bd0f-11a5b8e4f888"/>
 		<Metadata name="ScheduledJob.СинхронизацияОстатков" id="49431c8b-0d08-5cb6-a11b-3ad621ec1310"/>

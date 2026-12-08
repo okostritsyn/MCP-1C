@@ -433,79 +433,17 @@ def primary_of(client, o: Dict[str, Any]) -> str:
 
 
 def version_mark(client, o: Dict[str, Any]) -> str:
-    """Пометка в списках. Обычный случай (действует оригинал X, копии X_old устарели) - как раньше: у X пусто,
-    у копии « [копия X]». Иначе: « [действующая версия; другие: …]» у действующей копии (X3),
-    « [версия, вероятно устарела; действующая X3]» у вытесненного оригинала, « [версия; используются и другие]»."""
-    info = version_of(client, o)
-    copy = f" [копия {o['copy_of']}]" if o.get("copy_of") else ""
-    if not info:
-        return copy
-    others = [n for n in info["members"] if n != o["name"]]
-    status = info["status"]
-    if status == VERSION_ACTIVE:
-        return "" if not o.get("copy_of") else (
-            f" [действующая версия; другие: {', '.join(others[:3])}" + (" …" if len(others) > 3 else "") + "]")
-    if status == VERSION_USED:
-        return f" [версия; используются и другие: {', '.join(others[:3])}]"
-    if status == VERSION_STALE:
-        if o.get("copy_of") and info["active"] and info["active"].lower() == info["family"]:
-            return copy  # действует корень семейства - обычная копия
-        return " [версия, вероятно устарела" + (f"; действующая {info['active']}" if info["active"] else "") + "]"
-    return copy
-
-
-_STATUS_LABELS = {VERSION_ACTIVE: "✅ действующая", VERSION_USED: "• используется",
-                  VERSION_STALE: "⚠️ вероятно устарела", VERSION_UNKNOWN: "? не определено"}
-
-
-def _short_list(values: List[str], n: int = 5) -> str:
-    return ", ".join(values[:n]) + (f" … ещё {len(values) - n}" if len(values) > n else "")
+    """Пометка в списках - как до расчёта версий: « [копия X]» по имени (copy_of). Версии влияют только на порядок."""
+    return f" [копия {o['copy_of']}]" if o.get("copy_of") else ""
 
 
 def version_lines(client, o: Dict[str, Any]) -> List[str]:
-    """Блок «Версии» для get_sql_object_code: каждая версия - статус и основания, итог для этого объекта."""
+    """Строка «Версии» для get_sql_object_code: все версии семейства по порядку использования (versions().members),
+    без оценок - порядок и есть результат расчёта."""
     info = version_of(client, o)
     if not info:
         return []
-    ev = info["evidence"]
-    dated = any(e["modify_date"] for e in ev.values())
-    out = ["", f"**Версии** ({len(info['members'])}; имя с суффиксом - варианты одного объекта; действующая - по "
-               "вызовам из SQL и 1С и чтению результата" + (", при равенстве - по дате изменения" if dated else "")
-           + "):"]
-    for name in info["members"]:
-        e = ev[name]
-        parts = []
-        if e["callers_1c"]:
-            parts.append("из 1С: " + _short_list(e["callers_1c"]))
-        if e["sql_callers"]:
-            parts.append("из SQL: " + _short_list(e["sql_callers"]))
-        if e["consumers"]:
-            tables = list(dict.fromkeys(t for t, _ in e["consumers"]))
-            parts.append(f"результат ({', '.join(tables[:3])}) читают: "
-                         + _short_list(list(dict.fromkeys(r for _, r in e["consumers"]))))
-        if e["modify_date"]:
-            parts.append(f"изменена {e['modify_date']}")
-        if not (e["callers_1c"] or e["sql_callers"] or e["consumers"]):
-            parts.insert(0, "вызовов и чтения результата нет")
-        out.append(f"   {_STATUS_LABELS[e['status']]} {name}" + (" (этот объект)" if name == o["name"] else "")
-                   + ": " + "; ".join(parts))
-    active = info["active"]
-    if active and active != o["name"]:
-        out.append(f"⚠️ Это не действующая версия: действующая - {active}, get_sql_object_code(\"{active}\")")
-    elif active and info["reason"] == "date":
-        out.append("ℹ️ Действующая выбрана по дате изменения: использование версий одинаковое.")
-    elif not active:
-        out.append("ℹ️ Действующую версию по снимку не определить: "
-                   + ("используются несколько версий" if info["status"] == VERSION_USED
-                      or any(e["score"] for e in ev.values()) else "вызовов и чтения результата нет ни у одной")
-                   + (" - сверьте с заданиями SQL Agent (в снимок не входят)" if not dated
-                      else "") + ".")
-    if active:
-        newer = [n for n in info["members"] if n != active and ev[n]["modify_date"] and ev[active]["modify_date"]
-                 and str(ev[n]["modify_date"]) > str(ev[active]["modify_date"])]
-        if newer:
-            out.append(f"ℹ️ Позже действующей изменялась {', '.join(newer)} - проверьте, не замена ли это.")
-    return out
+    return ["Версии: " + ", ".join(n + (" (этот объект)" if n == o["name"] else "") for n in info["members"])]
 
 
 def users_of(client, name: str) -> List[Tuple[Dict[str, Any], str]]:

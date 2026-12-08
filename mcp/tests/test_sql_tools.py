@@ -167,19 +167,18 @@ class VersionsTest(unittest.TestCase):
         self.assertTrue(st.is_secondary(c, v1))
         self.assertFalse(st.is_secondary(c, v3))
         self.assertEqual(st.primary_of(c, v1), "ЭкспортСтатистикаУпаковки3")
-        self.assertIn("вероятно устарела; действующая ЭкспортСтатистикаУпаковки3", st.version_mark(c, v1))
-        self.assertTrue(st.version_mark(c, v3).startswith(" [действующая версия"))
+        # пометки - как до расчёта версий: только « [копия X]» по имени; версии влияют лишь на порядок
+        self.assertEqual(st.version_mark(c, v1), "")
+        self.assertEqual(st.version_mark(c, v3), " [копия ЭкспортСтатистикаУпаковки]")
 
     def test_format_object_versions_block(self):
         c = self.client(PACK, PACK_REFS)
         out = st.format_object(c, PACK[0], None, None, lambda name: [], lambda t, n: False)
-        self.assertIn("**Версии** (3;", out)
-        self.assertIn("✅ действующая ЭкспортСтатистикаУпаковки3: из 1С: Отчет.СтатистикаУпаковки3; результат "
-                      "(СтатистикаУпаковки3) читают: Обработка.КиоскОПроделанныхРаботах, Отчет.ОтчетПоМотивации", out)
-        self.assertIn("⚠️ вероятно устарела ЭкспортСтатистикаУпаковки (этот объект): из 1С: Отчет.СтатистикаУпаковки",
-                      out)
-        self.assertIn("⚠️ Это не действующая версия: действующая - ЭкспортСтатистикаУпаковки3", out)
-        self.assertNotIn("Копии:", out)
+        line = next(l for l in out.splitlines() if l.startswith("Версии: "))
+        self.assertTrue(line.startswith("Версии: ЭкспортСтатистикаУпаковки3, "), line)
+        self.assertIn("ЭкспортСтатистикаУпаковки (этот объект)", line)
+        for gone in ("⚠️", "✅", "ℹ️", "действующ", "устарела", "Копии:"):
+            self.assertNotIn(gone, out)
 
     def test_plain_copy_keeps_old_marks(self):
         """Обычная копия X_old без вызовов при вызываемом X: X действует, пометки - как раньше."""
@@ -207,8 +206,8 @@ class VersionsTest(unittest.TestCase):
         info = st.versions(c)["p"]
         self.assertEqual((info["active"], info["reason"]), ("P2", "date"))
         out = st.format_object(c, items[0], None, None, lambda name: [], lambda t, n: False)
-        self.assertIn("изменена 2025-05-05T10:00:00", out)
-        self.assertIn("действующая - P2", out)
+        self.assertIn("Версии: P2, P (этот объект)", out)
+        self.assertNotIn("действующ", out)
 
     def test_unknown_without_usage_and_dates(self):
         items = [proc("P"), proc("P2", "P")]
@@ -219,14 +218,16 @@ class VersionsTest(unittest.TestCase):
         self.assertTrue(st.is_secondary(c, items[1]))          # как раньше - копия по имени
         self.assertFalse(st.is_secondary(c, items[0]))
         out = st.format_object(c, items[0], None, None, lambda name: [], lambda t, n: False)
-        self.assertIn("Действующую версию по снимку не определить", out)
+        self.assertIn("Версии: P (этот объект), P2", out)
+        self.assertNotIn("Действующ", out)
 
     def test_newer_but_unused_is_flagged(self):
         items = [proc("P", modify_date="2023-01-01"), proc("P2", "P", modify_date="2025-01-01"),
                  proc("Caller", calls=["P"])]
         c = self.client(items)
         out = st.format_object(c, items[0], None, None, lambda name: [], lambda t, n: False)
-        self.assertIn("ℹ️ Позже действующей изменялась P2", out)
+        self.assertIn("Версии: P (этот объект), P2", out)      # используемая первой, несмотря на дату
+        self.assertNotIn("ℹ️", out)
 
     def test_search_text_groups_under_active(self):
         items = [dict(o, text=o["text"] + "\nselect Приведен") for o in PACK]

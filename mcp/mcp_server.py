@@ -6132,7 +6132,29 @@ async def health_check(request: Request) -> JSONResponse:
         })
 
 
+def _warmup() -> None:
+    """Прогрев ленивых кешей при старте (в фоне, сервер принимает запросы сразу): корпус кода 1С, лексический
+    индекс, граф вызовов, SQL-объекты и их версии - иначе их собирает первый запрос после перезапуска.
+    Ошибка одного шага (Qdrant ещё не готов, коллекции нет) не мешает остальным - кеш соберёт запрос, как раньше."""
+    steps = [("корпус кода 1С", _code_corpus), ("лексический индекс", _lex_index), ("граф вызовов", _call_graph),
+             ("копии объектов", _copies_index), ("SQL-объекты", lambda: sql_tools.objects(qdrant_client)),
+             ("версии SQL", lambda: sql_tools.versions(qdrant_client)), ("лексика SQL", _sql_lex_index)]
+    total = time.time()
+    for label, fn in steps:
+        t = time.time()
+        try:
+            fn()
+            logger.info("Прогрев: %s - %.1f с", label, time.time() - t)
+        except Exception as e:
+            logger.warning("Прогрев: %s не удался (%s) - соберётся первым запросом", label, e)
+    logger.info("Прогрев кешей завершён за %.1f с", time.time() - total)
+
+
 if __name__ == "__main__":
+    import os
+    if os.getenv("MCP_WARMUP", "1") != "0":
+        import threading
+        threading.Thread(target=_warmup, name="warmup", daemon=True).start()
     mcp.run(
         transport="streamable-http",
         host=SERVER_HOST,

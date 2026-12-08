@@ -39,6 +39,18 @@ in_sql/<Набор>/storage.json  ----------------------------------------------
 
 Нужны права на чтение и `VIEW DEFINITION`; без `-User` — Windows-аутентификация.
 
+**Даты объектов** (`_object_dates.tsv` в той же папке): скрипт пишет файл сам, для Generate Scripts — сохраните
+результат запроса (SSMS → Results to File или «Save Results As», разделитель — табуляция, `;` или `,`):
+
+```sql
+SELECT s.name AS [schema], o.name, o.type_desc AS type, o.create_date, o.modify_date
+FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id
+WHERE o.is_ms_shipped = 0 AND o.type IN ('P', 'V', 'FN', 'IF', 'TF', 'FS', 'FT', 'TR', 'U')
+```
+
+Без файла всё работает, но `modify_date` в снимке пуст. MCP по нему выбирает действующую из версий одного
+объекта (`X`, `X3`, `X_old`), когда использование версий (вызовы из SQL и 1С, чтение результата) одинаковое.
+
 ## 2. Разбор
 
 ```powershell
@@ -54,8 +66,9 @@ docker compose run --rm sql-loader python parse_sql.py in_sql/WMS --name WMS
   (insert/update/delete/merge/select into, в т.ч. `top (N)`, через псевдоним и через CTE — запись в таблицу,
   над которой построен CTE), внешние объекты (другие базы, linked server, `OPENQUERY`) с операцией
   (`external_ops`: read / insert / update / delete / merge / exec / function),
-  для представления — таблица и поля 1С (`_InfoRg345`, `_Fld346RRef → Товар`), копии
-  (`X_2024_01_01`, `X_22_10_2020`, `X_old`, `X_sleptsov`, `X_WMSN-696` при наличии `X`);
+  для представления — таблица и поля 1С (`_InfoRg345`, `_Fld346RRef → Товар`), копии — родство по имени
+  (`X2`, `X_2024_01_01`, `X_22_10_2020`, `X_old`, `X_sleptsov`, `X_WMSN-696` при наличии `X`; какая из версий
+  действующая, решает MCP по использованию и дате), `create_date` / `modify_date` из `_object_dates.tsv`;
 - таблицы и служебные объекты 1С, диаграммы SSMS отбрасываются;
 - результат — `out_sql/WMS/sql_structure.json` и `dump_report.txt` (статистика, внешние объекты, предупреждения).
 

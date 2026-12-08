@@ -3608,7 +3608,7 @@ def _sql_objects_hint(query: str) -> List[str]:
             return []
         hits = []
         for o, _, why in lexical_sql_search(query, None, 20):
-            if o.get("copy_of"):
+            if sql_tools.is_secondary(qdrant_client, o):
                 continue
             # Читаемые таблицы не в счёт: читают «счет», «задание» сотни процедур - это шум
             stems = sum(len(part.split(":", 1)[1].split(",")) for part in why.split(";")
@@ -4749,8 +4749,7 @@ def _sql_usage_section(name: str, extra: List[str] | None = None) -> List[str]:
     users = sql_tools.users_of(qdrant_client, name)
     out = ["", f"🗄️ В SQL ({sql_tools.snapshot_line(qdrant_client)}):"]
     if obj:
-        out.append(f"   {sql_tools.kind_label(obj)} {obj['name']}"
-                   + (f" [копия {obj['copy_of']}]" if obj.get("copy_of") else "")
+        out.append(f"   {sql_tools.kind_label(obj)} {obj['name']}" + sql_tools.version_mark(qdrant_client, obj)
                    + f" - текст: get_sql_object_code(\"{obj['name']}\")")
     elif re.match(r"^_[A-Za-z]+\d+", name):
         out.append(f"   {name} - таблица 1С (в снимок не входит, ищутся обращения к ней).")
@@ -4761,15 +4760,16 @@ def _sql_usage_section(name: str, extra: List[str] | None = None) -> List[str]:
         out.append(f"   ⚠️ Объекта «{name}» в снимке нет (другая база, удалён или переименован).")
     if users:
         out.append(f"   Обращаются из SQL ({len(users)}):")
-        out += sql_tools._format_users(users, name)
-        writers = [o["name"] for o, rel in users if rel == sql_tools.EXT_WRITE and not o.get("copy_of")]
+        out += sql_tools._format_users(users, name, client=qdrant_client)
+        writers = [o["name"] for o, rel in users
+                   if rel == sql_tools.EXT_WRITE and not sql_tools.is_secondary(qdrant_client, o)]
         if writers and not obj:
             out.append(f"   💡 Кто и когда запускает {writers[0]}: get_sql_object_code(\"{writers[0]}\") - «Кто использует»")
     for t in extra or []:
         t_users = sql_tools.users_of(qdrant_client, t)
         if t_users:
             out.append(f"   {t} - обращаются из SQL ({len(t_users)}):")
-            out += ["   " + line for line in sql_tools._format_users(t_users, t, limit=15)]
+            out += ["   " + line for line in sql_tools._format_users(t_users, t, limit=15, client=qdrant_client)]
     return out
 
 
@@ -4794,6 +4794,51 @@ def _sql_callers_1c(name: str) -> List[str]:
     return labels
 
 
+def _trie_pattern(words: List[str]) -> str:
+    """Альтернатива слов в виде префиксного дерева: (?:абв|абг) -> аб(?:в|г). Для сотен имён на корпусе
+    кода 1С (17 млн символов) - секунды вместо десятков секунд у плоской «a|b|c» (re перебирает её подряд)."""
+    trie: Dict[str, Any] = {}
+    for w in words:
+        node = trie
+        for ch in w:
+            node = node.setdefault(ch, {})
+        node[""] = {}
+
+    def build(node: Dict[str, Any]) -> str:
+        alts = [re.escape(ch) + build(child) for ch, child in sorted(node.items()) if ch]
+        if not alts:
+            return ""
+        body = alts[0] if len(alts) == 1 and "" not in node else "(?:" + "|".join(alts) + ")"
+        return body + ("?" if "" in node else "")
+    return build(trie)
+
+
+def _sql_refs_1c(names: List[str]) -> Dict[str, List[str]]:
+    """Какие объекты 1С упоминают имена SQL (версии процедур и таблицы, которые они пишут) - для
+    sql_tools.versions: {имя в нижнем регистре: ["Тип.Имя"]}. Один проход по корпусу кода одним шаблоном;
+    закомментированное (//, -- в тексте запроса) не в счёт. Копии объектов 1С по имени не отбрасываются:
+    Отчет.СтатистикаУпаковки3 - «копия» по имени, а на деле отчёт действующей процедуры."""
+    wanted = sorted({n.lower() for n in names if n})
+    if not wanted:
+        return {}
+    rx = re.compile(r"(?<!\w)(?:" + _trie_pattern(wanted) + r")(?!\w)")
+    found: Dict[str, List[str]] = {}
+    for (otype, oname, _mname, _first, text, _items) in _code_corpus()["entries"]:
+        label = f"{otype}.{oname}"
+        low = text.lower()
+        for m in rx.finditer(low):
+            prefix = low[low.rfind("\n", 0, m.start()) + 1:m.start()]
+            if prefix.lstrip().startswith("//") or "--" in prefix:
+                continue
+            labels = found.setdefault(m.group(), [])
+            if label not in labels:
+                labels.append(label)
+    return found
+
+
+sql_tools.set_refs_1c(_sql_refs_1c)
+
+
 def _object_exists(object_type: str, object_name: str) -> bool:
     return any(o.get("object_type") == object_type and o.get("object_name") == object_name
                for o in _name_index(COLLECTION_OBJECTS, ["object_type", "object_name"]))
@@ -4805,7 +4850,8 @@ def get_sql_object_code(name: str, start_line: int | None = None, end_line: int 
     Ответ: вид, база и дата снимка, параметры, описание (комментарий в начале), что объект вызывает, читает,
     изменяет (insert/update/delete/merge), внешние объекты (другие базы, linked server), кто его использует
     (код 1С и другие SQL-объекты), для представления - таблица и поля 1С, для таблицы - колонки и индексы,
-    копии (X_2024_01_01, X_old) и текст с номерами строк.
+    версии (X, X3, X_old, X_2024_01_01): какая действующая - по вызовам из SQL и 1С, чтению результата и дате
+    изменения - и текст с номерами строк.
     Таблица другой базы (linked server, база обмена) в снимок не входит - для неё ответ: полное имя и какие
     объекты снимка в неё пишут / читают (например, процедура выгрузки, которую запускает задание SQL Agent).
 
@@ -4831,9 +4877,10 @@ def get_sql_object_code(name: str, start_line: int | None = None, end_line: int 
                 return "\n".join(
                     [f"# 🗄️ «{name}» - объект другой базы, в снимок не входит ({sql_tools.snapshot_line(qdrant_client)})",
                      "Полное имя: " + ", ".join(where[:5]), "", f"**Обращаются из SQL ({len(users)}):**"]
-                    + sql_tools._format_users(users, name)
+                    + sql_tools._format_users(users, name, client=qdrant_client)
                     + ["", "💡 Текст обращающегося объекта: get_sql_object_code(\""
-                       + next((o["name"] for o, _ in users if not o.get("copy_of")), users[0][0]["name"])
+                       + next((o["name"] for o, _ in users if not sql_tools.is_secondary(qdrant_client, o)),
+                              users[0][0]["name"])
                        + "\"); обращения из 1С: find_sql_usage(\"" + name + "\")"])
             similar = sorted(o["name"] for o in sql_tools.objects(qdrant_client)["items"]
                              if sql_tools.object_name(name).lower() in o["name"].lower())[:20]
@@ -4921,7 +4968,7 @@ def lexical_sql_search(query: str, kind: str | None = None, limit: int = 20) -> 
                                     ("пишет: " + ", ".join(in_writes)) if in_writes else "",
                                     ("читает: " + ", ".join(in_reads)) if in_reads else "") if x)
         scored.append((o, score, why))
-    scored.sort(key=lambda x: (bool(x[0].get("copy_of")), -x[1], len(x[0]["name"])))
+    scored.sort(key=lambda x: (sql_tools.is_secondary(qdrant_client, x[0]), -x[1], len(x[0]["name"])))
     return scored[:limit]
 
 
@@ -4930,8 +4977,9 @@ def search_sql_objects(query: str, kind: Literal["procedure", "view", "function"
     """Поиск объектов SQL базы по имени и смыслу (описание, параметры, какие таблицы изменяет).
 
     Сначала совпадения имени (подстрока), затем вместе - слова запроса в имени объекта и в именах таблиц, которые он
-    пишет / читает (в том числе в других базах; «совпадение: …» в строке), и семантический поиск. Копии
-    (X_2024_01_01) помечены и идут после оригиналов.
+    пишет / читает (в том числе в других базах; «совпадение: …» в строке), и семантический поиск. Версии одного
+    объекта (X, X3, X_old, X_2024_01_01) помечены: действующая (по вызовам и чтению результата) - на месте,
+    устаревшие - после остальных; рядом с устаревшей - действующая версия, даже если запросу она не совпала.
 
     Args:
         query: часть имени или описание задачи ("резерв товара в адресе", "статистика сборки")
@@ -4946,8 +4994,9 @@ def search_sql_objects(query: str, kind: Literal["procedure", "view", "function"
         limit = max(1, min(int(limit or 10), 50))
         q = query.strip().lower()
         items = sql_tools.objects(qdrant_client)["items"]
+        secondary = lambda o: sql_tools.is_secondary(qdrant_client, o)  # noqa: E731
         by_name = [o for o in items if q and q in o["name"].lower() and (not kind or o.get("kind") == kind)]
-        by_name.sort(key=lambda o: (bool(o.get("copy_of")), len(o["name"])))
+        by_name.sort(key=lambda o: (secondary(o), len(o["name"])))
         found = by_name[:limit]
         seen = {o["name"] for o in found}
         sem_error = None
@@ -4974,13 +5023,26 @@ def search_sql_objects(query: str, kind: Literal["procedure", "view", "function"
             # Иначе представления с одним частым словом в имени, найденные и словами, и семантикой, вытесняют
             # процедуру, которая пишет нужную таблицу (ЭкспортСтатистики → СтатистикаСотрудников)
             strong = {o["name"]: score for o, score, matched in lexical if _strong_sql_match(o, matched)}
-            for entry in sorted(fused.values(), key=lambda x: (bool(x["o"].get("copy_of")),
+            for entry in sorted(fused.values(), key=lambda x: (secondary(x["o"]),
                                                               x["o"]["name"] not in strong,
                                                               -strong.get(x["o"]["name"], 0), -x["rrf"])):
                 o = entry["o"]
                 if o["name"] not in seen and len(found) < limit:
                     found.append(o)
                     seen.add(o["name"])
+        # Устаревшая версия в выдаче, а действующей нет (она хуже совпала с запросом: ЭкспортСтатистикаУпаковки3
+        # уходила за limit) - действующую ставим сразу после устаревшей
+        with_active = []
+        for o in found:
+            with_active.append(o)
+            info = sql_tools.version_of(qdrant_client, o)
+            if info and info["status"] == sql_tools.VERSION_STALE and info["active"] \
+                    and info["active"] not in seen:
+                active = sql_tools.find(qdrant_client, info["active"])
+                if active and (not kind or active.get("kind") == kind):
+                    with_active.append(active)
+                    seen.add(active["name"])
+        found = with_active
         if not found and sem_error:
             return f"SQL-объектов с «{query}» в имени нет.\n{sem_error}"
         if not found:
@@ -4989,9 +5051,7 @@ def search_sql_objects(query: str, kind: Literal["procedure", "view", "function"
         if sem_error:
             out += [sem_error, ""]
         for o in found:
-            line = f"- {sql_tools.kind_label(o)} **{o['name']}**"
-            if o.get("copy_of"):
-                line += f" [копия {o['copy_of']}]"
+            line = f"- {sql_tools.kind_label(o)} **{o['name']}**" + sql_tools.version_mark(qdrant_client, o)
             if o.get("writes"):
                 line += f"; изменяет: {', '.join(o['writes'][:6])}"
             ext_writes = [n for n, ops in (o.get("external_ops") or {}).items()

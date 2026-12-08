@@ -7,6 +7,7 @@
 Вход - скрипты SSMS «Generate Scripts → один файл на объект» или export_sql_modules.ps1 (UTF-16/UTF-8,
 подпапки читаются рекурсивно). Вид объекта берётся из текста CREATE, имя файла не важно.
 Таблицы и служебные объекты 1С (_InfoRg…, Config…), диаграммы SSMS пропускаются.
+_object_dates.tsv в папке (export_sql_modules.ps1 или запрос к sys.objects) - даты создания и изменения объектов.
 Результат: <out-root>/<name>/sql_structure.json и dump_report.txt.
 """
 import argparse
@@ -14,7 +15,7 @@ import os
 import sys
 from pathlib import Path
 
-from parsers.sql_structure import finalize, validate, write_output
+from parsers.sql_structure import apply_object_dates, finalize, read_object_dates, validate, write_output
 from parsers.sql_text import parse_object, read_script, script_meta
 
 
@@ -67,6 +68,9 @@ def main() -> int:
         print(f"❌ Папка не найдена: {folder}")
         return 1
     objects, warnings, meta = parse_folder(folder)
+    dates = read_object_dates(folder)
+    if dates:
+        apply_object_dates(objects, dates)
     source = {"mode": "scripts", "database": args.database or meta.get("database") or args.name,
               "snapshot_date": args.snapshot_date or meta.get("script_date")}
     if not source["snapshot_date"]:

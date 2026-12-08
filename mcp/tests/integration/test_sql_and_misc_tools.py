@@ -307,12 +307,16 @@ class GetSqlObjectCodeTest(unittest.TestCase):
         self.assertTrue(text.startswith("❌ start_line=50 за концом текста: в dbo.usp_UpdateStock 12 строк"), text)
 
     def test_copies(self):
-        """Копія X_old: у оригіналу - «Копии», у копії - попередження, у представлення - «+ копий»."""
+        """Версії X / X_old: діюча - та, що викликається з 1С; у копії - попередження з діючою; у представлення -
+        «+ копий»."""
         text = call("get_sql_object_code", name="usp_RecalcPrices")
-        self.assertIn("Копии: usp_RecalcPrices_old", text)
+        self.assertIn("**Версии** (2;", text)
+        self.assertIn("✅ действующая usp_RecalcPrices (этот объект): из 1С: ОбщийМодуль.РаботаСSQL", text)
+        self.assertIn("⚠️ вероятно устарела usp_RecalcPrices_old: вызовов и чтения результата нет", text)
         self.assertIn("из 1С (1): ОбщийМодуль.РаботаСSQL.Модуль.ПересчитатьЦеныSQL", text)
         text = call("get_sql_object_code", name="usp_RecalcPrices_old")
-        self.assertIn("⚠️ Копия usp_RecalcPrices (имя с суффиксом)", text)
+        self.assertIn("⚠️ Это не действующая версия: действующая - usp_RecalcPrices, "
+                      "get_sql_object_code(\"usp_RecalcPrices\")", text)
         self.assertIn("вызывающих в 1С и в SQL-объектах снимка нет", text)
         text = call("get_sql_object_code", name="РегистрСведений_ЦеныНоменклатуры")
         self.assertIn("читает (2): usp_RecalcPrices (+ копий: 1)", text)

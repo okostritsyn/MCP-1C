@@ -17,6 +17,7 @@ KIND_LABELS = {"procedure": "процедура", "view": "представле�
                "table": "таблица"}
 SUBKIND_LABELS = {"scalar": "скалярная", "inline": "табличная (inline)", "table": "табличная", "clr": "CLR"}
 MAX_TEXT_LINES = 600
+COUNT_CHECK_SEC = 5      # objects(): как часто сверять число точек коллекции с Qdrant
 MAP_MIN_LINES = 200     # get_sql_object_code: карта текста (строки → операции) для текстов длиннее
 MAP_MAX_ENTRIES = 80
 
@@ -141,12 +142,19 @@ def enabled(client) -> bool:
 
 
 def objects(client) -> Dict[str, Any]:
-    """Все объекты снимка (с текстами) и индексы по имени; кеш до изменения числа точек / NAME_INDEX_TTL."""
+    """Все объекты снимка (с текстами) и индексы по имени; кеш до изменения числа точек / NAME_INDEX_TTL.
+    Число точек спрашивается у Qdrant не чаще раза в COUNT_CHECK_SEC: в одном ответе objects() зовут сотни раз
+    (is_secondary при сортировке выдачи), и каждый запрос к Qdrant - десятки миллисекунд."""
+    now = time.time()
+    if _cache.get("items") is not None and now - _cache.get("checked", 0) < COUNT_CHECK_SEC \
+            and now - _cache.get("time", 0) < NAME_INDEX_TTL:
+        return _cache
     try:
         count = client.get_collection(COLLECTION_SQL).points_count
     except Exception:
         return {"items": [], "by_name": {}, "source": {}, "users": {}, "user_prefixes": []}
     if _cache.get("count") == count and time.time() - _cache.get("time", 0) < NAME_INDEX_TTL:
+        _cache["checked"] = now
         return _cache
     items, offset = [], None
     while True:
@@ -183,7 +191,7 @@ def objects(client) -> Dict[str, Any]:
                 for key in {ref.lower(), short}:
                     users.setdefault(key, []).append((o, rel))
     _cache.clear()
-    _cache.update({"count": count, "time": time.time(), "items": items, "by_name": by_name, "source": source,
+    _cache.update({"count": count, "time": time.time(), "checked": time.time(), "items": items, "by_name": by_name, "source": source,
                    "users": users, "user_prefixes": prefixes})
     return _cache
 
@@ -252,12 +260,264 @@ def copies_of(client, name: str) -> List[str]:
     return sorted(o["name"] for o in objects(client)["items"] if (o.get("copy_of") or "").lower() == name.lower())
 
 
+# ------------------------------------------------------------------ версии (X, X2, X3, X_old, X_2024_01_01)
+# copy_of (sql_loader) - только родство по имени: «X + суффикс». Какая из версий действующая, имя не говорит:
+# ЭкспортСтатистикаУпаковки3 - замена ЭкспортСтатистикаУпаковки, а не её копия. Действующую определяет
+# versions() по использованию: вызовы из SQL и 1С и чтение результата (таблиц, которые пишет только эта
+# версия семейства); при равенстве - по дате изменения на сервере (modify_date, если есть в снимке).
+VERSION_ACTIVE, VERSION_USED, VERSION_STALE, VERSION_UNKNOWN = "active", "used", "stale", "unknown"
+_READ_RELS =("читает", "читает (внешняя база)")
+
+# Обращения к именам из кода 1С: {имя в нижнем регистре: ["Тип.Имя" объектов 1С]}. Задаёт mcp_server
+# (set_refs_1c) - корпус кода 1С живёт там; без него версии определяются только по SQL.
+_refs_1c: Callable[[List[str]], Dict[str, List[str]]] = lambda names: {}
+
+
+def set_refs_1c(fn: Callable[[List[str]], Dict[str, List[str]]]) -> None:
+    global _refs_1c
+    _refs_1c = fn
+
+
+def _version_families(items: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    """{корень в нижнем регистре: [объекты семейства]} - корень и все объекты с copy_of, ведущим к нему."""
+    by_lower = {}
+    for o in items:
+        by_lower.setdefault((o.get("kind"), o["name"].lower()), o)
+    families: Dict[Tuple[Any, str], List[Dict[str, Any]]] = {}
+    for o in items:
+        if not o.get("copy_of"):
+            continue
+        root, seen = o["copy_of"], set()
+        while True:  # цепочка X_2022_old -> X_2022 -> X
+            parent = by_lower.get((o.get("kind"), root.lower()))
+            if not parent or not parent.get("copy_of") or root.lower() in seen:
+                break
+            seen.add(root.lower())
+            root = parent["copy_of"]
+        families.setdefault((o.get("kind"), root.lower()), []).append(o)
+    result = {}
+    for key, members in families.items():
+        root = by_lower.get(key)
+        if root is not None:
+            members.insert(0, root)
+        result[key[1]] = members
+    return result
+
+
+def _outputs(o: Dict[str, Any]) -> set:
+    """Таблицы-результат: что объект пишет, кроме таблиц объектов 1С (Документ_X, РегистрСведений_X, _InfoRg -
+    их читают сотни объектов по своим причинам, это не потребители версии) и временных (#T)."""
+    outs = {object_name(w) for w in o.get("writes") or []}
+    outs |= {object_name(ref) for ref, ops in (o.get("external_ops") or {}).items()
+             if set(ops or []) & _WRITE_OP_NAMES}
+    return {x for x in outs if x and not x.endswith("*") and not x.startswith(("#", "_", "@"))
+            and not x.startswith(tuple(p + "_" for p in SQL_KIND_PREFIXES))}
+
+
+def versions(client) -> Dict[str, Dict[str, Any]]:
+    """Семейства версий: {имя объекта в нижнем регистре: {family, members, active, status, reason, evidence}}.
+
+    evidence[имя] - {sql_callers, callers_1c, consumers [(таблица, кто читает)], outputs, modify_date, score}.
+    score - сколько разных объектов использует версию: вызывают (SQL, 1С) или читают её результат (таблицы,
+    которые в семействе пишет только она; свои вызывающие не в счёт - отчёт читает таблицу своей процедуры).
+    Действующая (active) - единственная лучшая по key = (прямых вызывающих, читателей результата): сначала
+    вызовы, чтение - при равенстве; при полном равенстве - с самой поздней modify_date.
+    Остальные: used - тоже используется (действующую не выбрать), stale - вероятно устарела,
+    unknown - ни использования, ни дат. Кеш - вместе с objects()."""
+    data = objects(client)
+    cached = data.get("versions")
+    if cached is not None:
+        return cached
+    families = _version_families(data.get("items") or [])
+    result: Dict[str, Dict[str, Any]] = {}
+    if not families:
+        data["versions"] = result
+        return result
+
+    outputs: Dict[str, List[str]] = {}
+    for members in families.values():
+        own = {m["name"].lower() for m in members}
+        per = {m["name"]: _outputs(m) for m in members}
+        written: Dict[str, int] = {}
+        for outs in per.values():
+            for x in {x.lower() for x in outs}:
+                written[x] = written.get(x, 0) + 1
+        for m in members:
+            outputs[m["name"]] = sorted(x for x in per[m["name"]] if written[x.lower()] == 1 and x.lower() not in own)
+    names = [m["name"] for ms in families.values() for m in ms] + [t for ts in outputs.values() for t in ts]
+    try:
+        refs = _refs_1c(names) or {}
+    except Exception:
+        refs = {}
+    for root, members in families.items():
+        own = {m["name"].lower() for m in members}
+        evidence: Dict[str, Dict[str, Any]] = {}
+        for m in members:
+            sql_callers = sorted({u["name"] for u, _ in _users_in(data, m["name"])
+                                  if u["name"].lower() not in own and not u.get("copy_of")}, key=str.lower)
+            callers_1c = list(dict.fromkeys(refs.get(m["name"].lower(), [])))
+            consumers: List[Tuple[str, str]] = []
+            for t in outputs[m["name"]]:
+                readers = [u["name"] for u, rel in _users_in(data, t)
+                           if rel in _READ_RELS and u["name"].lower() not in own and not u.get("copy_of")]
+                readers += [x for x in refs.get(t.lower(), []) if x not in callers_1c]
+                consumers += [(t, r) for r in dict.fromkeys(readers) if (t, r) not in consumers]
+            callers = set(sql_callers) | set(callers_1c)
+            readers = {r for _, r in consumers} - callers
+            evidence[m["name"]] = {"sql_callers": sql_callers, "callers_1c": callers_1c, "consumers": consumers,
+                                   "outputs": outputs[m["name"]], "modify_date": m.get("modify_date"),
+                                   "score": len(callers) + len(readers),
+                                   # прямой вызов весомее чтения результата: таблицу с общим именем
+                                   # (РасходныеНакладные) читают и без этой версии
+                                   "key": (len(callers), len(readers))}
+        top = max(e["key"] for e in evidence.values())
+        leaders = [m["name"] for m in members if evidence[m["name"]]["key"] == top]
+        top = sum(top)
+        active, reason = None, ""
+        if top > 0 and len(leaders) == 1:
+            active, reason = leaders[0], "usage"
+        else:
+            dates = {n: str(evidence[n]["modify_date"]) for n in leaders if evidence[n]["modify_date"]}
+            if len(dates) == len(leaders) and len(set(dates.values())) == len(dates):
+                active, reason = max(dates, key=dates.get), "date"
+        for m in members:
+            n = m["name"]
+            if n == active:
+                status = VERSION_ACTIVE
+            elif active:
+                status = VERSION_STALE
+            elif evidence[n]["score"] > 0:
+                status = VERSION_USED
+            else:
+                status = VERSION_STALE if top > 0 else VERSION_UNKNOWN
+            evidence[n]["status"] = status
+        rank = {VERSION_ACTIVE: 0, VERSION_USED: 1, VERSION_STALE: 2, VERSION_UNKNOWN: 2}
+        # Порядок: статус, использование, позже изменённые, имя (сортировки устойчивые - от младшего ключа)
+        order = sorted((m["name"] for m in members), key=str.lower)
+        order.sort(key=lambda n: str(evidence[n]["modify_date"] or ""), reverse=True)
+        order.sort(key=lambda n: (rank[evidence[n]["status"]], tuple(-x for x in evidence[n]["key"])))
+        family = {"family": root, "members": order, "active": active, "reason": reason, "evidence": evidence}
+        for m in members:
+            result[m["name"].lower()] = {**family, "status": evidence[m["name"]]["status"]}
+    data["versions"] = result
+    return result
+
+
+def version_of(client, o: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Сведения о семействе версий объекта или None (у объекта нет версий)."""
+    if not o or not o.get("name"):
+        return None
+    try:
+        return versions(client).get(o["name"].lower())
+    except Exception:
+        return None
+
+
+def is_secondary(client, o: Dict[str, Any]) -> bool:
+    """Не основная версия: вероятно устарела, а без сведений об использовании - копия по имени (как раньше).
+    Такие объекты идут в выдаче после остальных и сворачиваются к основной версии."""
+    info = version_of(client, o)
+    if not info:
+        return bool(o.get("copy_of"))
+    if info["status"] == VERSION_UNKNOWN:
+        return bool(o.get("copy_of"))
+    return info["status"] == VERSION_STALE
+
+
+def primary_of(client, o: Dict[str, Any]) -> str:
+    """Имя основной версии, к которой сворачивается o: действующая, иначе корень семейства (copy_of)."""
+    info = version_of(client, o)
+    if info and info["active"]:
+        return info["active"]
+    return o.get("copy_of") or o["name"]
+
+
+def version_mark(client, o: Dict[str, Any]) -> str:
+    """Пометка в списках. Обычный случай (действует оригинал X, копии X_old устарели) - как раньше: у X пусто,
+    у копии « [копия X]». Иначе: « [действующая версия; другие: …]» у действующей копии (X3),
+    « [версия, вероятно устарела; действующая X3]» у вытесненного оригинала, « [версия; используются и другие]»."""
+    info = version_of(client, o)
+    copy = f" [копия {o['copy_of']}]" if o.get("copy_of") else ""
+    if not info:
+        return copy
+    others = [n for n in info["members"] if n != o["name"]]
+    status = info["status"]
+    if status == VERSION_ACTIVE:
+        return "" if not o.get("copy_of") else (
+            f" [действующая версия; другие: {', '.join(others[:3])}" + (" …" if len(others) > 3 else "") + "]")
+    if status == VERSION_USED:
+        return f" [версия; используются и другие: {', '.join(others[:3])}]"
+    if status == VERSION_STALE:
+        if o.get("copy_of") and info["active"] and info["active"].lower() == info["family"]:
+            return copy  # действует корень семейства - обычная копия
+        return " [версия, вероятно устарела" + (f"; действующая {info['active']}" if info["active"] else "") + "]"
+    return copy
+
+
+_STATUS_LABELS = {VERSION_ACTIVE: "✅ действующая", VERSION_USED: "• используется",
+                  VERSION_STALE: "⚠️ вероятно устарела", VERSION_UNKNOWN: "? не определено"}
+
+
+def _short_list(values: List[str], n: int = 5) -> str:
+    return ", ".join(values[:n]) + (f" … ещё {len(values) - n}" if len(values) > n else "")
+
+
+def version_lines(client, o: Dict[str, Any]) -> List[str]:
+    """Блок «Версии» для get_sql_object_code: каждая версия - статус и основания, итог для этого объекта."""
+    info = version_of(client, o)
+    if not info:
+        return []
+    ev = info["evidence"]
+    dated = any(e["modify_date"] for e in ev.values())
+    out = ["", f"**Версии** ({len(info['members'])}; имя с суффиксом - варианты одного объекта; действующая - по "
+               "вызовам из SQL и 1С и чтению результата" + (", при равенстве - по дате изменения" if dated else "")
+           + "):"]
+    for name in info["members"]:
+        e = ev[name]
+        parts = []
+        if e["callers_1c"]:
+            parts.append("из 1С: " + _short_list(e["callers_1c"]))
+        if e["sql_callers"]:
+            parts.append("из SQL: " + _short_list(e["sql_callers"]))
+        if e["consumers"]:
+            tables = list(dict.fromkeys(t for t, _ in e["consumers"]))
+            parts.append(f"результат ({', '.join(tables[:3])}) читают: "
+                         + _short_list(list(dict.fromkeys(r for _, r in e["consumers"]))))
+        if e["modify_date"]:
+            parts.append(f"изменена {e['modify_date']}")
+        if not (e["callers_1c"] or e["sql_callers"] or e["consumers"]):
+            parts.insert(0, "вызовов и чтения результата нет")
+        out.append(f"   {_STATUS_LABELS[e['status']]} {name}" + (" (этот объект)" if name == o["name"] else "")
+                   + ": " + "; ".join(parts))
+    active = info["active"]
+    if active and active != o["name"]:
+        out.append(f"⚠️ Это не действующая версия: действующая - {active}, get_sql_object_code(\"{active}\")")
+    elif active and info["reason"] == "date":
+        out.append("ℹ️ Действующая выбрана по дате изменения: использование версий одинаковое.")
+    elif not active:
+        out.append("ℹ️ Действующую версию по снимку не определить: "
+                   + ("используются несколько версий" if info["status"] == VERSION_USED
+                      or any(e["score"] for e in ev.values()) else "вызовов и чтения результата нет ни у одной")
+                   + (" - сверьте с заданиями SQL Agent (в снимок не входят)" if not dated
+                      else "") + ".")
+    if active:
+        newer = [n for n in info["members"] if n != active and ev[n]["modify_date"] and ev[active]["modify_date"]
+                 and str(ev[n]["modify_date"]) > str(ev[active]["modify_date"])]
+        if newer:
+            out.append(f"ℹ️ Позже действующей изменялась {', '.join(newer)} - проверьте, не замена ли это.")
+    return out
+
+
 def users_of(client, name: str) -> List[Tuple[Dict[str, Any], str]]:
     """SQL-объекты, которые обращаются к name: [(объект, отношение)]. Объекты других баз находятся и по
     полному имени (База.Схема.Имя), и по последней части, и по шаблону имени с «*» у обращающегося."""
-    data = objects(client)
+    return _users_in(objects(client), name)
+
+
+def _users_in(data: Dict[str, Any], name: str) -> List[Tuple[Dict[str, Any], str]]:
+    """users_of по уже полученным objects() - без запроса числа точек к Qdrant на каждое имя."""
     full, short = name.lower(), object_name(name).lower()
-    found = list(data["users"].get(full, []))
+    found = list((data.get("users") or {}).get(full, []))
     # Объект есть в снимке - одноимённая таблица другой базы (Документ_Счет в базе-копии) - это другой объект:
     # по короткому имени и по шаблону с «*» обращения к другим базам не подмешиваются (по полному - да)
     local = bool(data["by_name"].get(short))
@@ -287,17 +547,20 @@ def external_location(users: List[Tuple[Dict[str, Any], str]], target: str) -> L
     return refs
 
 
-def _format_users(users: List[Tuple[Dict[str, Any], str]], target: str, limit: int = 30) -> List[str]:
-    """Пользователи объекта по отношениям; копии (X_2024_01_01 при наличии X) свёрнуты в счётчик."""
+def _format_users(users: List[Tuple[Dict[str, Any], str]], target: str, limit: int = 30,
+                  client=None) -> List[str]:
+    """Пользователи объекта по отношениям; неосновные версии (X_2024_01_01 при наличии X, устаревшая X при
+    действующей X3) свёрнуты в счётчик «+ копий». Без client - по copy_of."""
     out = []
     by_rel: Dict[str, List[Dict[str, Any]]] = {}
     for o, rel in users:
         by_rel.setdefault(rel, []).append(o)
+    secondary = (lambda o: is_secondary(client, o)) if client is not None else (lambda o: bool(o.get("copy_of")))
     for rel in ("изменяет", "вызывает", "функция", "читает", "триггер") + EXTERNAL_RELS:
         objs = by_rel.get(rel)
         if not objs:
             continue
-        originals = [o for o in objs if not o.get("copy_of")]
+        originals = [o for o in objs if not secondary(o)]
         copies = len(objs) - len(originals)
         items = []
         for o in originals[:limit]:
@@ -494,11 +757,7 @@ def format_object(client, o: Dict[str, Any], start_line: Optional[int], end_line
            f"База: {o.get('database') or src.get('database', '?')}, снимок {o.get('snapshot_date') or src.get('snapshot_date', '?')}"
            + (f", изменено на сервере {o['modify_date']}" if o.get("modify_date") else "")
            + (f", файл {o['file']}" if o.get("file") else "")]
-    if o.get("copy_of"):
-        out.append(f"⚠️ Копия {o['copy_of']} (имя с суффиксом) - сверьте, какая версия вызывается.")
-    copies = copies_of(client, o["name"])
-    if copies:
-        out.append(f"Копии: {', '.join(copies)}")
+    out += version_lines(client, o)
     if o.get("comment"):
         out += ["", "**Описание:** " + o["comment"].replace("\n", " ")[:600]]
     if o.get("params"):
@@ -551,7 +810,7 @@ def format_object(client, o: Dict[str, Any], start_line: Optional[int], end_line
             out.append(f"   из 1С ({len(callers)}): " + ", ".join(callers[:30])
                        + (f" … ещё {len(callers) - 30}" if len(callers) > 30 else "")
                        + "  (подробно: find_sql_usage)")
-        out += _format_users(users, o["name"])
+        out += _format_users(users, o["name"], client=client)
     elif o["kind"] == "procedure":
         # Ни 1С, ни SQL-объекты снимка процедуру не вызывают: задания SQL Agent в снимок не входят
         hint = ["", "**Кто использует:** вызывающих в 1С и в SQL-объектах снимка нет - вероятно, запускается "
@@ -605,10 +864,11 @@ def search_text(client, pattern: "re.Pattern", limit: int, context: int = 0, nam
                 exclude_copies: bool = False) -> Tuple[List[str], int, int]:
     """Строки текстов SQL-объектов по шаблону: (строки ответа, всего совпадений, объектов).
 
-    Разбивка «объект - число строк» - всегда по всем объектам с совпадениями (копии свёрнуты к оригиналу).
-    Строки кода (не больше limit) делятся между объектами: сначала оригиналы, поровну, затем копии - чтобы
-    один объект с копиями не занял весь limit. names - только объекты с этими именами ("X" или префикс "X*");
-    exclude_copies - копии (X_2024_01_01 при наличии X) не ищутся вовсе."""
+    Разбивка «объект - число строк» - всегда по всем объектам с совпадениями (неосновные версии свёрнуты к
+    основной: is_secondary / primary_of). Строки кода (не больше limit) делятся между объектами: сначала
+    основные, поровну, затем остальные версии - чтобы один объект с копиями не занял весь limit.
+    names - только объекты с этими именами ("X" или префикс "X*");
+    exclude_copies - неосновные версии (X_2024_01_01 при наличии X) не ищутся вовсе."""
     hits_by_obj: List[Tuple[Dict[str, Any], List[str], List[int]]] = []
     skipped_copies = 0
     for o in sorted(objects(client)["items"], key=lambda x: (x.get("kind", ""), x["name"].lower())):
@@ -618,7 +878,7 @@ def search_text(client, pattern: "re.Pattern", limit: int, context: int = 0, nam
         hits = [i for i, l in enumerate(lines) if pattern.search(l)]
         if not hits:
             continue
-        if exclude_copies and o.get("copy_of"):
+        if exclude_copies and is_secondary(client, o):
             skipped_copies += len(hits)
             continue
         hits_by_obj.append((o, lines, hits))
@@ -626,8 +886,8 @@ def search_text(client, pattern: "re.Pattern", limit: int, context: int = 0, nam
     if not hits_by_obj:
         return [], 0, 0
 
-    originals = [x for x in hits_by_obj if not x[0].get("copy_of")]
-    copies = [x for x in hits_by_obj if x[0].get("copy_of")]
+    originals = [x for x in hits_by_obj if not is_secondary(client, x[0])]
+    copies = [x for x in hits_by_obj if is_secondary(client, x[0])]
     # Квота строк: поровну между оригиналами (не меньше 2), остаток - по порядку, копии - в последнюю очередь
     quota: Dict[str, int] = {}
     budget = limit
@@ -648,7 +908,7 @@ def search_text(client, pattern: "re.Pattern", limit: int, context: int = 0, nam
     # Разбивка по объектам: оригинал и его копии - одной строкой
     copies_by_orig: Dict[str, List[Tuple[Dict[str, Any], List[int]]]] = {}
     for o, _, hits in copies:
-        copies_by_orig.setdefault(o["copy_of"].lower(), []).append((o, hits))
+        copies_by_orig.setdefault(primary_of(client, o).lower(), []).append((o, hits))
     out = [f"Объекты ({len(hits_by_obj)}" + (f", из них копий {len(copies)}" if copies else "") + "):"]
     listed_orig = set()
     for o, _, hits in originals:
@@ -662,7 +922,7 @@ def search_text(client, pattern: "re.Pattern", limit: int, context: int = 0, nam
         if orig in listed_orig:
             continue
         for c, h in cps:
-            out.append(f"   {c['name']} ({kind_label(c)}, копия {c['copy_of']}) - {len(h)}")
+            out.append(f"   {c['name']} ({kind_label(c)}){version_mark(client, c)} - {len(h)}")
     if skipped_copies:
         out.append(f"   копии объектов пропущены: {skipped_copies} строк")
     out.append("")
@@ -671,7 +931,7 @@ def search_text(client, pattern: "re.Pattern", limit: int, context: int = 0, nam
         q = quota.get(o["name"], 0)
         if not q:
             continue
-        out.append(f"🗄️ {kind_label(o)} {o['name']}" + (f" [копия {o['copy_of']}]" if o.get("copy_of") else ""))
+        out.append(f"🗄️ {kind_label(o)} {o['name']}{version_mark(client, o)}")
         # Закомментированные строки (--) - в последнюю очередь: в квоту сначала попадает рабочий код
         code_hits = [i for i in hits if not lines[i].lstrip().startswith("--")]
         picked = sorted((code_hits + [i for i in hits if i not in code_hits])[:q])

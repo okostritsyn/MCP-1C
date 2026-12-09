@@ -876,9 +876,9 @@ def format_object(client, o: Dict[str, Any], start_line: Optional[int], end_line
         rest = f"ещё {total - 1 - hi_i}: get_sql_object_code(\"{o['name']}\", start_line={nums[hi_i + 1]})"
         if start_line or end_line:
             # Агент сам задал диапазон - это не потеря текста (9.4)
-            out.append(f"ℹ️ показаны строки {lo}-{hi} из {total}, далее {rest}")
+            out.append(f"ℹ️ показаны строки {lo}-{hi} из {last}, далее {rest}")
         else:
-            out.append(f"⚠️ обрезано: показаны строки {lo}-{hi} из {total}, {rest}")
+            out.append(f"⚠️ обрезано: показаны строки {lo}-{hi} из {last}, {rest}")
     return "\n".join(out)
 
 

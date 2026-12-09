@@ -627,7 +627,7 @@ class SearchCodeTextTest(_Base):
         """scope=sql: лише SQL; object_name - ім'я SQL-об'єкта; object_type/offset для SQL - примітки."""
         text = self.run_tool("search_code_text", text="usp_UpdateStock", scope="sql", object_name="usp_UpdateStock")
         self.assertIn("🗄️ SQL-объекты базы в «usp_UpdateStock»: 1 строк в 1 объектах", text)
-        self.assertIn("  >2: CREATE PROCEDURE [dbo].[usp_UpdateStock]", text)
+        self.assertIn("  >9: CREATE PROCEDURE [dbo].[usp_UpdateStock]", text)
         self.assertNotIn("📄 ", text)               # без блоку 1С
         self.assertNotIn("usp_SyncStock", text)
 

@@ -97,7 +97,7 @@ class LineNumbersTest(unittest.TestCase):
         out = self.fmt(start=10, end=12)
         self.assertEqual(self.numbers(out), [10, 12])
         self.assertIn("## Текст (строки 10-12 из 13)", out)
-        self.assertIn('далее ещё 1: get_sql_object_code("Q", start_line=13)', out)
+        self.assertIn('ℹ️ показаны строки 10-12 из 13, далее ещё 1: get_sql_object_code("Q", start_line=13)', out)
 
     def test_start_in_header(self):
         self.assertEqual(self.numbers(self.fmt(start=1, end=9)), [8, 9])

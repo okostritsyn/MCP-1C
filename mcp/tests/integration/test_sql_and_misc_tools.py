@@ -264,11 +264,21 @@ class GetSqlObjectCodeTest(unittest.TestCase):
         self.assertEqual(section(text, "Изменяет"), "")  # сама нічого не пише
         self.assertIn("из 1С (1): ОбщийМодуль.РаботаСSQL.Модуль.ОбновитьОстаткиВSQL", text)
         self.assertIn("вызывает (1): usp_SyncStock", text)
-        self.assertIn("## Текст (строки 1-12 из 12)", text)
+        self.assertIn("## Текст (строки 8-19 из 19)", text)   # номери файлу: шапка SSMS - рядки 1-7
         lines = code_lines(text)
-        self.assertEqual(sorted(lines), list(range(1, 13)))
-        self.assertEqual(lines[2], "CREATE PROCEDURE [dbo].[usp_UpdateStock]")
-        self.assertEqual(lines[11].strip(), "EXEC dbo.usp_WriteMovement @ItemCode, @Warehouse, @Qty;")
+        self.assertEqual(sorted(lines), list(range(8, 20)))
+        self.assertEqual(lines[9], "CREATE PROCEDURE [dbo].[usp_UpdateStock]")
+        self.assertEqual(lines[18].strip(), "EXEC dbo.usp_WriteMovement @ItemCode, @Warehouse, @Qty;")
+
+    def test_file_line_numbers(self):
+        """Кожен показаний номер - рядок файлу-скрипта фікстури з тим самим текстом (шапка SSMS врахована)."""
+        script = Path(__file__).resolve().parents[1] / "fixtures" / "sql" / "scripts" / \
+            "dbo.usp_UpdateStock.StoredProcedure.sql"
+        file_lines = script.read_text(encoding="utf-8-sig").split("\n")
+        lines = code_lines(call("get_sql_object_code", name="usp_UpdateStock"))
+        self.assertTrue(lines)
+        for no, text in lines.items():
+            self.assertEqual(file_lines[no - 1].rstrip(), text.rstrip(), no)
 
     def test_schema_prefix(self):
         """dbo.X - те саме, що X; процедура з записом: «Изменяет» з операціями."""
@@ -281,30 +291,30 @@ class GetSqlObjectCodeTest(unittest.TestCase):
 
     def test_line_range(self):
         """start_line/end_line - лише ці рядки і підказка, звідки продовжити."""
-        text = call("get_sql_object_code", name="usp_UpdateStock", start_line=8, end_line=10)
-        self.assertIn("## Текст (строки 8-10 из 12)", text)
+        text = call("get_sql_object_code", name="usp_UpdateStock", start_line=15, end_line=17)
+        self.assertIn("## Текст (строки 15-17 из 19)", text)
         lines = code_lines(text)
-        self.assertEqual(sorted(lines), [8, 9, 10])
-        self.assertIn("FROM dbo.РегистрНакопления_ОстаткиТоваров r", lines[9])
-        self.assertIn('далее ещё 2: get_sql_object_code("usp_UpdateStock", start_line=11)', text)
+        self.assertEqual(sorted(lines), [15, 16, 17])
+        self.assertIn("FROM dbo.РегистрНакопления_ОстаткиТоваров r", lines[16])
+        self.assertIn('далее ещё 2: get_sql_object_code("usp_UpdateStock", start_line=18)', text)
 
     def test_start_line_only(self):
         """Лише start_line - до кінця тексту."""
-        text = call("get_sql_object_code", name="usp_UpdateStock", start_line=11)
-        self.assertIn("## Текст (строки 11-12 из 12)", text)
-        self.assertEqual(sorted(code_lines(text)), [11, 12])
+        text = call("get_sql_object_code", name="usp_UpdateStock", start_line=18)
+        self.assertIn("## Текст (строки 18-19 из 19)", text)
+        self.assertEqual(sorted(code_lines(text)), [18, 19])
 
     def test_end_line_only(self):
         """Лише end_line - від початку до end_line."""
-        text = call("get_sql_object_code", name="usp_UpdateStock", end_line=3)
-        self.assertEqual(sorted(code_lines(text)), [1, 2, 3])
+        text = call("get_sql_object_code", name="usp_UpdateStock", end_line=10)
+        self.assertEqual(sorted(code_lines(text)), [8, 9, 10])
 
     def test_bad_ranges(self):
         """start_line > end_line і start_line за кінцем тексту - помилка з поясненням."""
         self.assertEqual(call("get_sql_object_code", name="usp_UpdateStock", start_line=10, end_line=3),
                          "❌ start_line (10) больше end_line (3)")
         text = call("get_sql_object_code", name="usp_UpdateStock", start_line=50)
-        self.assertTrue(text.startswith("❌ start_line=50 за концом текста: в dbo.usp_UpdateStock 12 строк"), text)
+        self.assertTrue(text.startswith("❌ start_line=50 за концом текста: текст dbo.usp_UpdateStock - строки 8-19"), text)
 
     def test_copies(self):
         """Версії X / X_old: по порядку використання (першою - та, що викликається з 1С), без оцінок; у представлення -
@@ -390,23 +400,23 @@ class LongSqlObjectTest(unittest.TestCase):
         text = call("get_sql_object_code", name="usp_CompactArchive")
         self.assertIn("## Структура текста (строки → операции и разделы; 269 строк)", text)
         mapped = text.split("## Структура текста")[1].split("```")[1]
-        for row in (r"^\s+9  select into #ToCompact$", r"^\s+12  -- 2\. Приведение старых кодов складов к новым$",
-                    r"^ 13-252  update #ToCompact$", r"^\s+260  begin tran$", r"^\s+261  delete ext_MoveArchive$",
-                    r"^\s+262  insert ext_MoveArchive$", r"^\s+264  commit tran$",
-                    r"^\s+266  delete ext_MoveArchive \(динамический SQL\)$"):
+        for row in (r"^\s+16  select into #ToCompact$", r"^\s+19  -- 2\. Приведение старых кодов складов к новым$",
+                    r"^ 20-259  update #ToCompact$", r"^\s+267  begin tran$", r"^\s+268  delete ext_MoveArchive$",
+                    r"^\s+269  insert ext_MoveArchive$", r"^\s+271  commit tran$",
+                    r"^\s+273  delete ext_MoveArchive \(динамический SQL\)$"):
             self.assertRegex(mapped, re.compile(row, re.M))
-        self.assertNotIn("update #ToCompact", mapped.replace(" 13-252  update #ToCompact", ""))
+        self.assertNotIn("update #ToCompact", mapped.replace(" 20-259  update #ToCompact", ""))
         self.assertIn('Нужная часть: get_sql_object_code("usp_CompactArchive", start_line=N, end_line=M)', text)
-        self.assertIn("## Текст (строки 1-269 из 269)", text)
+        self.assertIn("## Текст (строки 8-276 из 276)", text)
         lines = code_lines(text)
-        self.assertEqual(sorted(lines), list(range(1, 270)))
-        self.assertIn("N'Склад 240'", lines[252])
+        self.assertEqual(sorted(lines), list(range(8, 277)))
+        self.assertIn("N'Склад 240'", lines[259])
         self.assertNotIn("обрезано", text)
         self.assertNotIn("Структура текста", call("get_sql_object_code", name="usp_UpdateStock"))
 
     def test_truncated_with_map_overflow(self):
-        """630 рядків: перші 600 і маркер «ещё 30 … start_line=601»; карта - 80 пунктів і «… ещё 71»;
-        «Изменяет» - за всім текстом (запис у ext_ReportSnapshot лише в рядках 623-624)."""
+        """630 рядків (у файлі 8-637): перші 600 і маркер «ещё 30 … start_line=608»; карта - 80 пунктів і «… ещё 71»;
+        «Изменяет» - за всім текстом (запис у ext_ReportSnapshot лише в рядках 630-631 файлу)."""
         text = call("get_sql_object_code", name="usp_RebuildReport")
         self.assertIn("**Изменяет:** ext_ReportSnapshot (delete, insert)", text)
         self.assertIn("**Читает:** ext_MoveArchive", text)
@@ -414,30 +424,30 @@ class LongSqlObjectTest(unittest.TestCase):
         rows = [r for r in mapped.split("\n") if r.strip()]
         self.assertEqual(len(rows), 81)
         self.assertEqual(rows[-1], "… ещё 71 - дальше по start_line / end_line")
-        self.assertRegex(rows[0], r"^\s+1  -- Пересборка помесячного отчёта по складам")
-        self.assertRegex(mapped, re.compile(r"^\s+7  create table #Report$", re.M))
+        self.assertRegex(rows[0], r"^\s+8  -- Пересборка помесячного отчёта по складам")
+        self.assertRegex(mapped, re.compile(r"^\s+14  create table #Report$", re.M))
         self.assertNotIn("ext_ReportSnapshot", mapped)   # хвіст - поза 80 пунктами карти
-        self.assertIn("## Текст (строки 1-600 из 630)", text)
-        self.assertEqual(sorted(code_lines(text)), list(range(1, 601)))
-        self.assertTrue(text.rstrip().endswith('⚠️ обрезано: показаны строки 1-600 из 630, ещё 30: '
-                                               'get_sql_object_code("usp_RebuildReport", start_line=601)'),
+        self.assertIn("## Текст (строки 8-607 из 637)", text)
+        self.assertEqual(sorted(code_lines(text)), list(range(8, 608)))
+        self.assertTrue(text.rstrip().endswith('⚠️ обрезано: показаны строки 8-607 из 637, ещё 30: '
+                                               'get_sql_object_code("usp_RebuildReport", start_line=608)'),
                         text[-300:])
 
     def test_pages(self):
         """Друга сторінка за маркером - до кінця, без карти й маркера; заданий діапазон - «ℹ️», не «обрезано»."""
-        text = call("get_sql_object_code", name="usp_RebuildReport", start_line=601)
-        self.assertIn("## Текст (строки 601-630 из 630)", text)
+        text = call("get_sql_object_code", name="usp_RebuildReport", start_line=608)
+        self.assertIn("## Текст (строки 608-637 из 637)", text)
         lines = code_lines(text)
-        self.assertEqual(sorted(lines), list(range(601, 631)))
-        self.assertIn("DELETE FROM dbo.ext_ReportSnapshot", lines[623])
-        self.assertIn("INSERT INTO dbo.ext_ReportSnapshot", lines[624])
+        self.assertEqual(sorted(lines), list(range(608, 638)))
+        self.assertIn("DELETE FROM dbo.ext_ReportSnapshot", lines[630])
+        self.assertIn("INSERT INTO dbo.ext_ReportSnapshot", lines[631])
         self.assertNotIn("Структура текста", text)
         self.assertNotIn("обрезано", text)
         self.assertNotIn("ℹ️", text)
-        text = call("get_sql_object_code", name="usp_RebuildReport", start_line=300, end_line=320)
-        self.assertEqual(sorted(code_lines(text)), list(range(300, 321)))
-        self.assertIn('ℹ️ показаны строки 300-320 из 630, далее ещё 310: '
-                      'get_sql_object_code("usp_RebuildReport", start_line=321)', text)
+        text = call("get_sql_object_code", name="usp_RebuildReport", start_line=307, end_line=327)
+        self.assertEqual(sorted(code_lines(text)), list(range(307, 328)))
+        self.assertIn('ℹ️ показаны строки 307-327 из 637, далее ещё 310: '
+                      'get_sql_object_code("usp_RebuildReport", start_line=328)', text)
         self.assertNotIn("⚠️", text)
 
     def test_tail_write_found(self):
@@ -448,8 +458,8 @@ class LongSqlObjectTest(unittest.TestCase):
         self.assertIn("изменяет (1): usp_RebuildReport (delete, insert)", text)
         text = call("search_code_text", text="ext_ReportSnapshot", scope="sql", object_name="usp_RebuildReport")
         self.assertIn("🗄️ SQL-объекты базы в «usp_RebuildReport»: 2 строк в 1 объектах", text)
-        self.assertIn(">623: \tDELETE FROM dbo.ext_ReportSnapshot", text)
-        self.assertIn(">624: \tINSERT INTO dbo.ext_ReportSnapshot", text)
+        self.assertIn(">630: \tDELETE FROM dbo.ext_ReportSnapshot", text)
+        self.assertIn(">631: \tINSERT INTO dbo.ext_ReportSnapshot", text)
 
 
 # =====================================================================================================

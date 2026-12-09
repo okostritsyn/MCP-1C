@@ -194,7 +194,7 @@ class SqlCodeRangeTest(Patch, unittest.TestCase):
         self.assertEqual(self.sql(start_line=5, end_line=2), "❌ start_line (5) больше end_line (2)")
 
     def test_start_beyond_text_is_error(self):
-        msg = '❌ start_line=20 за концом текста: в dbo.Тест 10 строк; весь текст - get_sql_object_code("Тест")'
+        msg = '❌ start_line=20 за концом текста: текст dbo.Тест - строки 1-10; весь текст - get_sql_object_code("Тест")'
         self.assertEqual(self.sql(start_line=20), msg)
         self.assertEqual(self.sql(start_line=20, end_line=30), msg)
 

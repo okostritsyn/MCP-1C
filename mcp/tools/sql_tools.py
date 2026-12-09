@@ -7,6 +7,7 @@ SQL-объекты базы (процедуры, представления, ф�
 SQL_INDEX=auto (по умолчанию) - включён, если коллекция есть и не пуста; on - всегда; off - выключен.
 MCP к SQL Server не подключается - только к Qdrant.
 """
+import bisect
 import re
 import threading
 import time
@@ -70,10 +71,24 @@ def _strip_line_comment(line: str) -> Tuple[str, str]:
     return line, ""
 
 
-def text_map(text: str) -> List[str]:
+def line_numbers(o: Dict[str, Any]) -> List[int]:
+    """Номер строки файла-скрипта для каждой строки o["text"]: по карте line_map парсера (отрезки
+    [строка текста, строка файла]); без карты (старый индекс) - 1..n, как в тексте."""
+    count = len((o.get("text") or "").split("\n"))
+    segs = o.get("line_map") or [[1, 1]]
+    out, k = [], 0
+    for i in range(1, count + 1):
+        while k + 1 < len(segs) and segs[k + 1][0] <= i:
+            k += 1
+        out.append(segs[k][1] + i - segs[k][0])
+    return out
+
+
+def text_map(text: str, numbers: Optional[List[int]] = None) -> List[str]:
     """Карта текста SQL: строки → операции (insert / update / delete / merge / select into #t / create table /
     exec, динамический exec('insert …'), транзакции) и заголовки разделов из комментариев «--».
-    Подряд идущие одинаковые операции над одной таблицей - одним диапазоном строк."""
+    Подряд идущие одинаковые операции над одной таблицей - одним диапазоном строк.
+    numbers - номера строк файла для строк текста (line_numbers); без них - номера строк текста."""
     entries: List[List[Any]] = []   # [первая строка, последняя, текст]
     in_block = False
     for no, raw in enumerate((text or "").split("\n"), 1):
@@ -123,6 +138,8 @@ def text_map(text: str) -> List[str]:
             entries.append([no, no, item])
     if not entries:
         return []
+    if numbers:
+        entries = [[numbers[lo - 1], numbers[hi - 1], item] for lo, hi, item in entries]
     width = len(str(entries[-1][1])) * 2 + 1
     out = []
     for lo, hi, item in entries[:MAP_MAX_ENTRIES]:
@@ -743,10 +760,19 @@ def format_object(client, o: Dict[str, Any], start_line: Optional[int], end_line
     # Неверный диапазон - явная ошибка, как в get_object_xml (а не заголовок «строки 5-2» и пустой текст)
     if start_line and end_line and int(start_line) > int(end_line):
         return f"❌ start_line ({start_line}) больше end_line ({end_line})"
-    total_lines = len((o.get("text") or "").split("\n"))
-    if start_line and int(start_line) > total_lines:
-        return (f"❌ start_line={start_line} за концом текста: в {o.get('schema', 'dbo')}.{o['name']} "
-                f"{total_lines} строк; весь текст - get_sql_object_code(\"{o['name']}\")")
+    # Номера строк - как в файле-скрипте (line_map); start_line / end_line - тоже номера файла
+    lines = (o.get("text") or "").split("\n")
+    nums = line_numbers(o)
+    first, last = nums[0], nums[-1]
+    full_name = f"{o.get('schema', 'dbo')}.{o['name']}"
+    if start_line and int(start_line) > last:
+        return (f"❌ start_line={start_line} за концом текста: текст {full_name} - строки {first}-{last}; "
+                f"весь текст - get_sql_object_code(\"{o['name']}\")")
+    lo_i = bisect.bisect_left(nums, int(start_line)) if start_line else 0
+    hi_i = bisect.bisect_right(nums, int(end_line)) - 1 if end_line else len(nums) - 1
+    if lo_i > hi_i:
+        return (f"❌ в строках {start_line or 1}-{end_line or last} текста нет (шапка SSMS / GO): "
+                f"текст {full_name} - строки {first}-{last}")
     src = objects(client)["source"]
     out = [f"# 🗄️ {kind_label(o)} {o.get('schema', 'dbo')}.{o['name']}",
            f"База: {o.get('database') or src.get('database', '?')}, снимок {o.get('snapshot_date') or src.get('snapshot_date', '?')}"
@@ -828,25 +854,26 @@ def format_object(client, o: Dict[str, Any], start_line: Optional[int], end_line
         out.append("**Индексы:** " + "; ".join(f"{i['name']} ({i.get('kind', '')}: {', '.join(i.get('columns', []))})"
                                                for i in o["indexes"]))
 
-    lines = (o.get("text") or "").split("\n")
     total = len(lines)
-    lo = max(1, int(start_line or 1))
-    hi = min(total, int(end_line or total))
     if not start_line and not end_line and total > MAX_TEXT_LINES:
-        hi = MAX_TEXT_LINES
+        hi_i = MAX_TEXT_LINES - 1
     if not start_line and not end_line and total > MAP_MIN_LINES:
         # Длинный текст: где что делается - чтобы дочитывать нужный диапазон, а не наугад
-        text_lines = text_map(o.get("text") or "")
+        text_lines = text_map(o.get("text") or "", nums)
         if text_lines:
             out += ["", f"## Структура текста (строки → операции и разделы; {total} строк)", "```"]
             out += text_lines + ["```", "Нужная часть: get_sql_object_code(\"" + o["name"]
                                  + "\", start_line=N, end_line=M)"]
-    out += ["", f"## Текст (строки {lo}-{hi} из {total})", "```sql"]
+    lo, hi = nums[lo_i], nums[hi_i]
+    out += ["", f"## Текст (строки {lo}-{hi} из {last})"]
+    if not o.get("line_map") and o.get("file"):
+        out.append("ℹ️ номера строк от CREATE: шапка SSMS не считается - с файлом не совпадают")
+    out.append("```sql")
     width = len(str(hi))
-    out += [f"{i:>{width}}: {lines[i - 1]}" for i in range(lo, hi + 1)]
+    out += [f"{nums[i]:>{width}}: {lines[i]}" for i in range(lo_i, hi_i + 1)]
     out.append("```")
-    if hi < total:
-        rest = f"ещё {total - hi}: get_sql_object_code(\"{o['name']}\", start_line={hi + 1})"
+    if hi_i < total - 1:
+        rest = f"ещё {total - 1 - hi_i}: get_sql_object_code(\"{o['name']}\", start_line={nums[hi_i + 1]})"
         if start_line or end_line:
             # Агент сам задал диапазон - это не потеря текста (9.4)
             out.append(f"ℹ️ показаны строки {lo}-{hi} из {total}, далее {rest}")
@@ -926,6 +953,7 @@ def search_text(client, pattern: "re.Pattern", limit: int, context: int = 0, nam
         q = quota.get(o["name"], 0)
         if not q:
             continue
+        nums = line_numbers(o)
         out.append(f"🗄️ {kind_label(o)} {o['name']}{version_mark(client, o)}")
         # Закомментированные строки (--) - в последнюю очередь: в квоту сначала попадает рабочий код
         code_hits = [i for i in hits if not lines[i].lstrip().startswith("--")]
@@ -938,7 +966,7 @@ def search_text(client, pattern: "re.Pattern", limit: int, context: int = 0, nam
                 out.append("   …")
             for j in range(start, min(len(lines), i + context + 1)):
                 mark = ">" if j in marked else " "
-                out.append(f"  {mark}{j + 1}: {lines[j].rstrip()[:220]}")
+                out.append(f"  {mark}{nums[j]}: {lines[j].rstrip()[:220]}")
                 prev = j
         if len(hits) > q:
             out.append(f"  … ещё {len(hits) - q} в этом объекте: search_code_text(…, scope=\"sql\", "

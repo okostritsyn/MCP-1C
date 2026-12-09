@@ -50,7 +50,7 @@ class FormatObjectTest(unittest.TestCase):
         self.assertEqual(self.fmt(5, 2), "❌ start_line (5) больше end_line (2)")
 
     def test_start_beyond_text(self):
-        self.assertIn("❌ start_line=7 за концом текста: в dbo.P 6 строк", self.fmt(7))
+        self.assertIn("❌ start_line=7 за концом текста: текст dbo.P - строки 1-6", self.fmt(7))
 
     def test_server_cut_is_truncation(self):
         old = st.MAX_TEXT_LINES
@@ -59,6 +59,68 @@ class FormatObjectTest(unittest.TestCase):
             self.assertIn("⚠️ обрезано: показаны строки 1-3 из 6", self.fmt())
         finally:
             st.MAX_TEXT_LINES = old
+
+
+OBJ_MAP = {"name": "Q", "kind": "procedure", "file": "dbo.Q.StoredProcedure.sql",
+           "text": "CREATE PROCEDURE dbo.Q\nAS\nselect 1\nselect 2\nselect 3",
+           "line_map": [[1, 8], [4, 12]]}                    # файл: 8,9,10, GO на 11, 12,13
+
+
+class LineNumbersTest(unittest.TestCase):
+    """Номери рядків тексту SQL - як у файлі-скрипті (карта line_map від парсера)."""
+
+    def setUp(self):
+        self._objects, self._copies = st.objects, st.copies_of
+        st.objects = lambda client: {"items": [OBJ_MAP], "source": {}, "by_name": {}, "users": {}, "user_prefixes": []}
+        st.copies_of = lambda client, name: []
+
+    def tearDown(self):
+        st.objects, st.copies_of = self._objects, self._copies
+
+    def fmt(self, o=OBJ_MAP, start=None, end=None):
+        return st.format_object(None, o, start, end, lambda name: [], lambda t, n: False)
+
+    def numbers(self, out):
+        return [int(m.group(1)) for m in re.finditer(r"^\s*(\d+): ", out, re.M)]
+
+    def test_line_numbers(self):
+        self.assertEqual(st.line_numbers(OBJ_MAP), [8, 9, 10, 12, 13])
+        self.assertEqual(st.line_numbers({"text": "a\nb"}), [1, 2])
+
+    def test_whole_text(self):
+        out = self.fmt()
+        self.assertIn("## Текст (строки 8-13 из 13)", out)
+        self.assertEqual(self.numbers(out), [8, 9, 10, 12, 13])
+        self.assertNotIn("ℹ️ номера строк от CREATE", out)
+
+    def test_range_over_removed_line(self):
+        out = self.fmt(start=10, end=12)
+        self.assertEqual(self.numbers(out), [10, 12])
+        self.assertIn("## Текст (строки 10-12 из 13)", out)
+        self.assertIn('далее ещё 1: get_sql_object_code("Q", start_line=13)', out)
+
+    def test_start_in_header(self):
+        self.assertEqual(self.numbers(self.fmt(start=1, end=9)), [8, 9])
+
+    def test_range_without_text(self):
+        self.assertEqual(self.fmt(start=11, end=11),
+                         "❌ в строках 11-11 текста нет (шапка SSMS / GO): текст dbo.Q - строки 8-13")
+        self.assertIn("текста нет", self.fmt(start=1, end=3))
+
+    def test_start_beyond_text(self):
+        self.assertIn("❌ start_line=14 за концом текста: текст dbo.Q - строки 8-13", self.fmt(start=14))
+
+    def test_old_index_note(self):
+        old = {k: v for k, v in OBJ_MAP.items() if k != "line_map"}
+        self.assertIn("ℹ️ номера строк от CREATE: шапка SSMS не считается - с файлом не совпадают", self.fmt(old))
+
+    def test_text_map_numbers(self):
+        rows = st.text_map("update dbo.T set a = 1\nupdate dbo.T set a = 2", [5, 9])
+        self.assertEqual([r.split()[0] for r in rows], ["5-9"])
+
+    def test_search_text_numbers(self):
+        lines, _, _ = st.search_text(None, re.compile("select 3"), 10)
+        self.assertTrue(any(l.strip().startswith(">13: select 3") for l in lines), lines)
 
 
 class SearchTextTest(unittest.TestCase):

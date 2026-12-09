@@ -642,6 +642,14 @@ class TestFieldFlagsAndRefs(unittest.TestCase):
 class TestCacheRebuild(Patch, unittest.TestCase):
     """Кеш перебудовується в новий словник: потік, що тримає старий, не бачить його порожнім."""
 
+    def setUp(self):
+        super().setUp()
+        self._corpus = srv._code_corpus_cache   # збирання підміняє глобальний словник - повернути справжній
+
+    def tearDown(self):
+        srv._code_corpus_cache = self._corpus
+        super().tearDown()
+
     def test_code_corpus_rebuild_keeps_old_dict(self):
         pts = [types.SimpleNamespace(payload={"object_type": "ОбщийМодуль", "object_name": "М",
                                               "module_name": "Модуль", "code": "А = 1;"})]

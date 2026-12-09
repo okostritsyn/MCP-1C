@@ -711,5 +711,37 @@ class TestSqlRefs1c(Patch, unittest.TestCase):
         self.assertIs(srv.sql_tools._refs_stamp, srv._index_loaded_at)
 
 
+
+@unittest.skipUnless(SERVER, "нет fastmcp")
+class TestWithActiveVersions(Patch, unittest.TestCase):
+    """search_sql_objects: після застарілої версії - її діюча, у межах limit."""
+
+    def setUp(self):
+        super().setUp()
+        objs = {n: {"name": n, "kind": "procedure"} for n in ("A", "A3", "B", "C")}
+        self.objs = objs
+        info = {"A": {"status": srv.sql_tools.VERSION_STALE, "active": "A3"}}
+        self.patch(srv.sql_tools, "version_of", lambda c, o: info.get(o["name"]))
+        self.patch(srv.sql_tools, "find", lambda c, n: objs.get(n))
+
+    def names(self, found, kind=None, limit=10):
+        return [o["name"] for o in srv._with_active_versions([self.objs[n] for n in found], kind, limit)]
+
+    def test_active_after_stale(self):
+        self.assertEqual(self.names(["A", "B"]), ["A", "A3", "B"])
+
+    def test_limit_kept(self):
+        self.assertEqual(self.names(["A", "B", "C"], limit=3), ["A", "A3", "B"])
+
+    def test_active_already_present(self):
+        self.assertEqual(self.names(["A3", "A"]), ["A3", "A"])
+
+    def test_kind_mismatch_not_inserted(self):
+        self.assertEqual(self.names(["A"], kind="view"), ["A"])
+
+    def test_limit_one(self):
+        self.assertEqual(self.names(["A"], limit=1), ["A"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5015,6 +5015,30 @@ def lexical_sql_search(query: str, kind: str | None = None, limit: int = 20) -> 
     return scored[:limit]
 
 
+def _with_active_versions(found: List[Dict[str, Any]], kind: Optional[str], limit: int) -> List[Dict[str, Any]]:
+    """Устаревшая версия в выдаче, а действующей нет (она хуже совпала с запросом: ЭкспортСтатистикаУпаковки3
+    уходила за limit) - действующую ставим сразу после устаревшей. Не больше limit: лишнее снимается с конца,
+    но не вставленная действующая и не устаревшая, после которой она стоит."""
+    names = {o["name"] for o in found}
+    result: List[Dict[str, Any]] = []
+    kept = set()  # id объектов, которые обрезка не трогает
+    for o in found:
+        result.append(o)
+        info = sql_tools.version_of(qdrant_client, o)
+        if info and info["status"] == sql_tools.VERSION_STALE and info["active"] and info["active"] not in names:
+            active = sql_tools.find(qdrant_client, info["active"])
+            if active and active.get("kind") == o.get("kind") and (not kind or active.get("kind") == kind):
+                result.append(active)
+                names.add(active["name"])
+                kept |= {id(o), id(active)}
+    while len(result) > limit:
+        drop = next((i for i in range(len(result) - 1, -1, -1) if id(result[i]) not in kept), None)
+        if drop is None:
+            break
+        del result[drop]
+    return result[:limit]
+
+
 def search_sql_objects(query: str, kind: Literal["procedure", "view", "function", "trigger", "table"] | None = None,
                        limit: int = 10) -> str:
     """Поиск объектов SQL базы по имени и смыслу (описание, параметры, какие таблицы изменяет).
@@ -5074,19 +5098,7 @@ def search_sql_objects(query: str, kind: Literal["procedure", "view", "function"
                 if o["name"] not in seen and len(found) < limit:
                     found.append(o)
                     seen.add(o["name"])
-        # Устаревшая версия в выдаче, а действующей нет (она хуже совпала с запросом: ЭкспортСтатистикаУпаковки3
-        # уходила за limit) - действующую ставим сразу после устаревшей
-        with_active = []
-        for o in found:
-            with_active.append(o)
-            info = sql_tools.version_of(qdrant_client, o)
-            if info and info["status"] == sql_tools.VERSION_STALE and info["active"] \
-                    and info["active"] not in seen:
-                active = sql_tools.find(qdrant_client, info["active"])
-                if active and (not kind or active.get("kind") == kind):
-                    with_active.append(active)
-                    seen.add(active["name"])
-        found = with_active
+        found = _with_active_versions(found, kind, limit)
         if not found and sem_error:
             return f"SQL-объектов с «{query}» в имени нет.\n{sem_error}"
         if not found:

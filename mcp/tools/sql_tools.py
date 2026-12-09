@@ -297,8 +297,14 @@ def set_refs_1c(fn: Callable[[List[str]], Optional[Dict[str, List[str]]]],
     _refs_1c, _refs_stamp = fn, stamp
 
 
-def _version_families(items: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
-    """{корень в нижнем регистре: [объекты семейства]} - корень и все объекты с copy_of, ведущим к нему."""
+def _vkey(o: Dict[str, Any]) -> Tuple[Any, str]:
+    """Ключ объекта в versions(): (вид, имя в нижнем регистре) - процедура X и функция X различаются."""
+    return o.get("kind"), o["name"].lower()
+
+
+def _version_families(items: List[Dict[str, Any]]) -> Dict[Tuple[Any, str], List[Dict[str, Any]]]:
+    """{(вид, корень в нижнем регистре): [объекты семейства]} - корень и все объекты с copy_of, ведущим к нему.
+    Вид в ключе: процедура X и функция X - разные семейства."""
     by_lower = {}
     for o in items:
         by_lower.setdefault((o.get("kind"), o["name"].lower()), o)
@@ -314,13 +320,11 @@ def _version_families(items: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, A
             seen.add(root.lower())
             root = parent["copy_of"]
         families.setdefault((o.get("kind"), root.lower()), []).append(o)
-    result = {}
     for key, members in families.items():
         root = by_lower.get(key)
-        if root is not None:
+        if root is not None and root not in members:
             members.insert(0, root)
-        result[key[1]] = members
-    return result
+    return families
 
 
 def _outputs(o: Dict[str, Any]) -> set:
@@ -333,8 +337,8 @@ def _outputs(o: Dict[str, Any]) -> set:
             and not x.startswith(tuple(p + "_" for p in SQL_KIND_PREFIXES))}
 
 
-def versions(client) -> Dict[str, Dict[str, Any]]:
-    """Семейства версий: {имя объекта в нижнем регистре: {family, members, active, status, reason, evidence}}.
+def versions(client) -> Dict[Tuple[Any, str], Dict[str, Any]]:
+    """Семейства версий: {(вид, имя объекта в нижнем регистре): {family, members, active, status, reason, evidence}}.
 
     evidence[имя] - {sql_callers, callers_1c, consumers [(таблица, кто читает)], outputs, modify_date, score}.
     score - сколько разных объектов использует версию: вызывают (SQL, 1С) или читают её результат (таблицы,
@@ -361,14 +365,14 @@ def versions(client) -> Dict[str, Dict[str, Any]]:
     return result
 
 
-def _versions_compute(data: Dict[str, Any]) -> Tuple[Dict[str, Dict[str, Any]], bool]:
+def _versions_compute(data: Dict[str, Any]) -> Tuple[Dict[Tuple[Any, str], Dict[str, Any]], bool]:
     """versions() без кеша: (результат, полный ли - были ли данные 1С)."""
     families = _version_families(data.get("items") or [])
-    result: Dict[str, Dict[str, Any]] = {}
+    result: Dict[Tuple[Any, str], Dict[str, Any]] = {}
     if not families:
         return result, True
 
-    outputs: Dict[str, List[str]] = {}
+    outputs: Dict[Tuple[Any, str], List[str]] = {}
     for members in families.values():
         own = {m["name"].lower() for m in members}
         per = {m["name"]: _outputs(m) for m in members}
@@ -377,7 +381,7 @@ def _versions_compute(data: Dict[str, Any]) -> Tuple[Dict[str, Dict[str, Any]], 
             for x in {x.lower() for x in outs}:
                 written[x] = written.get(x, 0) + 1
         for m in members:
-            outputs[m["name"]] = sorted(x for x in per[m["name"]] if written[x.lower()] == 1 and x.lower() not in own)
+            outputs[_vkey(m)] = sorted(x for x in per[m["name"]] if written[x.lower()] == 1 and x.lower() not in own)
     names = [m["name"] for ms in families.values() for m in ms] + [t for ts in outputs.values() for t in ts]
     try:
         refs = _refs_1c(names)
@@ -385,7 +389,7 @@ def _versions_compute(data: Dict[str, Any]) -> Tuple[Dict[str, Dict[str, Any]], 
         refs = None
     complete = refs is not None
     refs = refs or {}
-    for root, members in families.items():
+    for (_kind, root), members in families.items():
         own = {m["name"].lower() for m in members}
         evidence: Dict[str, Dict[str, Any]] = {}
         for m in members:
@@ -393,7 +397,7 @@ def _versions_compute(data: Dict[str, Any]) -> Tuple[Dict[str, Dict[str, Any]], 
                                   if u["name"].lower() not in own and not u.get("copy_of")}, key=str.lower)
             callers_1c = list(dict.fromkeys(refs.get(m["name"].lower(), [])))
             consumers: List[Tuple[str, str]] = []
-            for t in outputs[m["name"]]:
+            for t in outputs[_vkey(m)]:
                 readers = [u["name"] for u, rel in _users_in(data, t)
                            if rel in _READ_RELS and u["name"].lower() not in own and not u.get("copy_of")]
                 readers += [x for x in refs.get(t.lower(), []) if x not in callers_1c]
@@ -401,7 +405,7 @@ def _versions_compute(data: Dict[str, Any]) -> Tuple[Dict[str, Dict[str, Any]], 
             callers = set(sql_callers) | set(callers_1c)
             readers = {r for _, r in consumers} - callers
             evidence[m["name"]] = {"sql_callers": sql_callers, "callers_1c": callers_1c, "consumers": consumers,
-                                   "outputs": outputs[m["name"]], "modify_date": m.get("modify_date"),
+                                   "outputs": outputs[_vkey(m)], "modify_date": m.get("modify_date"),
                                    "score": len(callers) + len(readers),
                                    # прямой вызов весомее чтения результата: таблицу с общим именем
                                    # (РасходныеНакладные) читают и без этой версии
@@ -438,7 +442,7 @@ def _versions_compute(data: Dict[str, Any]) -> Tuple[Dict[str, Dict[str, Any]], 
         order.sort(key=lambda n: (rank[evidence[n]["status"]], tuple(-x for x in evidence[n]["key"])))
         family = {"family": root, "members": order, "active": active, "reason": reason, "evidence": evidence}
         for m in members:
-            result[m["name"].lower()] = {**family, "status": evidence[m["name"]]["status"]}
+            result[_vkey(m)] = {**family, "status": evidence[m["name"]]["status"]}
     return result, complete
 
 
@@ -447,7 +451,7 @@ def version_of(client, o: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not o or not o.get("name"):
         return None
     try:
-        return versions(client).get(o["name"].lower())
+        return versions(client).get(_vkey(o))
     except Exception:
         return None
 

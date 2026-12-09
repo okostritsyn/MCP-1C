@@ -113,6 +113,10 @@ def proc(name, copy_of=None, writes=(), ext=None, calls=(), modify_date=None):
     return o
 
 
+def func(name, copy_of=None):
+    return dict(proc(name, copy_of), kind="function")
+
+
 # Случай бенча 07.12 (T008): ЭкспортСтатистикаУпаковки3 - замена v1, а по имени - «копия»
 PACK = [
     proc("ЭкспортСтатистикаУпаковки", writes=["ВерсииИнтеграцииОбъектов"]),
@@ -151,10 +155,10 @@ class VersionsTest(unittest.TestCase):
         """Дані 1С ще недоступні (None) - результат не кешується довше VERSIONS_RETRY_SEC."""
         st.set_refs_1c(lambda names: None)
         c = _Client(PACK)
-        self.assertNotEqual(st.versions(c)["экспортстатистикаупаковки3"]["active"], "ЭкспортСтатистикаУпаковки3")
+        self.assertNotEqual(st.versions(c)[("procedure", "экспортстатистикаупаковки3")]["active"], "ЭкспортСтатистикаУпаковки3")
         st.VERSIONS_RETRY_SEC = 0
         st.set_refs_1c(lambda names: {k: v for k, v in PACK_REFS.items() if k in {n.lower() for n in names}})
-        self.assertEqual(st.versions(c)["экспортстатистикаупаковки3"]["active"], "ЭкспортСтатистикаУпаковки3")
+        self.assertEqual(st.versions(c)[("procedure", "экспортстатистикаупаковки3")]["active"], "ЭкспортСтатистикаУпаковки3")
 
     def test_refs_exception_is_incomplete(self):
         def boom(names):
@@ -174,7 +178,7 @@ class VersionsTest(unittest.TestCase):
         st.versions(c)
         refs.update(PACK_REFS)
         stamp[0] = "2026-12-09"
-        self.assertEqual(st.versions(c)["экспортстатистикаупаковки3"]["active"], "ЭкспортСтатистикаУпаковки3")
+        self.assertEqual(st.versions(c)[("procedure", "экспортстатистикаупаковки3")]["active"], "ЭкспортСтатистикаУпаковки3")
 
     def client(self, items, refs=None):
         st.set_refs_1c(lambda names: {k: v for k, v in (refs or {}).items() if k in {n.lower() for n in names}})
@@ -183,7 +187,7 @@ class VersionsTest(unittest.TestCase):
     def test_replacement_with_consumers_is_active(self):
         c = self.client(PACK, PACK_REFS)
         v = st.versions(c)
-        info = v["экспортстатистикаупаковки3"]
+        info = v[("procedure", "экспортстатистикаупаковки3")]
         self.assertEqual(info["active"], "ЭкспортСтатистикаУпаковки3")
         self.assertEqual(info["members"][0], "ЭкспортСтатистикаУпаковки3")
         ev = info["evidence"]["ЭкспортСтатистикаУпаковки3"]
@@ -193,8 +197,8 @@ class VersionsTest(unittest.TestCase):
                          ["Обработка.КиоскОПроделанныхРаботах", "Отчет.ОтчетПоМотивации"])
         self.assertEqual(ev["score"], 3)
         # v1 і v2 викликає кожну свій звіт - використовуються, хоч діюча v3
-        self.assertEqual(v["экспортстатистикаупаковки"]["status"], st.VERSION_USED)
-        self.assertEqual(v["экспортстатистикаупаковки2"]["status"], st.VERSION_USED)
+        self.assertEqual(v[("procedure", "экспортстатистикаупаковки")]["status"], st.VERSION_USED)
+        self.assertEqual(v[("procedure", "экспортстатистикаупаковки2")]["status"], st.VERSION_USED)
 
     def test_secondary_and_marks(self):
         c = self.client(PACK, PACK_REFS)
@@ -219,7 +223,7 @@ class VersionsTest(unittest.TestCase):
         """Обычная копия X_old без вызовов при вызываемом X: X действует, пометки - как раньше."""
         items = [proc("P"), proc("P_old", "P"), proc("Caller", calls=["P"])]
         c = self.client(items)
-        self.assertEqual(st.versions(c)["p"]["active"], "P")
+        self.assertEqual(st.versions(c)[("procedure", "p")]["active"], "P")
         self.assertEqual(st.version_mark(c, items[0]), "")
         self.assertEqual(st.version_mark(c, items[1]), " [копия P]")
         self.assertTrue(st.is_secondary(c, items[1]))
@@ -230,7 +234,7 @@ class VersionsTest(unittest.TestCase):
                  proc("Экспорт_РН_sleptsov", "Экспорт_РН", ext={"x.wms.РасходныеНакладные": ["insert"]}),
                  proc("Экспорт", calls=["Экспорт_РН"])]
         c = self.client(items, {"расходныенакладные": ["Обработка.А", "Обработка.Б", "Обработка.В"]})
-        info = st.versions(c)["экспорт_рн"]
+        info = st.versions(c)[("procedure", "экспорт_рн")]
         self.assertEqual(info["active"], "Экспорт_РН")
         self.assertEqual(info["evidence"]["Экспорт_РН_sleptsov"]["key"], (0, 3))
         self.assertEqual(info["evidence"]["Экспорт_РН"]["key"], (1, 0))
@@ -238,7 +242,7 @@ class VersionsTest(unittest.TestCase):
     def test_tie_broken_by_modify_date(self):
         items = [proc("P", modify_date="2023-01-01T00:00:00"), proc("P2", "P", modify_date="2025-05-05T10:00:00")]
         c = self.client(items)
-        info = st.versions(c)["p"]
+        info = st.versions(c)[("procedure", "p")]
         self.assertEqual((info["active"], info["reason"]), ("P2", "date"))
         out = st.format_object(c, items[0], None, None, lambda name: [], lambda t, n: False)
         self.assertIn("Версии: P2, P (этот объект)", out)
@@ -247,7 +251,7 @@ class VersionsTest(unittest.TestCase):
     def test_unknown_without_usage_and_dates(self):
         items = [proc("P"), proc("P2", "P")]
         c = self.client(items)
-        info = st.versions(c)["p2"]
+        info = st.versions(c)[("procedure", "p2")]
         self.assertIsNone(info["active"])
         self.assertEqual(info["status"], st.VERSION_UNKNOWN)
         self.assertTrue(st.is_secondary(c, items[1]))          # как раньше - копия по имени
@@ -256,11 +260,23 @@ class VersionsTest(unittest.TestCase):
         self.assertIn("Версии: P (этот объект), P2", out)
         self.assertNotIn("Действующ", out)
 
+    def test_same_root_different_kinds(self):
+        """Процедура X і функція X - різні сімейства: X_old - лише у процедури, X2 - лише у функції."""
+        items = [proc("X"), proc("X_old", "X"), func("X"), func("X2", "X")]
+        c = self.client(items)
+        self.assertNotIn("X2", st.version_of(c, items[1])["members"])
+        self.assertNotIn("X_old", st.version_of(c, items[3])["members"])
+        self.assertEqual(st.version_of(c, items[2])["members"][0], "X")
+
+    def test_copy_cycle_terminates(self):
+        items = [proc("A", "B"), proc("B", "A")]
+        self.assertIsInstance(st.versions(self.client(items)), dict)
+
     def test_called_version_never_stale(self):
         """Версію, яку прямо викликають (Отчет.А), не ховає діюча, обрана за датою: USED, не згортається."""
         items = [proc("P", modify_date="2023-01-01"), proc("P2", "P", modify_date="2025-01-01")]
         c = self.client(items, {"p": ["Отчет.А"], "p2": ["Отчет.Б"]})
-        info = st.versions(c)["p"]
+        info = st.versions(c)[("procedure", "p")]
         self.assertEqual((info["active"], info["status"]), ("P2", st.VERSION_USED))
         self.assertFalse(st.is_secondary(c, items[0]))
         lines, _, _ = st.search_text(c, re.compile("CREATE"), 10, exclude_copies=True)  # «CREATE» - в обох текстах

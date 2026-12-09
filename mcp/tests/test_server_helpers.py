@@ -17,6 +17,7 @@ _chunk_group_key, _is_indexed_field, _field_flags, _refs_text, _form_element_lin
       python -m unittest tests.test_server_helpers -v
 """
 import os
+import re
 import socket
 import sys
 import time
@@ -670,7 +671,36 @@ class TestCacheRebuild(Patch, unittest.TestCase):
 # ------------------------------------------------------------------------------------- SQL-імена в коді 1С
 @unittest.skipUnless(SERVER, "нет fastmcp")
 class TestSqlRefs1c(Patch, unittest.TestCase):
-    """_sql_refs_1c: які об'єкти 1С згадують імена SQL (для sql_tools.versions)."""
+    """_sql_refs_1c: які об'єкти 1С згадують імена SQL (для sql_tools.versions); _trie_pattern."""
+
+    def test_trie_pattern(self):
+        rx = re.compile(srv._trie_pattern(["ab", "abc", "b"]))
+        for w in ("ab", "abc", "b"):
+            self.assertTrue(rx.fullmatch(w), w)
+        for w in ("a", "abcd", "c"):
+            self.assertIsNone(rx.fullmatch(w), w)
+
+    def corpus(self, *lines):
+        entries = [("ОбщийМодуль", "М", "Модуль", 1, "\n".join(lines), [])]
+        self.patch(srv, "_code_corpus", lambda: {"entries": entries})
+
+    def test_refs_skip_comments(self):
+        """Закоментоване - і рядок цілком, і хвіст після коду (// у BSL, -- у тексті запиту) - не виклик."""
+        self.corpus('Выполнить("EXEC usp_X3"); // было usp_X',
+                    '// usp_Y',
+                    '|-- usp_Z',
+                    '|EXEC usp_W')
+        refs = srv._sql_refs_1c(["usp_X", "usp_X3", "usp_Y", "usp_Z", "usp_W"])
+        self.assertEqual(refs, {"usp_x3": ["ОбщийМодуль.М"], "usp_w": ["ОбщийМодуль.М"]})
+
+    def test_refs_word_boundary(self):
+        self.corpus('EXEC usp_X3')
+        self.assertEqual(srv._sql_refs_1c(["usp_X"]), {})
+
+    def test_refs_url_before_name_is_skipped(self):
+        """// усередині рядкового літерала перед іменем вважається коментарем - свідомий хибно-негативний випадок."""
+        self.corpus('Адрес = "http://h"; Выполнить("EXEC usp_X")')
+        self.assertEqual(srv._sql_refs_1c(["usp_X"]), {})
 
     def test_refs_none_without_corpus(self):
         """Корпус коду 1С порожній (індекс ще вантажиться) - None, а не «ніхто не викликає»."""

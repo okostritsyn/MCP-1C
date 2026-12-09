@@ -4839,6 +4839,13 @@ def _trie_pattern(words: List[str]) -> str:
     return build(trie)
 
 
+def _bsl_ref_commented(prefix: str) -> bool:
+    """Упоминание закомментировано: в строке перед ним // (BSL и язык запросов) или -- (SQL в тексте запроса).
+    // внутри строкового литерала («http://») тоже считается комментарием - редкий пропуск, зато хвост
+    «Выполнить(...); // было usp_X» не засчитывается вызовом старой версии."""
+    return "//" in prefix or "--" in prefix
+
+
 def _sql_refs_1c(names: List[str]) -> Optional[Dict[str, List[str]]]:
     """Какие объекты 1С упоминают имена SQL (версии процедур и таблицы, которые они пишут) - для
     sql_tools.versions: {имя в нижнем регистре: ["Тип.Имя"]}. Один проход по корпусу кода одним шаблоном;
@@ -4858,7 +4865,7 @@ def _sql_refs_1c(names: List[str]) -> Optional[Dict[str, List[str]]]:
         low = text.lower()
         for m in rx.finditer(low):
             prefix = low[low.rfind("\n", 0, m.start()) + 1:m.start()]
-            if prefix.lstrip().startswith("//") or "--" in prefix:
+            if _bsl_ref_commented(prefix):
                 continue
             labels = found.setdefault(m.group(), [])
             if label not in labels:

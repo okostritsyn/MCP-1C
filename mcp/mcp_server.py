@@ -4879,7 +4879,14 @@ def _sql_refs_1c(names: List[str]) -> Optional[Dict[str, List[str]]]:
     return found
 
 
-sql_tools.set_refs_1c(_sql_refs_1c, _index_loaded_at)
+def _refs_1c_stamp() -> Any:
+    """Штамп данных 1С для кеша версий SQL: 1c_meta.loaded_at; без него (старый загрузчик) - время сборки
+    корпуса кода 1С (корпус пересобирается при смене числа точек), иначе перезагрузка 1С кеш не сбросит."""
+    loaded_at = _index_loaded_at()
+    return loaded_at if loaded_at is not None else ("corpus", _code_corpus_cache.get("time"))
+
+
+sql_tools.set_refs_1c(_sql_refs_1c, _refs_1c_stamp)
 
 
 def _object_exists(object_type: str, object_name: str) -> bool:

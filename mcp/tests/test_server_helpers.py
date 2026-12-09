@@ -743,7 +743,23 @@ class TestSqlRefs1c(Patch, unittest.TestCase):
         self.assertIsNone(srv._sql_refs_1c(["usp_X"]))
 
     def test_registered_with_1c_stamp(self):
-        self.assertIs(srv.sql_tools._refs_stamp, srv._index_loaded_at)
+        self.assertIs(srv.sql_tools._refs_stamp, srv._refs_1c_stamp)
+
+    def test_stamp_is_loaded_at(self):
+        self.patch(srv, "_index_loaded_at", lambda: "2026-12-09 10:00 UTC")
+        self.assertEqual(srv._refs_1c_stamp(), "2026-12-09 10:00 UTC")
+
+    def test_stamp_without_loaded_at_follows_corpus_rebuild(self):
+        """Старий завантажувач (без 1c_meta.loaded_at): штамп - час збирання корпусу коду 1С."""
+        self.patch(srv, "_index_loaded_at", lambda: None)
+        saved = srv._code_corpus_cache
+        try:
+            srv._code_corpus_cache = {"time": 1.0}
+            first = srv._refs_1c_stamp()
+            srv._code_corpus_cache = {"time": 2.0}
+            self.assertNotEqual(srv._refs_1c_stamp(), first)
+        finally:
+            srv._code_corpus_cache = saved
 
 
 

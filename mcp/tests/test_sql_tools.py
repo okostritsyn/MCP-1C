@@ -192,13 +192,14 @@ class VersionsTest(unittest.TestCase):
         self.assertEqual([r for _, r in ev["consumers"]],
                          ["Обработка.КиоскОПроделанныхРаботах", "Отчет.ОтчетПоМотивации"])
         self.assertEqual(ev["score"], 3)
-        self.assertEqual(v["экспортстатистикаупаковки"]["status"], st.VERSION_STALE)
-        self.assertEqual(v["экспортстатистикаупаковки2"]["status"], st.VERSION_STALE)
+        # v1 і v2 викликає кожну свій звіт - використовуються, хоч діюча v3
+        self.assertEqual(v["экспортстатистикаупаковки"]["status"], st.VERSION_USED)
+        self.assertEqual(v["экспортстатистикаупаковки2"]["status"], st.VERSION_USED)
 
     def test_secondary_and_marks(self):
         c = self.client(PACK, PACK_REFS)
         v1, v3 = PACK[0], PACK[2]
-        self.assertTrue(st.is_secondary(c, v1))
+        self.assertFalse(st.is_secondary(c, v1))          # прямо викликається - не згортається
         self.assertFalse(st.is_secondary(c, v3))
         self.assertEqual(st.primary_of(c, v1), "ЭкспортСтатистикаУпаковки3")
         # пометки - как до расчёта версий: только « [копия X]» по имени; версии влияют лишь на порядок
@@ -255,7 +256,17 @@ class VersionsTest(unittest.TestCase):
         self.assertIn("Версии: P (этот объект), P2", out)
         self.assertNotIn("Действующ", out)
 
-    def test_newer_but_unused_is_flagged(self):
+    def test_called_version_never_stale(self):
+        """Версію, яку прямо викликають (Отчет.А), не ховає діюча, обрана за датою: USED, не згортається."""
+        items = [proc("P", modify_date="2023-01-01"), proc("P2", "P", modify_date="2025-01-01")]
+        c = self.client(items, {"p": ["Отчет.А"], "p2": ["Отчет.Б"]})
+        info = st.versions(c)["p"]
+        self.assertEqual((info["active"], info["status"]), ("P2", st.VERSION_USED))
+        self.assertFalse(st.is_secondary(c, items[0]))
+        lines, _, _ = st.search_text(c, re.compile("CREATE"), 10, exclude_copies=True)  # «CREATE» - в обох текстах
+        self.assertNotIn("копии объектов пропущены", "\n".join(lines))
+
+    def test_used_version_first_despite_newer_date(self):
         items = [proc("P", modify_date="2023-01-01"), proc("P2", "P", modify_date="2025-01-01"),
                  proc("Caller", calls=["P"])]
         c = self.client(items)
@@ -263,12 +274,14 @@ class VersionsTest(unittest.TestCase):
         self.assertIn("Версии: P (этот объект), P2", out)      # используемая первой, несмотря на дату
         self.assertNotIn("ℹ️", out)
 
-    def test_search_text_groups_under_active(self):
+    def test_search_text_called_versions_not_folded(self):
         items = [dict(o, text=o["text"] + "\nselect Приведен") for o in PACK]
         c = self.client(items, PACK_REFS)
         lines, _, _ = st.search_text(c, re.compile("Приведен"), 10)
         summary = "\n".join(lines)
-        self.assertIn("ЭкспортСтатистикаУпаковки3 (процедура) - 1; + копий 2", summary)
+        self.assertNotIn("+ копий", summary)                  # усі три версії викликаються - жодна не згорнута
+        for name in ("ЭкспортСтатистикаУпаковки (", "ЭкспортСтатистикаУпаковки2 (", "ЭкспортСтатистикаУпаковки3 ("):
+            self.assertIn(name, summary)
 
 
 

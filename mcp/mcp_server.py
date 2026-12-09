@@ -4839,17 +4839,21 @@ def _trie_pattern(words: List[str]) -> str:
     return build(trie)
 
 
-def _sql_refs_1c(names: List[str]) -> Dict[str, List[str]]:
+def _sql_refs_1c(names: List[str]) -> Optional[Dict[str, List[str]]]:
     """Какие объекты 1С упоминают имена SQL (версии процедур и таблицы, которые они пишут) - для
     sql_tools.versions: {имя в нижнем регистре: ["Тип.Имя"]}. Один проход по корпусу кода одним шаблоном;
     закомментированное (//, -- в тексте запроса) не в счёт. Копии объектов 1С по имени не отбрасываются:
-    Отчет.СтатистикаУпаковки3 - «копия» по имени, а на деле отчёт действующей процедуры."""
+    Отчет.СтатистикаУпаковки3 - «копия» по имени, а на деле отчёт действующей процедуры.
+    None - корпус кода 1С пуст (индекс ещё грузится): «никто не вызывает» сказать нельзя."""
+    entries = _code_corpus()["entries"]
+    if not entries:
+        return None
     wanted = sorted({n.lower() for n in names if n})
     if not wanted:
         return {}
     rx = re.compile(r"(?<!\w)(?:" + _trie_pattern(wanted) + r")(?!\w)")
     found: Dict[str, List[str]] = {}
-    for (otype, oname, _mname, _first, text, _items) in _code_corpus()["entries"]:
+    for (otype, oname, _mname, _first, text, _items) in entries:
         label = f"{otype}.{oname}"
         low = text.lower()
         for m in rx.finditer(low):
@@ -4862,7 +4866,7 @@ def _sql_refs_1c(names: List[str]) -> Dict[str, List[str]]:
     return found
 
 
-sql_tools.set_refs_1c(_sql_refs_1c)
+sql_tools.set_refs_1c(_sql_refs_1c, _index_loaded_at)
 
 
 def _object_exists(object_type: str, object_name: str) -> bool:

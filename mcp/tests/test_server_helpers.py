@@ -666,5 +666,20 @@ class TestCacheRebuild(Patch, unittest.TestCase):
                                   "_sql_lex_index"])
 
 
+
+# ------------------------------------------------------------------------------------- SQL-імена в коді 1С
+@unittest.skipUnless(SERVER, "нет fastmcp")
+class TestSqlRefs1c(Patch, unittest.TestCase):
+    """_sql_refs_1c: які об'єкти 1С згадують імена SQL (для sql_tools.versions)."""
+
+    def test_refs_none_without_corpus(self):
+        """Корпус коду 1С порожній (індекс ще вантажиться) - None, а не «ніхто не викликає»."""
+        self.patch(srv, "_code_corpus", lambda: {"entries": []})
+        self.assertIsNone(srv._sql_refs_1c(["usp_X"]))
+
+    def test_registered_with_1c_stamp(self):
+        self.assertIs(srv.sql_tools._refs_stamp, srv._index_loaded_at)
+
+
 if __name__ == "__main__":
     unittest.main()

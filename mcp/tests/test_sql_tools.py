@@ -136,11 +136,45 @@ PACK_REFS = {  # кто в 1С упоминает имена: каждую ве�
 class VersionsTest(unittest.TestCase):
     def setUp(self):
         st._cache.clear()
-        self._refs = st._refs_1c
+        self._refs, self._stamp = st._refs_1c, getattr(st, "_refs_stamp", None)
+        self._retry = getattr(st, "VERSIONS_RETRY_SEC", None)
 
     def tearDown(self):
         st._cache.clear()
-        st.set_refs_1c(self._refs)
+        if self._stamp is not None:
+            st.set_refs_1c(self._refs, self._stamp)
+            st.VERSIONS_RETRY_SEC = self._retry
+        else:
+            st.set_refs_1c(self._refs)
+
+    def test_incomplete_refs_recomputed(self):
+        """Дані 1С ще недоступні (None) - результат не кешується довше VERSIONS_RETRY_SEC."""
+        st.set_refs_1c(lambda names: None)
+        c = _Client(PACK)
+        self.assertNotEqual(st.versions(c)["экспортстатистикаупаковки3"]["active"], "ЭкспортСтатистикаУпаковки3")
+        st.VERSIONS_RETRY_SEC = 0
+        st.set_refs_1c(lambda names: {k: v for k, v in PACK_REFS.items() if k in {n.lower() for n in names}})
+        self.assertEqual(st.versions(c)["экспортстатистикаупаковки3"]["active"], "ЭкспортСтатистикаУпаковки3")
+
+    def test_refs_exception_is_incomplete(self):
+        def boom(names):
+            raise RuntimeError("corpus")
+        st.set_refs_1c(boom)
+        c = _Client(PACK)
+        st.versions(c)
+        self.assertFalse(st.objects(c).get("versions_complete"))
+
+    def test_recomputed_when_1c_stamp_changes(self):
+        """Нове завантаження 1С (інший штамп) при тій самій кількості SQL-точок - версії перераховуються."""
+        stamp = ["2026-12-01"]
+        refs = {}
+        st.set_refs_1c(lambda names: {k: v for k, v in refs.items() if k in {n.lower() for n in names}},
+                       lambda: stamp[0])
+        c = _Client(PACK)
+        st.versions(c)
+        refs.update(PACK_REFS)
+        stamp[0] = "2026-12-09"
+        self.assertEqual(st.versions(c)["экспортстатистикаупаковки3"]["active"], "ЭкспортСтатистикаУпаковки3")
 
     def client(self, items, refs=None):
         st.set_refs_1c(lambda names: {k: v for k, v in (refs or {}).items() if k in {n.lower() for n in names}})

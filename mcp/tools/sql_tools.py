@@ -284,12 +284,17 @@ _READ_RELS =("читает", "читает (внешняя база)")
 
 # Обращения к именам из кода 1С: {имя в нижнем регистре: ["Тип.Имя" объектов 1С]}. Задаёт mcp_server
 # (set_refs_1c) - корпус кода 1С живёт там; без него версии определяются только по SQL.
-_refs_1c: Callable[[List[str]], Dict[str, List[str]]] = lambda names: {}
+# None (или исключение) - данных 1С пока нет (индекс грузится): результат неполный и кешируется ненадолго.
+_refs_1c: Callable[[List[str]], Optional[Dict[str, List[str]]]] = lambda names: {}
+# Штамп индекса 1С (1c_meta.loaded_at): сменился - новая загрузка 1С, версии пересчитываются
+_refs_stamp: Callable[[], Any] = lambda: None
+VERSIONS_RETRY_SEC = 30  # versions(): через сколько пересчитать неполный результат (без данных 1С)
 
 
-def set_refs_1c(fn: Callable[[List[str]], Dict[str, List[str]]]) -> None:
-    global _refs_1c
-    _refs_1c = fn
+def set_refs_1c(fn: Callable[[List[str]], Optional[Dict[str, List[str]]]],
+                stamp: Callable[[], Any] = lambda: None) -> None:
+    global _refs_1c, _refs_stamp
+    _refs_1c, _refs_stamp = fn, stamp
 
 
 def _version_families(items: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
@@ -337,16 +342,30 @@ def versions(client) -> Dict[str, Dict[str, Any]]:
     Действующая (active) - единственная лучшая по key = (прямых вызывающих, читателей результата): сначала
     вызовы, чтение - при равенстве; при полном равенстве - с самой поздней modify_date.
     Остальные: used - тоже используется (действующую не выбрать), stale - вероятно устарела,
-    unknown - ни использования, ни дат. Кеш - вместе с objects()."""
+    unknown - ни использования, ни дат. Кеш - вместе с objects() и до смены штампа индекса 1С; без данных 1С
+    (индекс грузится) - не дольше VERSIONS_RETRY_SEC."""
     data = objects(client)
+    try:
+        stamp = _refs_stamp()
+    except Exception:
+        stamp = None
     cached = data.get("versions")
-    if cached is not None:
+    if cached is not None and data.get("versions_stamp") == stamp \
+            and (data.get("versions_complete") or time.time() - data.get("versions_time", 0) < VERSIONS_RETRY_SEC):
         return cached
+    result, complete = _versions_compute(data)
+    # Под ключи кеша objects() без блокировки: словарь заменяется целиком при пересборке снимка
+    data.update({"versions": result, "versions_stamp": stamp, "versions_complete": complete,
+                 "versions_time": time.time()})
+    return result
+
+
+def _versions_compute(data: Dict[str, Any]) -> Tuple[Dict[str, Dict[str, Any]], bool]:
+    """versions() без кеша: (результат, полный ли - были ли данные 1С)."""
     families = _version_families(data.get("items") or [])
     result: Dict[str, Dict[str, Any]] = {}
     if not families:
-        data["versions"] = result
-        return result
+        return result, True
 
     outputs: Dict[str, List[str]] = {}
     for members in families.values():
@@ -360,9 +379,11 @@ def versions(client) -> Dict[str, Dict[str, Any]]:
             outputs[m["name"]] = sorted(x for x in per[m["name"]] if written[x.lower()] == 1 and x.lower() not in own)
     names = [m["name"] for ms in families.values() for m in ms] + [t for ts in outputs.values() for t in ts]
     try:
-        refs = _refs_1c(names) or {}
+        refs = _refs_1c(names)
     except Exception:
-        refs = {}
+        refs = None
+    complete = refs is not None
+    refs = refs or {}
     for root, members in families.items():
         own = {m["name"].lower() for m in members}
         evidence: Dict[str, Dict[str, Any]] = {}
@@ -413,8 +434,7 @@ def versions(client) -> Dict[str, Dict[str, Any]]:
         family = {"family": root, "members": order, "active": active, "reason": reason, "evidence": evidence}
         for m in members:
             result[m["name"].lower()] = {**family, "status": evidence[m["name"]]["status"]}
-    data["versions"] = result
-    return result
+    return result, complete
 
 
 def version_of(client, o: Dict[str, Any]) -> Optional[Dict[str, Any]]:

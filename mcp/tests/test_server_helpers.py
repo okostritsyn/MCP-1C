@@ -9,8 +9,8 @@ _all_of_kind_suffix, _proc_label, _proc_key, _is_global_method, form_module_name
 _chunk_group_key, _is_indexed_field, _field_flags, _refs_text, _form_element_line.
 
 Функції, що читають індекс (_name_index, _copies_index, config_files.module_file_line), підмінено малими
-підробками - тести не залежать від вмісту індексу WMS. Потрібен лише доступний Qdrant (mcp_server підключається
-під час імпорту) і fastmcp; інакше тести пропускаються.
+підробками - тести не залежать від вмісту індексу WMS. Потрібен лише fastmcp (є в контейнері mcp-server); Qdrant
+не потрібен - без нього імпорт mcp_server не чекає його готовності (QDRANT_WAIT_TIMEOUT=0). Без fastmcp - пропуск.
 
 Запуск (з кореня репозиторію):
   MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -T -v "$(pwd -W)/mcp:/app" mcp-server \
@@ -37,8 +37,11 @@ def _qdrant_reachable() -> bool:
 
 # Локально без залежностей сервера (fastmcp) - пропуск, а не помилка імпорту
 import importlib.util  # noqa: E402
-QDRANT = _qdrant_reachable() and importlib.util.find_spec("fastmcp") is not None
-if QDRANT:
+SERVER = importlib.util.find_spec("fastmcp") is not None   # mcp_server імпортується (без даних Qdrant)
+QDRANT = SERVER and _qdrant_reachable()
+if SERVER:
+    if not QDRANT:
+        os.environ["QDRANT_WAIT_TIMEOUT"] = "0"   # імпорт не чекає /readyz недоступного Qdrant
     # test_sql_tools підставляє заглушку config (unittest discover імпортує його раніше) - серверу потрібен справжній
     if not hasattr(sys.modules.get("config"), "QDRANT_HOST"):
         sys.modules.pop("config", None)
@@ -71,7 +74,7 @@ def fake_name_index(objects):
 
 
 # ------------------------------------------------------------------------------------------- cap_response
-@unittest.skipUnless(QDRANT, "Qdrant недоступен или нет fastmcp")
+@unittest.skipUnless(SERVER, "нет fastmcp")
 class TestCapResponse(unittest.TestCase):
     def test_short_text_unchanged(self):
         self.assertEqual(srv.cap_response("Справочник.Номенклатура", limit=100), "Справочник.Номенклатура")
@@ -107,7 +110,7 @@ class TestCapResponse(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------------------- _cache_fresh
-@unittest.skipUnless(QDRANT, "Qdrant недоступен или нет fastmcp")
+@unittest.skipUnless(SERVER, "нет fastmcp")
 class TestCacheFresh(unittest.TestCase):
     def test_empty_cache_not_fresh(self):
         self.assertFalse(srv._cache_fresh(None, "2026-12-04T10:00", 10, 60))
@@ -131,7 +134,7 @@ class TestCacheFresh(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------------------- слова і основи
-@unittest.skipUnless(QDRANT, "Qdrant недоступен или нет fastmcp")
+@unittest.skipUnless(SERVER, "нет fastmcp")
 class TestNameWordsAndStems(unittest.TestCase):
     def test_camel_case_split(self):
         self.assertEqual(srv._name_words("СлужебныйВносВыносДенег"), ["служебный", "внос", "вынос", "денег"])
@@ -159,7 +162,7 @@ class TestNameWordsAndStems(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------------------- копії об'єктів
-@unittest.skipUnless(QDRANT, "Qdrant недоступен или нет fastmcp")
+@unittest.skipUnless(SERVER, "нет fastmcp")
 class TestCopies(Patch, unittest.TestCase):
     OBJECTS = [
         {"object_type": "Справочник", "object_name": "Номенклатура"},
@@ -230,7 +233,7 @@ MODULE = {
 }
 
 
-@unittest.skipUnless(QDRANT, "Qdrant недоступен или нет fastmcp")
+@unittest.skipUnless(SERVER, "нет fastmcp")
 class TestModuleHelpers(Patch, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -300,7 +303,7 @@ def long_proc(n_body: int = 48) -> dict:
             "procedure_name": "ПровестиДокумент", "start_line": 100, "full_code": "\n".join(lines)}
 
 
-@unittest.skipUnless(QDRANT, "Qdrant недоступен или нет fastmcp")
+@unittest.skipUnless(SERVER, "нет fastmcp")
 class TestProcedureCodeExcerpt(unittest.TestCase):
     def test_short_procedure_whole(self):
         p = {"full_code": "Процедура А()\n\tБ();\nКонецПроцедуры", "start_line": 5}
@@ -349,7 +352,7 @@ class TestProcedureCodeExcerpt(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------------------- виклики SQL з 1С
-@unittest.skipUnless(QDRANT, "Qdrant недоступен или нет fastmcp")
+@unittest.skipUnless(SERVER, "нет fastmcp")
 class TestSqlCallPattern(Patch, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -401,7 +404,7 @@ class TestSqlCallPattern(Patch, unittest.TestCase):
         self.assertFalse(srv._in_sql_comment('|-- старое\n', self.p))  # совпадений нет - не комментарий
 
 
-@unittest.skipUnless(QDRANT, "Qdrant недоступен или нет fastmcp")
+@unittest.skipUnless(SERVER, "нет fastmcp")
 class TestSqlAccessKind(unittest.TestCase):
     NAMES = ["[dbo].[Остатки]"]
 
@@ -439,7 +442,7 @@ class TestSqlAccessKind(unittest.TestCase):
         self.assertEqual(self.kind('|from Остатки', ['//|DELETE']), "читает")
 
 
-@unittest.skipUnless(QDRANT, "Qdrant недоступен или нет fastmcp")
+@unittest.skipUnless(SERVER, "нет fastmcp")
 class TestSmallSqlHelpers(unittest.TestCase):
     def test_sql_call_entries(self):
         self.assertEqual(srv._sql_call_entries(["ВыгрузитьОстатки", {"name": "udf_Цена", "kind": "func"}]),
@@ -453,7 +456,7 @@ class TestSmallSqlHelpers(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------------------- підписки на події
-@unittest.skipUnless(QDRANT, "Qdrant недоступен или нет fastmcp")
+@unittest.skipUnless(SERVER, "нет fastmcp")
 class TestSubscriptionSources(Patch, unittest.TestCase):
     OBJECTS = [
         {"object_type": "Документ", "object_name": "ЗаказКлиента"},
@@ -509,7 +512,7 @@ PROC = {"object_type": "ОбщийМодуль", "object_name": "ОбщегоН�
         "procedure_name": "СообщитьПользователю", "is_export": True, "start_line": 10, "end_line": 25}
 
 
-@unittest.skipUnless(QDRANT, "Qdrant недоступен или нет fastmcp")
+@unittest.skipUnless(SERVER, "нет fastmcp")
 class TestProcedureLabels(unittest.TestCase):
     def test_proc_key(self):
         self.assertEqual(srv._proc_key(PROC),
@@ -545,7 +548,7 @@ class TestProcedureLabels(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------------------- форми
-@unittest.skipUnless(QDRANT, "Qdrant недоступен или нет fastmcp")
+@unittest.skipUnless(SERVER, "нет fastmcp")
 class TestFormModuleNames(unittest.TestCase):
     def test_form_module_name(self):
         self.assertEqual(srv.form_module_name("ФормаЭлемента"), "МодульФормы_ФормаЭлемента")
@@ -569,7 +572,7 @@ class TestFormModuleNames(unittest.TestCase):
             self.assertEqual(srv._form_name_for_module("Документ", "Х", srv.form_module_name(form)), form)
 
 
-@unittest.skipUnless(QDRANT, "Qdrant недоступен или нет fastmcp")
+@unittest.skipUnless(SERVER, "нет fastmcp")
 class TestFormElementLine(unittest.TestCase):
     """Рядок елемента get_form_structure: колонки ТабличногоПоля звичайної форми."""
     TF = {"name": "Товары", "type": "ТабличноеПоле",
@@ -606,7 +609,7 @@ class TestFormElementLine(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------------------- поля і посилання
-@unittest.skipUnless(QDRANT, "Qdrant недоступен или нет fastmcp")
+@unittest.skipUnless(SERVER, "нет fastmcp")
 class TestFieldFlagsAndRefs(unittest.TestCase):
     def test_is_indexed_field(self):
         self.assertTrue(srv._is_indexed_field({"Индексирование": "Индексировать"}))

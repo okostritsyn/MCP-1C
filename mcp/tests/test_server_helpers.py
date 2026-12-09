@@ -42,11 +42,15 @@ import importlib.util  # noqa: E402
 SERVER = importlib.util.find_spec("fastmcp") is not None   # mcp_server імпортується (без даних Qdrant)
 QDRANT = SERVER and _qdrant_reachable()
 if SERVER:
-    if not QDRANT:
-        os.environ["QDRANT_WAIT_TIMEOUT"] = "0"   # імпорт не чекає /readyz недоступного Qdrant
     # test_sql_tools підставляє заглушку config (unittest discover імпортує його раніше) - серверу потрібен справжній
     if not hasattr(sys.modules.get("config"), "QDRANT_HOST"):
         sys.modules.pop("config", None)
+    if not QDRANT:
+        # Імпорт не чекає /readyz недоступного Qdrant. Змінна оточення не допоможе, якщо config уже імпортовано
+        # іншим тестовим модулем (unittest discover) - тому й значення в самому модулі
+        os.environ["QDRANT_WAIT_TIMEOUT"] = "0"
+        import config  # noqa: E402
+        config.QDRANT_WAIT_TIMEOUT = 0
     import logging
     logging.getLogger("httpx").setLevel(logging.WARNING)  # без журналу кожного запиту до Qdrant
     os.environ.setdefault("QDRANT_WAIT_TIMEOUT", "15")

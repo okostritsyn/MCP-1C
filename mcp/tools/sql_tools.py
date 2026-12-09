@@ -71,6 +71,10 @@ def _strip_line_comment(line: str) -> Tuple[str, str]:
     return line, ""
 
 
+# Индекс без line_map (старый sql_loader): номера от CREATE, не как в файле
+OLD_NUMBERING_NOTE = "ℹ️ номера строк от CREATE: шапка SSMS не считается - с файлом не совпадают"
+
+
 def line_numbers(o: Dict[str, Any]) -> List[int]:
     """Номер строки файла-скрипта для каждой строки o["text"]: по карте line_map парсера (отрезки
     [строка текста, строка файла]); без карты (старый индекс) - 1..n, как в тексте."""
@@ -867,7 +871,7 @@ def format_object(client, o: Dict[str, Any], start_line: Optional[int], end_line
     lo, hi = nums[lo_i], nums[hi_i]
     out += ["", f"## Текст (строки {lo}-{hi} из {last})"]
     if not o.get("line_map") and o.get("file"):
-        out.append("ℹ️ номера строк от CREATE: шапка SSMS не считается - с файлом не совпадают")
+        out.append(OLD_NUMBERING_NOTE)
     out.append("```sql")
     width = len(str(hi))
     out += [f"{nums[i]:>{width}}: {lines[i]}" for i in range(lo_i, hi_i + 1)]
@@ -955,6 +959,8 @@ def search_text(client, pattern: "re.Pattern", limit: int, context: int = 0, nam
             continue
         nums = line_numbers(o)
         out.append(f"🗄️ {kind_label(o)} {o['name']}{version_mark(client, o)}")
+        if not o.get("line_map") and o.get("file"):
+            out.append(f"  {OLD_NUMBERING_NOTE}")
         # Закомментированные строки (--) - в последнюю очередь: в квоту сначала попадает рабочий код
         code_hits = [i for i in hits if not lines[i].lstrip().startswith("--")]
         picked = sorted((code_hits + [i for i in hits if i not in code_hits])[:q])

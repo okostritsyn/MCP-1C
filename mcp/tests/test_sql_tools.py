@@ -118,6 +118,12 @@ class LineNumbersTest(unittest.TestCase):
         rows = st.text_map("update dbo.T set a = 1\nupdate dbo.T set a = 2", [5, 9])
         self.assertEqual([r.split()[0] for r in rows], ["5-9"])
 
+    def test_search_text_old_index_note(self):
+        old = {k: v for k, v in OBJ_MAP.items() if k != "line_map"}
+        st.objects = lambda client: {"items": [old]}
+        lines, _, _ = st.search_text(None, re.compile("select 3"), 10)
+        self.assertIn("  ℹ️ номера строк от CREATE: шапка SSMS не считается - с файлом не совпадают", lines)
+
     def test_search_text_numbers(self):
         lines, _, _ = st.search_text(None, re.compile("select 3"), 10)
         self.assertTrue(any(l.strip().startswith(">13: select 3") for l in lines), lines)

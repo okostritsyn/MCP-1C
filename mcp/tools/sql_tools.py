@@ -314,12 +314,17 @@ def _version_families(items: List[Dict[str, Any]]) -> Dict[Tuple[Any, str], List
     for o in items:
         if not o.get("copy_of"):
             continue
-        root, seen = o["copy_of"], set()
+        root, path = o["copy_of"], []
         while True:  # цепочка X_2022_old -> X_2022 -> X
             parent = by_lower.get((o.get("kind"), root.lower()))
-            if not parent or not parent.get("copy_of") or root.lower() in seen:
+            if not parent or not parent.get("copy_of"):
                 break
-            seen.add(root.lower())
+            if root.lower() in path:
+                # Цикл (A -> B -> A): корень - наименьшее имя самого цикла (без ведущей к нему цепочки) -
+                # одно для всех объектов, с какого ни начни
+                root = min(path[path.index(root.lower()):])
+                break
+            path.append(root.lower())
             root = parent["copy_of"]
         families.setdefault((o.get("kind"), root.lower()), []).append(o)
     for key, members in families.items():

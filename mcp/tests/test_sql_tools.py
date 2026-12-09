@@ -292,6 +292,17 @@ class VersionsTest(unittest.TestCase):
         items = [proc("A", "B"), proc("B", "A")]
         self.assertIsInstance(st.versions(self.client(items)), dict)
 
+    def test_copy_cycle_one_family(self):
+        """Цикл copy_of (A -> B -> A, і X -> A): одне сімейство з коренем - найменшим ім'ям циклу."""
+        for items in ([proc("A", "B"), proc("B", "A"), proc("X", "A")],
+                      [proc("X", "A"), proc("B", "A"), proc("A", "B")],
+                      [proc("X", "0Y"), proc("0Y", "A"), proc("A", "B"), proc("B", "A")]):   # ланцюжок до циклу
+            st._cache.clear()
+            c = self.client(items)
+            infos = [st.version_of(c, o) for o in items]
+            self.assertEqual({i["family"] for i in infos}, {"a"}, items)
+            self.assertEqual(sorted(infos[0]["members"]), sorted(o["name"] for o in items))
+
     def test_called_version_never_stale(self):
         """Версію, яку прямо викликають (Отчет.А), не ховає діюча, обрана за датою: USED, не згортається."""
         items = [proc("P", modify_date="2023-01-01"), proc("P2", "P", modify_date="2025-01-01")]

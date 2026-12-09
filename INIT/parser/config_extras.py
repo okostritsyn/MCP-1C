@@ -120,17 +120,52 @@ _GUID_RE = re.compile(r'\{"#",\s*([0-9a-fA-F-]{36})\s*\}')
 _QUOTED_RE = re.compile(r'"([A-Za-zА-Яа-яЁё_][\wА-Яа-яЁё]*)"')
 
 
+# Описание типа - первое свойство элемента: {<GUID типа>,<id>,{<версия>,{"Pattern",...} (ТабличноеПоле, §7)
+_ELEMENT_PROPS_RE = re.compile(r'\{([0-9a-fA-F-]{36}),\d+,\{\d+,\s*$')
+_ELEMENT_NAME_RE = re.compile(r'\{14,"([^"]*)"')
+
+
+def _element_name(text: str, start: int) -> Optional[str]:
+    """Имя элемента, начинающегося с «{» в позиции start: его запись [4] {14,"Имя",...} (spec §4) -
+    дочерний список первого уровня, а не имя вложенного элемента или колонки."""
+    depth, i = 0, start - 1
+    while i + 1 < len(text):
+        i += 1
+        ch = text[i]
+        if ch == '"':   # строка целиком (кавычка внутри удвоена - две строки подряд): скобки в ней не считаются
+            end = text.find('"', i + 1)
+            if end < 0:
+                return None
+            i = end
+            continue
+        if ch == "{":
+            depth += 1
+            if depth == 2:
+                m = _ELEMENT_NAME_RE.match(text, i)
+                if m:
+                    return m.group(1)
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return None
+    return None
+
+
 def ordinary_form_references(form_text: str, type_map: Dict[str, str]) -> List[Dict[str, str]]:
     """Реквизиты/поля обычной формы со ссылочными типами конфигурации: [{name, type}].
-    Имя - последняя непустая строка в кавычках перед описанием типа (имя реквизита или элемента)."""
+    Тип - свойство элемента (ТабличноеПоле: тип связанного значения) - имя элемента из его записи {14,"Имя"};
+    иначе имя - последняя непустая строка в кавычках перед описанием типа (реквизит, колонка)."""
     result, seen = [], set()
     for m in _PATTERN_RE.finditer(form_text or ""):
         types = [type_map[g.lower()] for g in _GUID_RE.findall(m.group(1)) if g.lower() in type_map]
         if not types:
             continue
         before = form_text[max(0, m.start() - 400):m.start()]
-        names = [q for q in _QUOTED_RE.findall(before) if q not in ("Pattern", "ru", "en", "uk")]
-        name = names[-1] if names else "?"
+        owner = _ELEMENT_PROPS_RE.search(before)
+        name = _element_name(form_text, max(0, m.start() - 400) + owner.start()) if owner else None
+        if not name:
+            names = [q for q in _QUOTED_RE.findall(before) if q not in ("Pattern", "ru", "en", "uk")]
+            name = names[-1] if names else "?"
         key = (name, ", ".join(types))
         if key in seen:
             continue

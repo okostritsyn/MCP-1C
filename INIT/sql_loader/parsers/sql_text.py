@@ -75,12 +75,22 @@ def script_meta(text: str) -> Dict[str, str]:
 def clean_script(text: str) -> str:
     """Убрать шапку SSMS (USE, GO, SET ANSI_NULLS..., /****** Object ******/); текст начинается с CREATE
     или с комментария перед ним. Пустые строки в начале и конце убираются."""
-    lines = [l for l in text.split('\n') if not _SSMS_LINE_RE.match(l)]
-    while lines and not lines[0].strip():
-        lines.pop(0)
-    while lines and not lines[-1].strip():
-        lines.pop()
-    return '\n'.join(l.rstrip() for l in lines)
+    return clean_script_map(text)[0]
+
+
+def clean_script_map(text: str) -> Tuple[str, List[List[int]]]:
+    """clean_script и карта строк: отрезки [строка текста, строка файла] (с 1) - новый отрезок там, где
+    вырезаны строки (шапка SSMS, GO / SET посередине). По карте сервер показывает номера строк файла."""
+    kept = [(no, l) for no, l in enumerate(text.split('\n'), 1) if not _SSMS_LINE_RE.match(l)]
+    while kept and not kept[0][1].strip():
+        kept.pop(0)
+    while kept and not kept[-1][1].strip():
+        kept.pop()
+    line_map: List[List[int]] = []
+    for i, (no, _) in enumerate(kept, 1):
+        if not line_map or no - i != line_map[-1][1] - line_map[-1][0]:
+            line_map.append([i, no])
+    return '\n'.join(l.rstrip() for _, l in kept), line_map
 
 
 def strip_comments(text: str) -> str:
@@ -553,7 +563,7 @@ def table_structure(text: str, create: re.Match) -> Dict[str, Any]:
 # ------------------------------------------------------------------ объект целиком
 def parse_object(text: str, kind_hint: str = "", schema_hint: str = "", name_hint: str = "") -> Optional[Dict[str, Any]]:
     """Объект из текста CREATE ...; None - если CREATE не найден."""
-    text = clean_script(text)
+    text, line_map = clean_script_map(text)
     create = _CREATE_RE.search(strip_comments(text))
     if not create:
         return None
@@ -561,7 +571,7 @@ def parse_object(text: str, kind_hint: str = "", schema_hint: str = "", name_hin
     schema = parts[-2] if len(parts) >= 2 else (schema_hint or "dbo")
     name = parts[-1]
     kind = KINDS[create.group(1).lower()]
-    obj: Dict[str, Any] = {"schema": schema, "name": name, "kind": kind, "text": text}
+    obj: Dict[str, Any] = {"schema": schema, "name": name, "kind": kind, "text": text, "line_map": line_map}
     header, body_start = _header_and_body(text, create)
 
     if kind in ("procedure", "function"):

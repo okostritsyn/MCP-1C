@@ -10,7 +10,33 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from parsers.names_1c import is_1c_table, table_1c_head  # noqa: E402
-from parsers.sql_text import cte_targets, dependencies, view_mapping  # noqa: E402
+from parsers.sql_text import (clean_script, clean_script_map, cte_targets, dependencies,  # noqa: E402
+                              parse_object, view_mapping)
+
+SCRIPT = ("USE [Db]\nGO\n/****** Object:  StoredProcedure [dbo].[P]    Script Date: 01.12.2026 10:00:00 ******/\n"
+          "SET ANSI_NULLS ON\nGO\nSET QUOTED_IDENTIFIER ON\nGO\n-- описание\nCREATE PROCEDURE dbo.P\nAS\n"
+          "select 1\nGO\nselect 2\nGO\n")
+
+
+class LineMapTest(unittest.TestCase):
+    """Карта рядків очищеного тексту до рядків файлу-скрипта (шапка SSMS і GO посередині вирізані)."""
+
+    def test_header_and_inner_go(self):
+        text, line_map = clean_script_map(SCRIPT)
+        self.assertEqual(text.split("\n"), ["-- описание", "CREATE PROCEDURE dbo.P", "AS", "select 1", "select 2"])
+        self.assertEqual(line_map, [[1, 8], [5, 13]])
+
+    def test_no_header(self):
+        self.assertEqual(clean_script_map("CREATE PROCEDURE dbo.P\nAS\nselect 1")[1], [[1, 1]])
+
+    def test_blank_after_header(self):
+        self.assertEqual(clean_script_map("USE [Db]\nGO\n\n\nCREATE PROCEDURE dbo.P\nAS\nselect 1")[1], [[1, 5]])
+
+    def test_clean_script_unchanged(self):
+        self.assertEqual(clean_script(SCRIPT), clean_script_map(SCRIPT)[0])
+
+    def test_parse_object_has_map(self):
+        self.assertEqual(parse_object(SCRIPT)["line_map"], [[1, 8], [5, 13]])
 
 
 def deps(body: str):

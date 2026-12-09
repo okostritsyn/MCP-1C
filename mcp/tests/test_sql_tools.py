@@ -237,5 +237,33 @@ class VersionsTest(unittest.TestCase):
         self.assertIn("ЭкспортСтатистикаУпаковки3 (процедура) - 1; + копий 2", summary)
 
 
+
+class ObjectsCacheTest(unittest.TestCase):
+    """objects(): число точок - не частіше COUNT_CHECK_SEC; перебудова - у новий словник."""
+    def setUp(self):
+        st._cache.clear()
+        self._check = st.COUNT_CHECK_SEC
+
+    def tearDown(self):
+        st.COUNT_CHECK_SEC = self._check
+        st._cache.clear()
+
+    def test_rebuild_keeps_old_dict(self):
+        st.COUNT_CHECK_SEC = 0
+        o1 = st.objects(_Client([proc("P")]))
+        o2 = st.objects(_Client([proc("P"), proc("Q")]))
+        self.assertIsNot(o1, o2)
+        self.assertEqual([o["name"] for o in o1["items"]], ["P"])
+
+    def test_count_checked_once_per_interval(self):
+        c = _Client([proc("P")])
+        calls = []
+        orig = c.get_collection
+        c.get_collection = lambda n: calls.append(n) or orig(n)
+        for _ in range(3):
+            st.objects(c)
+        self.assertEqual(len(calls), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

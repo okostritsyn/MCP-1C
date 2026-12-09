@@ -8,6 +8,7 @@ SQL_INDEX=auto (по умолчанию) - включён, если коллек
 MCP к SQL Server не подключается - только к Qdrant.
 """
 import re
+import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -22,6 +23,7 @@ MAP_MIN_LINES = 200     # get_sql_object_code: карта текста (стро
 MAP_MAX_ENTRIES = 80
 
 _cache: Dict[str, Any] = {}
+_objects_lock = threading.Lock()   # только сборка objects(); versions() под ней не вызывает код mcp_server
 
 
 # ------------------------------------------------------------------ карта длинного текста
@@ -146,16 +148,28 @@ def objects(client) -> Dict[str, Any]:
     Число точек спрашивается у Qdrant не чаще раза в COUNT_CHECK_SEC: в одном ответе objects() зовут сотни раз
     (is_secondary при сортировке выдачи), и каждый запрос к Qdrant - десятки миллисекунд."""
     now = time.time()
-    if _cache.get("items") is not None and now - _cache.get("checked", 0) < COUNT_CHECK_SEC \
-            and now - _cache.get("time", 0) < NAME_INDEX_TTL:
-        return _cache
+    cache = _cache
+    if cache.get("items") is not None and now - cache.get("checked", 0) < COUNT_CHECK_SEC \
+            and now - cache.get("time", 0) < NAME_INDEX_TTL:
+        return cache
     try:
         count = client.get_collection(COLLECTION_SQL).points_count
     except Exception:
         return {"items": [], "by_name": {}, "source": {}, "users": {}, "user_prefixes": []}
-    if _cache.get("count") == count and time.time() - _cache.get("time", 0) < NAME_INDEX_TTL:
-        _cache["checked"] = now
-        return _cache
+    if cache.get("count") == count and time.time() - cache.get("time", 0) < NAME_INDEX_TTL:
+        cache["checked"] = now   # ключ добавляется, не удаляется - читателю безопасно
+        return cache
+    # Сборка - в новый словарь под блокировкой: поток, держащий старый кеш, не видит его пустым,
+    # а прогрев и запрос не собирают снимок дважды
+    with _objects_lock:
+        cache = _cache
+        if cache.get("count") == count and time.time() - cache.get("time", 0) < NAME_INDEX_TTL:
+            return cache
+        return _objects_build(client, count)
+
+
+def _objects_build(client, count: int) -> Dict[str, Any]:
+    global _cache
     items, offset = [], None
     while True:
         batch, offset = client.scroll(COLLECTION_SQL, limit=500, offset=offset, with_payload=True,
@@ -190,9 +204,9 @@ def objects(client) -> Dict[str, Any]:
                     continue
                 for key in {ref.lower(), short}:
                     users.setdefault(key, []).append((o, rel))
-    _cache.clear()
-    _cache.update({"count": count, "time": time.time(), "checked": time.time(), "items": items, "by_name": by_name, "source": source,
-                   "users": users, "user_prefixes": prefixes})
+    now = time.time()
+    _cache = {"count": count, "time": now, "checked": now, "items": items, "by_name": by_name, "source": source,
+              "users": users, "user_prefixes": prefixes}
     return _cache
 
 

@@ -20,6 +20,7 @@ import os
 import socket
 import sys
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -632,6 +633,37 @@ class TestFieldFlagsAndRefs(unittest.TestCase):
         self.assertEqual(srv._refs_text(2, ["МодульОбъекта:10 ПриЗаписи", "МодульФормы_ФормаЭлемента:5"]),
                          "МодульОбъекта:10 ПриЗаписи, МодульФормы_ФормаЭлемента:5")
         self.assertEqual(srv._refs_text(7, ["МодульОбъекта:10"]), "МодульОбъекта:10 … всего 7")
+
+
+
+# ------------------------------------------------------------------------------------------- кеші і прогрів
+@unittest.skipUnless(SERVER, "нет fastmcp")
+class TestCacheRebuild(Patch, unittest.TestCase):
+    """Кеш перебудовується в новий словник: потік, що тримає старий, не бачить його порожнім."""
+
+    def test_code_corpus_rebuild_keeps_old_dict(self):
+        pts = [types.SimpleNamespace(payload={"object_type": "ОбщийМодуль", "object_name": "М",
+                                              "module_name": "Модуль", "code": "А = 1;"})]
+        self.patch(srv, "_scroll_all", lambda coll, fields, page=0: pts if coll == srv.COLLECTION_MODULES else [])
+        self.patch(srv, "_cache_fresh", lambda *a: False)
+        c1 = srv._code_corpus()
+        c2 = srv._code_corpus()
+        self.assertIsNot(c1, c2)
+        self.assertEqual(len(c1["entries"]), 1)        # старий словник цілий
+
+    def test_warmup_step_failure_does_not_stop_others(self):
+        called = []
+
+        def boom():
+            raise RuntimeError("qdrant")
+        self.patch(srv, "_code_corpus", boom)
+        for name in ("_lex_index", "_call_graph", "_copies_index", "_sql_lex_index"):
+            self.patch(srv, name, lambda n=name: called.append(n))
+        self.patch(srv.sql_tools, "objects", lambda c: called.append("objects"))
+        self.patch(srv.sql_tools, "versions", lambda c: called.append("versions"))
+        srv._warmup()
+        self.assertEqual(called, ["_lex_index", "_call_graph", "_copies_index", "objects", "versions",
+                                  "_sql_lex_index"])
 
 
 if __name__ == "__main__":

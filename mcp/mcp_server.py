@@ -16,6 +16,7 @@ import functools
 import logging
 import math
 import re
+import threading
 import time
 
 from config import (
@@ -192,6 +193,9 @@ _NAME_WORD_RE = re.compile(r"[А-ЯЁA-Z]+(?=[А-ЯЁA-Z][а-яёa-z]|\b|_|\d)|[
 _LEX_STOP_STEMS = {"проце", "функц", "котор", "чтобы", "также", "нужно", "найти", "должн", "какой", "какая",
                    "этого", "через", "когда", "сдела", "место", "реали"}
 _lex_index_cache: Dict[str, Any] = {}
+# Сборка ленивых кешей (корпус кода, лексика, граф вызовов): прогрев и запросы не собирают одно и то же дважды.
+# Кеш собирается в новый словарь и подменяется одним присваиванием - читатель старого не видит его пустым.
+_CACHE_BUILD_LOCK = threading.RLock()
 LEX_RRF_K = 60
 
 
@@ -204,8 +208,15 @@ def _lex_index() -> Dict[str, Any]:
     """Слова имён и комментариев процедур; пересобирается вместе с индексом имён."""
     items = _name_index(COLLECTION_PROCEDURES, ["object_type", "object_name", "module_name", "procedure_name",
                                                 "is_export", "comments"])
-    if _lex_index_cache.get("items") is items:
-        return _lex_index_cache
+    cache = _lex_index_cache
+    if cache.get("items") is items:
+        return cache
+    with _CACHE_BUILD_LOCK:
+        return _lex_index_cache if _lex_index_cache.get("items") is items else _lex_index_build(items)
+
+
+def _lex_index_build(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    global _lex_index_cache
     entries = []
     for p in items:
         comment = (p.get("comments") or "").split("\n")[0].lower()
@@ -214,8 +225,7 @@ def _lex_index() -> Dict[str, Any]:
         entries.append((p, set(_name_words(p.get("procedure_name"))),
                         {w for w in re.split(r"[^\wА-Яа-яЁё]+", comment) if len(w) >= 3},
                         set(_name_words(p.get("object_name"))) | set(_name_words(p.get("object_type")))))
-    _lex_index_cache.clear()
-    _lex_index_cache.update({"items": items, "entries": entries, "df": {}})
+    _lex_index_cache = {"items": items, "entries": entries, "df": {}}
     return _lex_index_cache
 
 
@@ -3811,8 +3821,15 @@ def _call_graph() -> Dict[str, Any]:
     """Индексы для обхода вызовов. calls_to парсера: "Модуль.Метод" (общий модуль, модуль менеджера
     через Документы.X.Метод) или "Метод" (вызов без точки). Сравнение без учёта регистра."""
     items = _name_index(COLLECTION_PROCEDURES, _CALL_FIELDS)
-    if _call_graph_cache.get("items") is items:
-        return _call_graph_cache
+    cache = _call_graph_cache
+    if cache.get("items") is items:
+        return cache
+    with _CACHE_BUILD_LOCK:
+        return _call_graph_cache if _call_graph_cache.get("items") is items else _call_graph_build(items)
+
+
+def _call_graph_build(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    global _call_graph_cache
     by_call: Dict[str, List[Dict[str, Any]]] = {}      # строка вызова -> кто так вызывает
     by_obj_proc: Dict[tuple, List[Dict[str, Any]]] = {}  # (объект, процедура) -> процедуры
     by_module: Dict[tuple, set] = {}                    # (тип, объект, модуль) -> имена процедур
@@ -3826,9 +3843,8 @@ def _call_graph() -> Dict[str, Any]:
         obj, name = (p.get("object_name") or "").lower(), (p.get("procedure_name") or "").lower()
         by_obj_proc.setdefault((obj, name), []).append(p)
         by_module.setdefault((p.get("object_type"), p.get("object_name"), p.get("module_name")), set()).add(name)
-    _call_graph_cache.clear()
-    _call_graph_cache.update({"items": items, "by_call": by_call, "by_obj_proc": by_obj_proc,
-                              "by_module": by_module, "globals": globals_, "global_common": global_common})
+    _call_graph_cache = {"items": items, "by_call": by_call, "by_obj_proc": by_obj_proc,
+                         "by_module": by_module, "globals": globals_, "global_common": global_common}
     return _call_graph_cache
 
 
@@ -4073,9 +4089,19 @@ def _code_corpus() -> Dict[str, Any]:
     except Exception:
         counts = None
     loaded_at = _index_loaded_at()
+
+    def fresh(c: Dict[str, Any]) -> bool:
+        return _cache_fresh({**c, "count": c["counts"]} if c else None, loaded_at, counts, CODE_CACHE_TTL)
     c = _code_corpus_cache
-    if _cache_fresh({**c, "count": c["counts"]} if c else None, loaded_at, counts, CODE_CACHE_TTL):
+    if fresh(c):
         return c
+    with _CACHE_BUILD_LOCK:
+        c = _code_corpus_cache
+        return c if fresh(c) else _code_corpus_build(counts, loaded_at)
+
+
+def _code_corpus_build(counts: Any, loaded_at: str | None) -> Dict[str, Any]:
+    global _code_corpus_cache
     entries, with_code = [], set()
     for m in _scroll_all(COLLECTION_MODULES, ["object_type", "object_name", "module_name", "code",
                                               "procedures", "functions"], page=100):
@@ -4103,9 +4129,9 @@ def _code_corpus() -> Dict[str, Any]:
         source = f"полный текст {len(with_code)} модулей + код процедур остальных модулей"
     else:
         source = f"полный текст {len(with_code)} модулей"
-    c.clear()
-    c.update({"counts": counts, "loaded_at": loaded_at, "time": time.time(), "entries": entries, "source": source})
-    return c
+    _code_corpus_cache = {"counts": counts, "loaded_at": loaded_at, "time": time.time(), "entries": entries,
+                          "source": source}
+    return _code_corpus_cache
 
 
 def _code_search(pattern: "re.Pattern", object_type: str | None = None, object_name: str | None = None,
@@ -4905,8 +4931,15 @@ def _sql_lex_index() -> Dict[str, Any]:
     """Слова имён SQL-объектов и имён таблиц, которые они пишут / читают (и в других базах);
     пересобирается вместе с кешем объектов снимка. Запись: [(объект, слова имени, пишет, читает)]."""
     items = sql_tools.objects(qdrant_client)["items"]
-    if _sql_lex_cache.get("items") is items:
-        return _sql_lex_cache
+    cache = _sql_lex_cache
+    if cache.get("items") is items:
+        return cache
+    with _CACHE_BUILD_LOCK:
+        return _sql_lex_cache if _sql_lex_cache.get("items") is items else _sql_lex_build(items)
+
+
+def _sql_lex_build(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    global _sql_lex_cache
     entries = []
     for o in items:
         written = list(o.get("writes") or [])
@@ -4915,8 +4948,7 @@ def _sql_lex_index() -> Dict[str, Any]:
             (written if set(ops or []) & _SQL_WRITE_OPS else read).append(sql_tools.object_name(ref).rstrip("*"))
         entries.append((o, set(_name_words(o.get("name"))), {w for t in written for w in _name_words(t)},
                         {w for t in read for w in _name_words(t)}))
-    _sql_lex_cache.clear()
-    _sql_lex_cache.update({"items": items, "entries": entries, "df": {}})
+    _sql_lex_cache = {"items": items, "entries": entries, "df": {}}
     return _sql_lex_cache
 
 

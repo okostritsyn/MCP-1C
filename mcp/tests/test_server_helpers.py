@@ -648,11 +648,34 @@ class TestCacheRebuild(Patch, unittest.TestCase):
 
     def setUp(self):
         super().setUp()
-        self._corpus = srv._code_corpus_cache   # збирання підміняє глобальний словник - повернути справжній
+        # збирання підміняє глобальні словники - повернути справжні
+        self._corpus, self._lex = srv._code_corpus_cache, srv._lex_index_cache
 
     def tearDown(self):
-        srv._code_corpus_cache = self._corpus
+        srv._code_corpus_cache, srv._lex_index_cache = self._corpus, self._lex
         super().tearDown()
+
+    def test_code_corpus_waiter_rechecks_current_stamp(self):
+        """Поки потік чекав блокування, інший зібрав корпус нового завантаження - повторно не збирається."""
+        stamps = iter(["old", "new", "new"])
+        self.patch(srv, "_index_loaded_at", lambda: next(stamps))
+        built = []
+        self.patch(srv, "_code_corpus_build", lambda counts, loaded_at: built.append(loaded_at) or {})
+        newer = {"counts": None, "loaded_at": "new", "time": time.time(), "entries": [], "source": ""}
+        srv._code_corpus_cache = newer
+        self.assertIs(srv._code_corpus(), newer)
+        self.assertEqual(built, [])
+
+    def test_lex_index_waiter_rechecks_current_items(self):
+        old_items, new_items = [], []
+        seq = iter([old_items, new_items, new_items])
+        self.patch(srv, "_name_index", lambda coll, fields: next(seq))
+        built = []
+        self.patch(srv, "_lex_index_build", lambda items: built.append(items) or {})
+        newer = {"items": new_items, "entries": [], "df": {}}
+        srv._lex_index_cache = newer
+        self.assertIs(srv._lex_index(), newer)
+        self.assertEqual(built, [])
 
     def test_code_corpus_rebuild_keeps_old_dict(self):
         pts = [types.SimpleNamespace(payload={"object_type": "ОбщийМодуль", "object_name": "М",

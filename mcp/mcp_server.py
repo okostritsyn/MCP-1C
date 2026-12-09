@@ -206,12 +206,13 @@ def _name_words(name: str) -> List[str]:
 
 def _lex_index() -> Dict[str, Any]:
     """Слова имён и комментариев процедур; пересобирается вместе с индексом имён."""
-    items = _name_index(COLLECTION_PROCEDURES, ["object_type", "object_name", "module_name", "procedure_name",
-                                                "is_export", "comments"])
+    fields = ["object_type", "object_name", "module_name", "procedure_name", "is_export", "comments"]
+    items = _name_index(COLLECTION_PROCEDURES, fields)
     cache = _lex_index_cache
     if cache.get("items") is items:
         return cache
     with _CACHE_BUILD_LOCK:
+        items = _name_index(COLLECTION_PROCEDURES, fields)   # пока ждали, индекс имён мог обновиться
         return _lex_index_cache if _lex_index_cache.get("items") is items else _lex_index_build(items)
 
 
@@ -3825,6 +3826,7 @@ def _call_graph() -> Dict[str, Any]:
     if cache.get("items") is items:
         return cache
     with _CACHE_BUILD_LOCK:
+        items = _name_index(COLLECTION_PROCEDURES, _CALL_FIELDS)   # пока ждали, индекс имён мог обновиться
         return _call_graph_cache if _call_graph_cache.get("items") is items else _call_graph_build(items)
 
 
@@ -4083,21 +4085,25 @@ def _code_corpus() -> Dict[str, Any]:
     """Тексты для поиска: полный текст модуля (payload code, этап C1), а для модулей без него -
     код процедур (full_code совпадает со строками start_line..end_line файла).
     Элемент: (object_type, object_name, module_name, первая строка, текст, [(start, end, имя)])."""
-    try:
-        counts = (qdrant_client.get_collection(COLLECTION_MODULES).points_count,
-                  qdrant_client.get_collection(COLLECTION_PROCEDURES).points_count)
-    except Exception:
-        counts = None
-    loaded_at = _index_loaded_at()
+    def stamp() -> Tuple[Any, str | None]:
+        try:
+            counts = (qdrant_client.get_collection(COLLECTION_MODULES).points_count,
+                      qdrant_client.get_collection(COLLECTION_PROCEDURES).points_count)
+        except Exception:
+            counts = None
+        return counts, _index_loaded_at()
 
-    def fresh(c: Dict[str, Any]) -> bool:
+    def fresh(c: Dict[str, Any], counts: Any, loaded_at: str | None) -> bool:
         return _cache_fresh({**c, "count": c["counts"]} if c else None, loaded_at, counts, CODE_CACHE_TTL)
+    counts, loaded_at = stamp()
     c = _code_corpus_cache
-    if fresh(c):
+    if fresh(c, counts, loaded_at):
         return c
     with _CACHE_BUILD_LOCK:
+        # Пока ждали, корпус мог собрать другой поток - уже по новой загрузке: сверяем с текущим штампом
+        counts, loaded_at = stamp()
         c = _code_corpus_cache
-        return c if fresh(c) else _code_corpus_build(counts, loaded_at)
+        return c if fresh(c, counts, loaded_at) else _code_corpus_build(counts, loaded_at)
 
 
 def _code_corpus_build(counts: Any, loaded_at: str | None) -> Dict[str, Any]:
@@ -4946,6 +4952,9 @@ def _sql_lex_index() -> Dict[str, Any]:
     if cache.get("items") is items:
         return cache
     with _CACHE_BUILD_LOCK:
+        # Пока ждали, снимок мог обновиться. objects() под этой блокировкой берёт _objects_lock - обратного
+        # порядка нет: под _objects_lock код mcp_server не вызывается
+        items = sql_tools.objects(qdrant_client)["items"]
         return _sql_lex_cache if _sql_lex_cache.get("items") is items else _sql_lex_build(items)
 
 

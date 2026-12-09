@@ -253,9 +253,10 @@ def object_name(raw: str) -> str:
     return (names[-1] if names else "") + star
 
 
-def find(client, name: str) -> Optional[Dict[str, Any]]:
+def find(client, name: str, kind: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Объект снимка по имени; kind - только этого вида (процедура X и функция X - разные объекты)."""
     n = object_name(name)
-    found = objects(client)["by_name"].get(n.lower())
+    found = [o for o in objects(client)["by_name"].get(n.lower()) or [] if not kind or o.get("kind") == kind]
     return found[0] if found else None
 
 

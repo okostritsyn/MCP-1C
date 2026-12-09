@@ -5026,26 +5026,25 @@ def lexical_sql_search(query: str, kind: str | None = None, limit: int = 20) -> 
 
 def _with_active_versions(found: List[Dict[str, Any]], kind: Optional[str], limit: int) -> List[Dict[str, Any]]:
     """Устаревшая версия в выдаче, а действующей нет (она хуже совпала с запросом: ЭкспортСтатистикаУпаковки3
-    уходила за limit) - действующую ставим сразу после устаревшей. Не больше limit: лишнее снимается с конца,
-    но не вставленная действующая и не устаревшая, после которой она стоит."""
+    уходила за limit) - действующую ставим сразу после устаревшей. Не больше limit: с конца снимаются сначала
+    одиночные объекты, затем пары «устаревшая + действующая» целиком (пара не разрывается); одна пара больше
+    limit (limit=1) - остаётся устаревшая."""
     names = {o["name"] for o in found}
-    result: List[Dict[str, Any]] = []
-    kept = set()  # id объектов, которые обрезка не трогает
+    groups: List[List[Dict[str, Any]]] = []
     for o in found:
-        result.append(o)
+        group = [o]
         info = sql_tools.version_of(qdrant_client, o)
-        if info and info["status"] == sql_tools.VERSION_STALE and info["active"] and info["active"] not in names:
-            active = sql_tools.find(qdrant_client, info["active"])
-            if active and active.get("kind") == o.get("kind") and (not kind or active.get("kind") == kind):
-                result.append(active)
+        if info and info["status"] == sql_tools.VERSION_STALE and info["active"] and info["active"] not in names \
+                and (not kind or o.get("kind") == kind):
+            active = sql_tools.find(qdrant_client, info["active"], kind=o.get("kind"))
+            if active:
+                group.append(active)
                 names.add(active["name"])
-                kept |= {id(o), id(active)}
-    while len(result) > limit:
-        drop = next((i for i in range(len(result) - 1, -1, -1) if id(result[i]) not in kept), None)
-        if drop is None:
-            break
-        del result[drop]
-    return result[:limit]
+        groups.append(group)
+    while sum(len(g) for g in groups) > limit and len(groups) > 1:
+        singles = [i for i, g in enumerate(groups) if len(g) == 1]
+        del groups[singles[-1] if singles else -1]
+    return [o for g in groups for o in g][:limit]
 
 
 def search_sql_objects(query: str, kind: Literal["procedure", "view", "function", "trigger", "table"] | None = None,

@@ -753,11 +753,30 @@ class TestWithActiveVersions(Patch, unittest.TestCase):
 
     def setUp(self):
         super().setUp()
-        objs = {n: {"name": n, "kind": "procedure"} for n in ("A", "A3", "B", "C")}
+        objs = {n: {"name": n, "kind": "procedure"} for n in ("A", "A3", "B", "C", "D", "D3", "E", "E3")}
         self.objs = objs
-        info = {"A": {"status": srv.sql_tools.VERSION_STALE, "active": "A3"}}
-        self.patch(srv.sql_tools, "version_of", lambda c, o: info.get(o["name"]))
-        self.patch(srv.sql_tools, "find", lambda c, n: objs.get(n))
+        stale = srv.sql_tools.VERSION_STALE
+        self.info = {"A": {"status": stale, "active": "A3"}}
+        self.patch(srv.sql_tools, "version_of", lambda c, o: self.info.get(o["name"]))
+        self.funcs = {}   # однойменні функції: find без kind повертає їх першими (як by_name[0])
+
+        def find(c, n, kind=None):
+            if kind is None and n in self.funcs:
+                return self.funcs[n]
+            return objs.get(n) if kind in (None, "procedure") else self.funcs.get(n)
+        self.patch(srv.sql_tools, "find", find)
+
+    def test_active_found_despite_same_name_function(self):
+        """Функція A3 стоїть першою серед однойменних - вставляється процедура A3 (вид застарілої)."""
+        self.funcs["A3"] = {"name": "A3", "kind": "function"}
+        out = srv._with_active_versions([self.objs["A"]], None, 10)
+        self.assertEqual([(o["name"], o["kind"]) for o in out], [("A", "procedure"), ("A3", "procedure")])
+
+    def test_limit_keeps_pairs_whole(self):
+        """Усі застарілі з діючими не влазять у limit - пара знімається цілою, а не розривається."""
+        stale = srv.sql_tools.VERSION_STALE
+        self.info.update({"D": {"status": stale, "active": "D3"}, "E": {"status": stale, "active": "E3"}})
+        self.assertEqual(self.names(["A", "D", "E"], limit=3), ["A", "A3"])
 
     def names(self, found, kind=None, limit=10):
         return [o["name"] for o in srv._with_active_versions([self.objs[n] for n in found], kind, limit)]

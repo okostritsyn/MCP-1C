@@ -321,6 +321,21 @@ class VersionsTest(unittest.TestCase):
 
 
 
+class FindTest(unittest.TestCase):
+    def setUp(self):
+        st._cache.clear()
+
+    def tearDown(self):
+        st._cache.clear()
+
+    def test_find_by_kind(self):
+        """Однойменні функція й процедура: kind вибирає потрібну; без kind - перша, як раніше."""
+        c = _Client([func("A3"), proc("A3")])
+        self.assertEqual(st.find(c, "A3", kind="procedure")["kind"], "procedure")
+        self.assertEqual(st.find(c, "A3")["kind"], "function")
+        self.assertIsNone(st.find(c, "A3", kind="view"))
+
+
 class ObjectsCacheTest(unittest.TestCase):
     """objects(): число точок - не частіше COUNT_CHECK_SEC; перебудова - у новий словник."""
     def setUp(self):

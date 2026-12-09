@@ -3,6 +3,8 @@
 Запуск: python -m unittest discover -s tests из папки mcp (без Qdrant и сервера)."""
 import re
 import sys
+import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -166,7 +168,25 @@ class VersionsTest(unittest.TestCase):
         st.set_refs_1c(boom)
         c = _Client(PACK)
         st.versions(c)
-        self.assertFalse(st.objects(c).get("versions_complete"))
+        self.assertFalse(st.objects(c)["versions_entry"][2])     # (result, stamp, complete, time)
+
+    def test_concurrent_calls_compute_once(self):
+        """Холодний кеш і кілька запитів одночасно - корпус 1С сканується один раз, решта чекає результат."""
+        calls = []
+
+        def refs(names):
+            calls.append(1)
+            time.sleep(0.3)
+            return {}
+        st.set_refs_1c(refs)
+        c = _Client(PACK)
+        st.objects(c)
+        threads = [threading.Thread(target=st.versions, args=(c,)) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(calls), 1)
 
     def test_recomputed_when_1c_stamp_changes(self):
         """Нове завантаження 1С (інший штамп) при тій самій кількості SQL-точок - версії перераховуються."""

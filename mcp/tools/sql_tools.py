@@ -24,6 +24,7 @@ MAP_MAX_ENTRIES = 80
 
 _cache: Dict[str, Any] = {}
 _objects_lock = threading.Lock()   # только сборка objects(); versions() под ней не вызывает код mcp_server
+_versions_lock = threading.Lock()  # расчёт versions(); берётся после objects(), не внутри _objects_lock
 
 
 # ------------------------------------------------------------------ карта длинного текста
@@ -349,20 +350,27 @@ def versions(client) -> Dict[Tuple[Any, str], Dict[str, Any]]:
     stale - вероятно устарела (прямых вызовов нет),
     unknown - ни использования, ни дат. Кеш - вместе с objects() и до смены штампа индекса 1С; без данных 1С
     (индекс грузится) - не дольше VERSIONS_RETRY_SEC."""
-    data = objects(client)
+    data = objects(client)   # до блокировки версий: objects() берёт свою (порядок блокировок - см. _objects_lock)
     try:
         stamp = _refs_stamp()
     except Exception:
         stamp = None
-    cached = data.get("versions")
-    if cached is not None and data.get("versions_stamp") == stamp \
-            and (data.get("versions_complete") or time.time() - data.get("versions_time", 0) < VERSIONS_RETRY_SEC):
-        return cached
-    result, complete = _versions_compute(data)
-    # Под ключи кеша objects() без блокировки: словарь заменяется целиком при пересборке снимка
-    data.update({"versions": result, "versions_stamp": stamp, "versions_complete": complete,
-                 "versions_time": time.time()})
-    return result
+
+    def fresh(entry) -> bool:
+        return entry is not None and entry[1] == stamp \
+            and (entry[2] or time.time() - entry[3] < VERSIONS_RETRY_SEC)
+    entry = data.get("versions_entry")   # (результат, штамп 1С, полный ли, время) - читается одним значением
+    if fresh(entry):
+        return entry[0]
+    # Расчёт сканирует весь корпус кода 1С: одновременные запросы ждут один расчёт, а не повторяют его.
+    # Под _versions_lock вызывается код mcp_server (_refs_1c) - сам он versions() под своей блокировкой не зовёт
+    with _versions_lock:
+        entry = data.get("versions_entry")
+        if fresh(entry):
+            return entry[0]
+        result, complete = _versions_compute(data)
+        data["versions_entry"] = (result, stamp, complete, time.time())
+        return result
 
 
 def _versions_compute(data: Dict[str, Any]) -> Tuple[Dict[Tuple[Any, str], Dict[str, Any]], bool]:

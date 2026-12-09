@@ -561,7 +561,11 @@ class FindObjectReferencesTest(ToolTestCase):
 
     META_NOMENKLATURA = [
         "- **Документ.ЗаказКлиента**: ТЧ Товары → реквизит Номенклатура",
-        "- **Обработка.ПечатьЭтикеток**: Реквизит Номенклатура",
+        # Звичайна форма ФормаОбычная (Form.bin): тип зв'язаного значення ТабличногоПоля і колонка Товар.
+        # «поле Форма» - ім'я за евристикою ordinary_form_references (останній рядок у лапках перед Pattern:
+        # заголовок вікна), а не елемент Товары
+        "- **Обработка.ПечатьЭтикеток**: Форма ФормаОбычная → реквизит/поле Форма, "
+        "Форма ФормаОбычная → реквизит/поле Товар, Реквизит Номенклатура",
         "- **Отчет.АнализПродаж**: СКД ОсновнаяСхемаКомпоновкиДанных → поле Номенклатура",
         "- **РегистрНакопления.ОстаткиТоваров**: Измерение Номенклатура",
         "- **РегистрСведений.ЦеныНоменклатуры**: Измерение Номенклатура",
@@ -569,9 +573,9 @@ class FindObjectReferencesTest(ToolTestCase):
     ]
 
     def test_metadata_code_and_sql(self):
-        """Справочник.Номенклатура: 6 посилань у метаданих, 6 рядків коду з номерами, як у файлах фікстури, SQL."""
+        """Справочник.Номенклатура: 8 посилань у метаданих, 6 рядків коду з номерами, як у файлах фікстури, SQL."""
         text = self.call_ok("find_object_references", object_type="Справочник", object_name="Номенклатура")
-        self.assertIn("## Метаданные (6 ссылок в 6 объектах)", text)
+        self.assertIn("## Метаданные (8 ссылок в 6 объектах)", text)
         meta = re.findall(r"^- \*\*.+$", text.split("## Метаданные")[1].split("## Код")[0], re.M)
         self.assertEqual(meta, self.META_NOMENKLATURA)
         self.assertIn("## Код (6 строк в 5 процедурах, 4 модулях)", text)
@@ -744,9 +748,9 @@ class DiagnoseDatabaseTest(ToolTestCase):
         """Без шаблону: колекції з кількістю точок, версія конфігурації, усі 20 об'єктів."""
         text = self.call_ok("diagnose_database")
         self.assertIn("✓ test_1c_objects_meta: 20 точек", text)
-        self.assertIn("✓ test_1c_modules_full: 13 точек", text)
+        self.assertIn("✓ test_1c_modules_full: 14 точек", text)
         self.assertNotIn("✗", text)
-        for line in ("Конфигурация: TestConf, версия 1.0.0.1", "Полный текст модулей: 13 из 13",
+        for line in ("Конфигурация: TestConf, версия 1.0.0.1", "Полный текст модулей: 14 из 14",
                      "Языки справки: ru, uk", "Страниц справки: 4", "Структура хранения: TestConf 1.0.0.1"):
             self.assertIn(line, text)
         listed = set(re.findall(r"^  • (\S+)$", text, re.M))
@@ -1112,6 +1116,18 @@ class GetFormStructureTest(ToolTestCase):
                       text)
         self.assertIn("- Печать «Печать» → Печать; кнопки: ФормаПечать", text)
         self.assertNotIn("Обработчики без процедуры", text)
+
+    def test_ordinary_form_columns(self):
+        """Звичайна форма (Form.bin): колонки ТабличногоПоля - імена й заголовки; з section="elements" - тип і
+        елемент редагування (spec 1c-form-ordinary-spec §7.1). Фікстура - fixtures/make_form_bin.py."""
+        text = self.call_ok("get_form_structure", object_type="Обработка", object_name="ПечатьЭтикеток",
+                            form_name="ФормаОбычная")
+        self.assertIn("ТабличноеПоле **Товары**", text)
+        self.assertIn("колонки (3): НомерСтроки «N», Товар, Количество «Кол-во»", text)
+        text = self.call_ok("get_form_structure", object_type="Обработка", object_name="ПечатьЭтикеток",
+                            form_name="ФормаОбычная", section="elements")
+        self.assertIn("Товар (Справочник.Номенклатура, ПолеВвода)", text)
+        self.assertIn("Количество «Кол-во» (Число(7,0), ПолеВвода)", text)
 
     def test_errors(self):
         """Немає форми (з переліком), немає об'єкта, неправильний section."""

@@ -59,6 +59,7 @@
 				</Properties>
 			</Attribute>
 			<Form>Форма</Form>
+			<Form>ФормаОбычная</Form>
 			<Template>Этикетка</Template>
 		</ChildObjects>
 	</DataProcessor>

@@ -294,9 +294,9 @@ class VersionsTest(unittest.TestCase):
         self.assertFalse(st.is_secondary(c, v1))          # прямо викликається - не згортається
         self.assertFalse(st.is_secondary(c, v3))
         self.assertEqual(st.primary_of(c, v1), "ЭкспортСтатистикаУпаковки3")
-        # пометки - как до расчёта версий: только « [копия X]» по имени; версии влияют лишь на порядок
+        # версии рассчитаны - « [копия X]» по имени не ставится: действующая v3 не выглядит копией v1
         self.assertEqual(st.version_mark(c, v1), "")
-        self.assertEqual(st.version_mark(c, v3), " [копия ЭкспортСтатистикаУпаковки]")
+        self.assertEqual(st.version_mark(c, v3), "")
 
     def test_format_object_versions_block(self):
         c = self.client(PACK, PACK_REFS)
@@ -307,13 +307,14 @@ class VersionsTest(unittest.TestCase):
         for gone in ("⚠️", "✅", "ℹ️", "действующ", "устарела", "Копии:"):
             self.assertNotIn(gone, out)
 
-    def test_plain_copy_keeps_old_marks(self):
-        """Обычная копия X_old без вызовов при вызываемом X: X действует, пометки - как раньше."""
+    def test_plain_copy_without_mark(self):
+        """Обычная копия X_old без вызовов при вызываемом X: X действует; версии рассчитаны - пометки нет,
+        X_old по-прежнему вторична (после X и в «+ копий»)."""
         items = [proc("P"), proc("P_old", "P"), proc("Caller", calls=["P"])]
         c = self.client(items)
         self.assertEqual(st.versions(c)[("procedure", "p")]["active"], "P")
         self.assertEqual(st.version_mark(c, items[0]), "")
-        self.assertEqual(st.version_mark(c, items[1]), " [копия P]")
+        self.assertEqual(st.version_mark(c, items[1]), "")
         self.assertTrue(st.is_secondary(c, items[1]))
 
     def test_direct_call_outweighs_readers(self):
@@ -344,6 +345,7 @@ class VersionsTest(unittest.TestCase):
         self.assertEqual(info["status"], st.VERSION_UNKNOWN)
         self.assertTrue(st.is_secondary(c, items[1]))          # как раньше - копия по имени
         self.assertFalse(st.is_secondary(c, items[0]))
+        self.assertEqual(st.version_mark(c, items[1]), " [копия P]")   # не рассчитано - пометка по имени
         out = st.format_object(c, items[0], None, None, lambda name: [], lambda t, n: False)
         self.assertIn("Версии: P (этот объект), P2", out)
         self.assertNotIn("Действующ", out)

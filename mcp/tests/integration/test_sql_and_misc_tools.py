@@ -472,14 +472,15 @@ class SearchSqlObjectsTest(unittest.TestCase):
             self.assertEqual(kind, SQL_OBJECTS[name], name)
 
     def test_name_match_and_copy_after_original(self):
-        """Збіг імені: оригінал і копія (позначена) - копія після оригіналу."""
+        """Збіг імені: оригінал і копія - копія після оригіналу; версії розраховано - без позначки «копия»."""
         text = call("search_sql_objects", query="RecalcPrices")
         self.assertIn("Снимок SQL: TestStockDB, 2026-12-01", text)
         hits = sql_hits(text)
         self.assertValidHits(hits)
         names = [n for _, n in hits]
         self.assertLess(names.index("usp_RecalcPrices"), names.index("usp_RecalcPrices_old"))
-        self.assertIn("**usp_RecalcPrices_old** [копия usp_RecalcPrices]", text)
+        self.assertIn("- процедура **usp_RecalcPrices_old**", text)
+        self.assertNotIn("[копия usp_RecalcPrices]", text)
         self.assertIn("**usp_RecalcPrices** - Пересчёт цен на дату по регистру цен 1С (совпадение: имя", text)
 
     def test_kind_filter(self):

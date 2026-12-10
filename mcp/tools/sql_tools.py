@@ -511,8 +511,15 @@ def primary_of(client, o: Dict[str, Any]) -> str:
 
 
 def version_mark(client, o: Dict[str, Any]) -> str:
-    """Пометка в списках - как до расчёта версий: « [копия X]» по имени (copy_of). Версии влияют только на порядок."""
-    return f" [копия {o['copy_of']}]" if o.get("copy_of") else ""
+    """Пометка в списках: « [копия X]» по имени (copy_of) - только если версии семейства не рассчитаны (нет
+    семейства или статус unknown). Рассчитанные версии без пометки: действующая ЭкспортСтатистикаУпаковки3 по
+    имени - «копия» v1; порядок и строка «Версии» в get_sql_object_code уже показывают, какая используется."""
+    if not o.get("copy_of"):
+        return ""
+    info = version_of(client, o)
+    if info and info["status"] != VERSION_UNKNOWN:
+        return ""
+    return f" [копия {o['copy_of']}]"
 
 
 def version_lines(client, o: Dict[str, Any]) -> List[str]:

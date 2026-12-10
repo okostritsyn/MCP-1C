@@ -3186,7 +3186,9 @@ def _procedure_code(object_type: str, object_name: str, procedure_name: str,
                 start_line = proc.get('start_line')
                 end_line = proc.get('end_line')
                 
-                output.append(f"\nКод (строки {start_line}-{end_line}):")
+                decl = declaration_line(proc_code, start_line)
+                output.append(f"\nКод (строки {start_line}-{end_line}"
+                              + (f", объявление - строка {decl}" if decl else "") + "):")
                 output.append("```bsl")
                 output.append(proc_code)
                 output.append("```")
@@ -3231,10 +3233,14 @@ def _format_outline(object_type: str, object_name: str, module: Dict[str, Any]) 
     if file_line:
         out.insert(2, file_line)
     out += ["", "Строки | Тип | Сигнатура | Вызовов"]
+    code_lines = (module.get('code') or '').split("\n") if module.get('code') else []
     for it in items:
         export_mark = " Экспорт" if it.get('is_export') else ""
         kind = "Ф" if it.get('type') == 'Функция' else "П"
-        out.append(f"{it.get('start_line')}-{it.get('end_line')} | {kind} | "
+        decl = declaration_line("\n".join(code_lines[(it.get('start_line') or 1) - 1:it.get('end_line') or 0]),
+                                it.get('start_line')) if code_lines else None
+        span = f"{it.get('start_line')}-{it.get('end_line')}" + (f" (объявл. {decl})" if decl else "")
+        out.append(f"{span} | {kind} | "
                    f"{it.get('signature') or it.get('name')}{export_mark} | {len(it.get('calls_to') or [])}")
     if not items:
         out.append("(процедур и функций нет)")
@@ -3286,6 +3292,12 @@ def declaration_line(code: str, start_line: int | None) -> int | None:
     return None
 
 
+def _lines_label(lo, hi, code: str) -> str:
+    """«строки X-Y» для пометки в коде модуля; у процедуры с шапкой - и строка объявления."""
+    decl = declaration_line(code, lo)
+    return f"строки {lo}-{hi}" + (f", объявление - строка {decl}" if decl else "")
+
+
 def _module_text_response(object_type: str, object_name: str, module: Dict[str, Any],
                           procedures: List[str] | None, from_line: int | None, to_line: int | None) -> str:
     """get_module_full_code по полному тексту модуля (payload code): номера строк совпадают с файлом."""
@@ -3293,6 +3305,7 @@ def _module_text_response(object_type: str, object_name: str, module: Dict[str, 
     lines = module['code'].split("\n")
     items = _module_items(module)
     parts, selection, not_found = [], [], []
+    proc_los: set = set()   # начала выбранных процедур (с шапкой) - в пометке строка объявления
     if procedures:
         if isinstance(procedures, str):
             procedures = [p.strip() for p in re.split(r"[,;]", procedures) if p.strip()]
@@ -3304,6 +3317,7 @@ def _module_text_response(object_type: str, object_name: str, module: Dict[str, 
             lo = _with_leading_comments(lines, it.get('start_line') or 1)
             hi = it.get('end_line') or lo
             parts.append((lo, hi, "\n".join(lines[lo - 1:hi])))
+            proc_los.add(lo)
         selection.append(f"процедуры: {', '.join(procedures)}")
     if from_line is not None or to_line is not None:
         lo = max(1, from_line or 1)
@@ -3323,7 +3337,8 @@ def _module_text_response(object_type: str, object_name: str, module: Dict[str, 
     if not parts:
         return "\n".join(out_head + ["По выборке ничего не найдено.", ""] +
                          _format_outline(object_type, object_name, module))
-    text = "\n\n".join(f"// [строки {lo}-{hi}]\n{code}" if selection else code for lo, hi, code in parts)
+    text = "\n\n".join(f"// [{_lines_label(lo, hi, code if lo in proc_los else '')}]\n{code}" if selection else code
+                       for lo, hi, code in parts)
     if len(text) > MAX_FULL_CODE_SIZE:
         out = [f"⚠️ Код ({'; '.join(selection) or 'модуль целиком'}) занимает {len(text)} символов - "
                f"больше лимита ответа {MAX_FULL_CODE_SIZE}.",
@@ -3485,7 +3500,7 @@ def get_module_full_code(object_type: str, object_name: str, module_name: str,
             name_l = (item.get('name') or '').lower()
             code = code_by_key.get((name_l, item.get('start_line'))) or code_by_key.get((name_l, None))
             if code:
-                code_parts.append(f"// [строки {item.get('start_line')}-{item.get('end_line')}]\n{code}")
+                code_parts.append(f"// [{_lines_label(item.get('start_line'), item.get('end_line'), code)}]\n{code}")
             else:
                 missing_procedures.append(item.get('name'))
 
@@ -3865,7 +3880,9 @@ def search_procedures_direct(
                 for line in comments.split('\n')[:3]:
                     output.append(f"   {line}")
             
-            output.append(f"\n📍 Строки: {payload.get('start_line')}-{payload.get('end_line')}")
+            decl = declaration_line(payload.get('full_code') or '', payload.get('start_line'))
+            output.append(f"\n📍 Строки: {payload.get('start_line')}-{payload.get('end_line')}"
+                          + (f" (объявление - {decl})" if decl else ""))
             
             # Код: короткая процедура - целиком; длинная - начало или найденный фрагмент (окно)
             full_code = payload.get('full_code', '')

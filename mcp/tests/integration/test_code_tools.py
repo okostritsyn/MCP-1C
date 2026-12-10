@@ -194,7 +194,7 @@ class SearchProceduresDirectTest(_Base):
         self.assertIn("📋 Параметры (2):", first)
         self.assertIn("🔗 Вызывает (1): ОбщегоНазначения.ДатаСеанса", first)
         self.assertIn("💬 Комментарии:", first)
-        self.assertIn("📍 Строки: 5-27", first)
+        self.assertIn("📍 Строки: 5-27 (объявление - 13)", first)
         self.assertEqual(code_block(first), file_range(F_ITEM_MANAGER, 5, 27))
 
     def test_partial_name(self):
@@ -264,7 +264,7 @@ class FindProcedureCodeTest(_Base):
         self.assertIn("Тип: Функция", text)
         self.assertIn("Сигнатура: РассчитатьСуммуТоваров(Товары)", text)
         self.assertIn("Экспортная: ДА", text)
-        self.assertIn("Код (строки 36-50):", text)
+        self.assertIn("Код (строки 36-50, объявление - строка 43):", text)
         self.assertEqual(code_block(text), file_range(F_COMMON, 36, 50))
         self.assertNotIn("РассчитатьСуммуТоваровСоСкидкой", text)
 
@@ -281,7 +281,7 @@ class FindProcedureCodeTest(_Base):
         ok = self.run_tool("find_procedure_code", object_type="Справочник", object_name="Номенклатура",
                            procedure_name="ПолучитьЦену", module_name="МодульМенеджера")
         self.assertIn("Модуль: МодульМенеджера", ok)
-        self.assertIn("Код (строки 5-27):", ok)
+        self.assertIn("Код (строки 5-27, объявление - строка 13):", ok)
 
         other = self.run_tool("find_procedure_code", object_type="Справочник", object_name="Номенклатура",
                               procedure_name="ПолучитьЦену", module_name="МодульОбъекта")
@@ -373,7 +373,14 @@ class ModuleOutlineTest(_Base):
     def outline_rows(self, text: str) -> list:
         """[(start, end, тип, сигнатура з Экспорт, викликів)]."""
         return [(int(a), int(b), k, s, int(n))
-                for a, b, k, s, n in re.findall(r"^(\d+)-(\d+) \| ([ПФ]) \| (.+?) \| (\d+)$", text, re.M)]
+                for a, b, k, s, n in re.findall(r"^(\d+)-(\d+)(?: \(объявл\. \d+\))? \| ([ПФ]) \| (.+?) \| (\d+)$",
+                                                text, re.M)]
+
+    def test_outline_declaration_line(self):
+        """Процедура з шапкою - рядок оголошення поруч із діапазоном (шапка 5-12, Функция на 13)."""
+        text = self.run_tool("get_module_outline", object_type="Справочник", object_name="Номенклатура",
+                             module_name="МодульМенеджера")
+        self.assertIn("\n5-27 (объявл. 13) | Ф | ПолучитьЦену(", text)
 
     def test_single_module_without_module_name(self):
         """Єдиний модуль об'єкта (ОбщийМодуль) - оглавлення без module_name; рядки збігаються з файлом."""
@@ -467,7 +474,7 @@ class ModuleFullCodeTest(_Base):
         self.assertTrue(text.startswith("Код модуля, выборка (процедуры: "), text[:200])
         self.assertIn("⚠️ Нет в модуле: НетТакойПроцедуры", text)
         code = code_block(text)
-        expected = ("// [строки 22-28]\n" + file_range(F_SQL, 22, 28) + "\n\n"
+        expected = ("// [строки 22-28, объявление - строка 26]\n" + file_range(F_SQL, 22, 28) + "\n\n"
                     "// [строки 73-77]\n" + file_range(F_SQL, 73, 77))
         self.assertEqual(code, expected)
         self.assertNotIn("Функция ВыполнитьПроцедуруSQL", code)
@@ -516,7 +523,7 @@ class ModuleFullCodeTest(_Base):
                              procedures=["НетТакойПроцедуры"])
         self.assertIn("⚠️ Нет в модуле: НетТакойПроцедуры", text)
         self.assertIn("По выборке ничего не найдено.", text)
-        self.assertIn("36-39 | П | ЗаполнитьЦенуНаСервере() | 2", text)
+        self.assertIn("36-39 (объявл. 37) | П | ЗаполнитьЦенуНаСервере() | 2", text)
         self.assertNotIn("```", text)
 
     def test_wrong_module_and_object(self):
@@ -911,7 +918,8 @@ CSV_RANGE = (98, 171)   # ОбщегоНазначения.ТаблицаВТе�
 def outline_rows(text: str) -> list:
     """[(start, end, тип, сигнатура з Экспорт, викликів)] оглавлення get_module_outline."""
     return [(int(a), int(b), k, s, int(n))
-            for a, b, k, s, n in re.findall(r"^(\d+)-(\d+) \| ([ПФ]) \| (.+?) \| (\d+)$", text, re.M)]
+            for a, b, k, s, n in re.findall(r"^(\d+)-(\d+)(?: \(объявл\. \d+\))? \| ([ПФ]) \| (.+?) \| (\d+)$",
+                                            text, re.M)]
 
 
 def lines_with(rel: str, needle: str) -> list:
@@ -942,7 +950,8 @@ class LongProcedureTest(_Base):
         self.assertEqual(code_block(found), file_range(F_COMMON, *CSV_RANGE))
         full = self.run_tool("get_module_full_code", object_type="ОбщийМодуль", object_name="ОбщегоНазначения",
                              module_name="Модуль", procedures=["ТаблицаВТекстCSV"])
-        self.assertEqual(code_block(full), f"// [строки {CSV_RANGE[0]}-{CSV_RANGE[1]}]\n"
+        self.assertIn(f"{CSV_RANGE[0]}-{CSV_RANGE[1]} (объявл. 108) | Ф | ТаблицаВТекстCSV(", outline)   # шапка 98-107
+        self.assertEqual(code_block(full), f"// [строки {CSV_RANGE[0]}-{CSV_RANGE[1]}, объявление - строка 108]\n"
                          + file_range(F_COMMON, *CSV_RANGE))
 
     def test_search_code_finds_tail_once(self):

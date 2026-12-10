@@ -877,8 +877,33 @@ class TestNormalizeFilters(Patch, unittest.TestCase):
         self.assertEqual(got["module_name"], "МодульМенеджера")
 
     def test_object_without_modules_left_to_tool(self):
-        """Об'єкта немає в індексі модулів - модуль не перевіряється, «не найден» скаже сам інструмент."""
+        """Об'єкта немає в індексі модулів, а модуль відомий - «не найден» скаже сам інструмент."""
         _, err = self.run_filters("q", "Документ", "НетТакого", module_name="МодульОбъекта")
+        self.assertIsNone(err)
+
+    def test_module_case_insensitive_to_index_spelling(self):
+        """Рев'ю: search_code_text порівнював модуль без урахування регістру - ім'я зводиться до написання з індексу."""
+        got, err = self.run_filters("q", module_name="модульформы_формаэлемента")
+        self.assertIsNone(err)
+        self.assertEqual(got["module_name"], "МодульФормы_ФормаЭлемента")
+        got, err = self.run_filters("q", "Справочник", "Номенклатура", module_name="модульформы_формаэлемента")
+        self.assertIsNone(err)
+        self.assertEqual(got["module_name"], "МодульФормы_ФормаЭлемента")
+
+    def test_object_name_case_insensitive_in_module_check(self):
+        """Рев'ю: ім'я об'єкта в іншому регістрі - модуль усе одно перевіряється серед модулів об'єкта."""
+        _, err = self.run_filters("q", "Справочник", "номенклатура", module_name="НетТакого")
+        self.assertIn("❌ Модуль 'НетТакого' не найден в Справочник.Номенклатура", err)
+
+    def test_unknown_object_falls_back_to_global_check(self):
+        _, err = self.run_filters("q", "Документ", "НетТакого", module_name="НетТакогоМодуля")
+        self.assertIn("❌ Модуля «НетТакогоМодуля» нет ни у одного объекта", err)
+
+    def test_sql_scope_skips_module_check(self):
+        """Рев'ю: scope="sql" - module_name до SQL не застосовується, інструмент сам про це скаже."""
+        def fn(text, module_name=None, scope="1c"):
+            return module_name
+        args, kwargs, err = srv._normalize_filters(fn, ("x",), {"module_name": "НетТакого", "scope": "sql"})
         self.assertIsNone(err)
 
     def test_empty_values_untouched(self):

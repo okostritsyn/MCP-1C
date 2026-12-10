@@ -104,18 +104,27 @@ def _index_modules() -> List[Dict[str, Any]]:
         return []
 
 
-def _module_filter_error(module: str, object_type: str | None, object_name: str | None) -> str | None:
-    """Модуля нет у заданного объекта - ошибка с его модулями (объекта нет в индексе - решает сам инструмент);
-    объект не задан - модуля нет ни у одного объекта."""
-    modules = _index_modules()
+def _module_filter(module: str, object_type: str | None, object_name: str | None) -> tuple:
+    """(имя модуля в написании индекса, ошибка или None). Сравнение без учета регистра (как в search_code_text).
+    Задан объект (имя - без учета регистра) - модуль ищется среди его модулей, ошибка - с их перечнем; объекта нет
+    в индексе модулей или он не задан - модуль ищется у всех объектов."""
+    modules = [m for m in _index_modules() if m.get("module_name")]
+    key = names.module_key(module)
     if object_type and object_name:
-        own = sorted({m.get("module_name") for m in modules
-                      if m.get("object_type") == object_type and m.get("object_name") == object_name})
-        if not own or module in own:
-            return None
-        return (f"❌ Модуль '{module}' не найден в {object_type}.{object_name}. "
-                f"Доступные модули: {', '.join(own)}")
-    return names.module_name_error(module, {m.get("module_name") for m in modules})
+        own = {m["module_name"] for m in modules if m.get("object_type") == object_type
+               and (m.get("object_name") or "").casefold() == object_name.casefold()}
+        if own:
+            found = next((m for m in own if names.module_key(m) == key), None)
+            if found:
+                return found, None
+            shown = next(m.get("object_name") for m in modules if m["module_name"] in own
+                         and m.get("object_type") == object_type
+                         and (m.get("object_name") or "").casefold() == object_name.casefold())
+            return module, (f"❌ Модуль '{module}' не найден в {object_type}.{shown}. "
+                            f"Доступные модули: {', '.join(sorted(own))}")
+    known = {m["module_name"] for m in modules}
+    found = next((m for m in known if names.module_key(m) == key), None)
+    return (found, None) if found else (module, names.module_name_error(module, known))
 
 
 def _normalize_filters(fn, args: tuple, kwargs: dict) -> tuple:
@@ -138,9 +147,10 @@ def _normalize_filters(fn, args: tuple, kwargs: dict) -> tuple:
         value = values.get(param)
         if isinstance(value, str) and value.strip():
             module = names.normalize_module_name(value)
-            error = _module_filter_error(module, values.get("object_type"), values.get("object_name"))
-            if error:
-                return args, kwargs, error
+            if values.get("scope") != "sql":   # к SQL module_name не применяется - скажет сам инструмент
+                module, error = _module_filter(module, values.get("object_type"), values.get("object_name"))
+                if error:
+                    return args, kwargs, error
             values[param] = module
     return bound.args, bound.kwargs, None
 

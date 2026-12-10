@@ -114,9 +114,14 @@ def normalize_module_name(value: str) -> str:
     return _MODULE_ALIASES.get(_key(value or ""), (value or "").strip())
 
 
+def module_key(value: str) -> str:
+    """Ключ сравнения имен модулей: без учета регистра и ё/е."""
+    return _key(value or "")
+
+
 def module_name_error(value: str, known: Iterable[str]) -> Optional[str]:
     """Ошибка, если модуля с таким именем нет ни у одного объекта индекса; known пуст (индекс недоступен) - None."""
-    known = set(known)
+    known = {k for k in known if k}
     if not known or value in known:
         return None
     similar = sorted(k for k in known if k.startswith(value + "_"))[:5] or \

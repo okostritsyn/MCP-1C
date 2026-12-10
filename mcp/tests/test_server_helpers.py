@@ -812,6 +812,17 @@ class TestWithActiveVersions(Patch, unittest.TestCase):
     def test_limit_one(self):
         self.assertEqual(self.names(["A"], limit=1), ["A"])
 
+    def test_active_before_used_version(self):
+        """Версія, яку теж викликають (used), але не діюча, - діюча перед нею, навіть якщо в видачі вона нижче
+        (ЭкспортСтатистикаУпаковки вище Упаковки3, бо ім'я коротше) або її нема."""
+        used = srv.sql_tools.VERSION_USED
+        self.info = {"A": {"status": used, "active": "A3"}, "A3": {"status": srv.sql_tools.VERSION_ACTIVE,
+                                                                     "active": "A3"}}
+        self.assertEqual(self.names(["A", "B", "A3"]), ["A3", "A", "B"])
+        self.assertEqual(self.names(["A", "B"]), ["A3", "A", "B"])
+        self.assertEqual(self.names(["A3", "A", "B"]), ["A3", "A", "B"])
+        self.assertEqual(self.names(["B", "A", "C"], limit=3), ["B", "A3", "A"])
+
 
 if __name__ == "__main__":
     unittest.main()

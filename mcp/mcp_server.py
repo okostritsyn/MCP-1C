@@ -3934,6 +3934,21 @@ def _call_graph() -> Dict[str, Any]:
         return _call_graph_cache if _call_graph_cache.get("items") is items else _call_graph_build(items)
 
 
+def _declaration_lines() -> Dict[Any, int]:
+    """{id точки 1c_procedures: строка объявления} для процедур с шапкой (комментарий / директивы над
+    объявлением). Текст процедур читается один раз при сборке графа и не хранится - в кеше только номер."""
+    result: Dict[Any, int] = {}
+    try:
+        for pt in _scroll_all(COLLECTION_PROCEDURES, ["start_line", "full_code"], page=500):
+            p = pt.payload or {}
+            decl = declaration_line(p.get("full_code") or "", p.get("start_line"))
+            if decl:
+                result[pt.id] = decl
+    except Exception as e:   # без номеров граф работает как раньше - только диапазоны
+        logger.warning(f"Граф вызовов: строки объявления не прочитаны: {e}")
+    return result
+
+
 def _call_graph_build(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     global _call_graph_cache
     by_call: Dict[str, List[Dict[str, Any]]] = {}      # строка вызова -> кто так вызывает
@@ -3941,7 +3956,10 @@ def _call_graph_build(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     by_module: Dict[tuple, set] = {}                    # (тип, объект, модуль) -> имена процедур
     globals_: Dict[str, List[Dict[str, Any]]] = {}       # экспортные процедуры модулей приложения (D5)
     global_common = _global_common_modules()             # и глобальных общих модулей
+    decl_by_id = _declaration_lines()
     for p in items:
+        if p.get("_id") in decl_by_id:
+            p["decl_line"] = decl_by_id[p["_id"]]
         if _is_global_method(p, global_common):
             globals_.setdefault((p.get("procedure_name") or "").lower(), []).append(p)
         for call in p.get("calls_to") or []:
@@ -4119,7 +4137,8 @@ def _proc_label(p: Dict[str, Any], with_lines: bool = True) -> str:
     if p.get("is_export"):
         label += " Экспорт"
     if with_lines:
-        label += f" (стр. {p.get('start_line')}-{p.get('end_line')})"
+        decl = p.get("decl_line") or declaration_line(p.get("full_code") or "", p.get("start_line"))
+        label += f" (стр. {p.get('start_line')}-{p.get('end_line')}" + (f", объявл. {decl}" if decl else "") + ")"
     return label
 
 
@@ -4155,7 +4174,9 @@ def _walk_calls(root: Dict[str, Any], direction: str, depth: int, limit: int,
             lines.append(f"{indent}Вызывающих {len(children)} в {len(groups)} модулях (сгруппировано, "
                          f"глубина не раскрывается; сузьте limit/depth или смотрите модуль):")
             for mod, procs in sorted(groups.items(), key=lambda kv: -len(kv[1])):
-                names = ", ".join(f"{c.get('procedure_name')}:{c.get('start_line')}" for c in procs)
+                # строка объявления, а не начало шапки над процедурой
+                names = ", ".join(f"{c.get('procedure_name')}:{c.get('decl_line') or c.get('start_line')}"
+                                  for c in procs)
                 lines.append(f"{indent}{arrow} {mod} [{len(procs)}]: {names}")
             return
         for call, child in children:

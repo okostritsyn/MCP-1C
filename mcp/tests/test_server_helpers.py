@@ -527,6 +527,8 @@ class TestProcedureLabels(unittest.TestCase):
     def test_proc_label(self):
         self.assertEqual(srv._proc_label(PROC),
                          "ОбщийМодуль.ОбщегоНазначения.Модуль.СообщитьПользователю Экспорт (стр. 10-25)")
+        self.assertEqual(srv._proc_label({**PROC, "decl_line": 14}),
+                         "ОбщийМодуль.ОбщегоНазначения.Модуль.СообщитьПользователю Экспорт (стр. 10-25, объявл. 14)")
         p = {**PROC, "is_export": False}
         self.assertEqual(srv._proc_label(p, with_lines=False),
                          "ОбщийМодуль.ОбщегоНазначения.Модуль.СообщитьПользователю")

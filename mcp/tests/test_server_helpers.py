@@ -920,5 +920,25 @@ class TestNormalizeFilters(Patch, unittest.TestCase):
         self.assertEqual(got["module_name"], "Будь-що")
 
 
+
+@unittest.skipUnless(SERVER, "нет fastmcp")
+class TestDeclarationLine(unittest.TestCase):
+    """declaration_line: перший рядок після шапки-коментаря, директив і порожніх рядків."""
+
+    def test_header_comment(self):
+        code = "// Описание\n//\n// Параметры:\n//  Х - Число\nФункция Ф(Х)\nКонецФункции"
+        self.assertEqual(srv.declaration_line(code, 1047), 1051)
+
+    def test_directive_and_blank_inside_header(self):
+        code = "// Описание\n\n\t// ещё\n&НаСервере\nПроцедура П()\nКонецПроцедуры"
+        self.assertEqual(srv.declaration_line(code, 10), 14)
+
+    def test_no_header(self):
+        self.assertIsNone(srv.declaration_line("Процедура П()\nКонецПроцедуры", 36))
+
+    def test_no_code_or_start(self):
+        self.assertIsNone(srv.declaration_line("", 5))
+        self.assertIsNone(srv.declaration_line("// x\nПроцедура П()", None))
+
 if __name__ == "__main__":
     unittest.main()

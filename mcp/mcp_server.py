@@ -3273,6 +3273,19 @@ def _with_leading_comments(lines: List[str], start: int) -> int:
     return i + 1
 
 
+def declaration_line(code: str, start_line: int | None) -> int | None:
+    """Номер строки объявления процедуры, если её код (с start_line) начинается с комментария-шапки, директив
+    (&НаСервере) или пустых строк; иначе None. start_line и код не меняются - шапка (описание, задача,
+    «Параметры:») остаётся в коде и в поиске, рядом с диапазоном только указывается строка объявления."""
+    if not code or not start_line:
+        return None
+    for i, line in enumerate(code.split("\n")):
+        s = line.strip()
+        if s and not s.startswith(("//", "&")):
+            return start_line + i if i else None
+    return None
+
+
 def _module_text_response(object_type: str, object_name: str, module: Dict[str, Any],
                           procedures: List[str] | None, from_line: int | None, to_line: int | None) -> str:
     """get_module_full_code по полному тексту модуля (payload code): номера строк совпадают с файлом."""

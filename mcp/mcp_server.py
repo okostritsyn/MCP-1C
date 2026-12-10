@@ -2856,7 +2856,10 @@ def search_1c_code(query: str, object_type: str | None = None, object_name: str 
                 # Лоадер пишет текст фрагмента в 'code'; 'code_chunk' - старый формат
                 code = payload.get('code') or payload.get('code_chunk') or ''
             if payload.get('chunk_type') not in WINDOW_CHUNK_TYPES:
-                output.append(f"Строки: {payload.get('start_line', 0)}-{payload.get('end_line', 0)}")
+                # процедура целиком - с шапкой: рядом строка объявления; чанк модуля - только диапазон
+                decl = declaration_line(code, payload.get('start_line')) if kind == "procedure" else None
+                output.append(f"Строки: {payload.get('start_line', 0)}-{payload.get('end_line', 0)}"
+                              + (f" (объявление - {decl})" if decl else ""))
             if more:
                 ranges = sorted({(m.payload.get('start_line') or 0, m.payload.get('end_line') or 0) for m in more})
                 output.append("Ещё совпадения в " + ("этой процедуре" if payload.get('procedure_name') else "этом модуле")

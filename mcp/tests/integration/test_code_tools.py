@@ -96,7 +96,7 @@ class SearchCodeTest(_Base):
         self.assertEqual(len(posting), 1, text)
         b = posting[0]
         self.assertIn("Фрагмент: процедура целиком", b)
-        self.assertIn("Строки: 18-29", b)          # коментар-шапка (18) + процедура 19-29
+        self.assertIn("Строки: 18-29 (объявление - 19)", b)   # шапка (18) + процедура 19-29
         self.assertIn("Процедуры (1):", b)
         self.assertIn(file_range(F_ORDER, 18, 29), code_block(b))
         # одна процедура - один результат
@@ -111,7 +111,7 @@ class SearchCodeTest(_Base):
         self.assertEqual(set(field_values(text, "Объект:")), {"Справочник.Номенклатура"})
         self.assertEqual(set(re.findall(r"^  - (\S+)", text, re.M)), {"ПолучитьЦену", "НайтиПоАртикулу"})
         self.assertIn("Функции (1):\n  - ПолучитьЦену [ЭКСПОРТ]", text)
-        self.assertIn("Строки: 5-27", text)
+        self.assertIn("Строки: 5-27 (объявление - 13)", text)
 
     def test_limit(self):
         """limit=2 - рівно два результати."""

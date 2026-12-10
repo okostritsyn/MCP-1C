@@ -259,9 +259,17 @@ class CodeTextParamsTest(Patch, unittest.TestCase):
         self.assertEqual(sorted(self.modules(out)), ["Документ.Заказ.МодульМенеджера",
                                                      "Документ.Заказ.МодульОбъекта", "Справочник.Заказ.МодульОбъекта"])
 
-    def test_object_type_is_case_sensitive(self):
-        # фільтр типу - точний збіг (на відміну від object_name і module_name)
-        self.assertIn("Совпадений нет", self.search(query="ЦенаНоменклатуры", object_type="документ"))
+    def test_object_type_synonyms(self):
+        """Аудит API 09.12, п.1: регістр, множина й англійське ім'я типу зводяться до імені з індексу."""
+        expected = self.modules(self.search(query="ЦенаНоменклатуры", object_type="Документ"))
+        for alias in ("документ", "Документы", "Documents"):
+            self.assertEqual(self.modules(self.search(query="ЦенаНоменклатуры", object_type=alias)), expected, alias)
+
+    def test_unknown_object_type_is_error(self):
+        """Невідомий тип - помилка з переліком допустимих, а не «Совпадений нет»."""
+        out = self.search(query="ЦенаНоменклатуры", object_type="Таблица")
+        self.assertIn("❌ Неизвестный тип объекта «Таблица»", out)
+        self.assertNotIn("Совпадений нет", out)
 
     def test_module_name(self):
         out = self.search(query="ЦенаНоменклатуры", module_name="модульобъекта")

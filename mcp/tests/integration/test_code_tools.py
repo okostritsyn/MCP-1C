@@ -429,8 +429,11 @@ class ModuleOutlineTest(_Base):
         """Неіснуючий модуль - список доступних; неіснуючий об'єкт - «не найден»."""
         text = self.run_tool("get_module_outline", object_type="Справочник", object_name="Номенклатура",
                              module_name="НетТакогоМодуля")
-        self.assertIn("Модуль 'НетТакогоМодуля' не найден. Доступные модули:", text)
+        # аудит API 09.12, п.1: модуль перевіряє декоратор tool (у т.ч. для пошукових інструментів) - з об'єктом
+        self.assertIn("Модуль 'НетТакогоМодуля' не найден в Справочник.Номенклатура. Доступные модули:", text)
         self.assertIn("МодульФормы_ФормаЭлемента", text)
+        self.assertIn("МодульОбъекта", self.run_tool("get_module_outline", object_type="Справочники",
+                                                     object_name="Номенклатура", module_name="ObjectModule"))
         self.assertIn("Объект Справочник.НетТакогоОбъекта не найден или не имеет модулей",
                       self.run_tool("get_module_outline", object_type="Справочник", object_name="НетТакогоОбъекта"))
 
@@ -520,7 +523,7 @@ class ModuleFullCodeTest(_Base):
         """Неіснуючий модуль - список доступних; неіснуючий об'єкт - «не найден»."""
         text = self.run_tool("get_module_full_code", object_type="ОбщийМодуль", object_name="РаботаСSQL",
                              module_name="МодульОбъекта")
-        self.assertIn("Модуль 'МодульОбъекта' не найден. Доступные модули: Модуль", text)
+        self.assertIn("Модуль 'МодульОбъекта' не найден в ОбщийМодуль.РаботаСSQL. Доступные модули: Модуль", text)
         self.assertIn("Объект Документ.НетТакогоОбъекта не найден",
                       self.run_tool("get_module_full_code", object_type="Документ", object_name="НетТакогоОбъекта",
                                     module_name="МодульОбъекта"))

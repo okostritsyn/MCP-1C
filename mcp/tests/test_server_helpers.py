@@ -824,5 +824,76 @@ class TestWithActiveVersions(Patch, unittest.TestCase):
         self.assertEqual(self.names(["B", "A", "C"], limit=3), ["B", "A3", "A"])
 
 
+# ------------------------------------------------------------- аудит API 09.12, п.1: фільтри типу й модуля
+@unittest.skipUnless(SERVER, "нет fastmcp")
+class TestNormalizeFilters(Patch, unittest.TestCase):
+    """Декоратор tool зводить object_type / module_type / module_name до імен з індексу, а невідоме значення
+    повертає помилкою з переліком допустимих замість порожньої видачі «не найден»."""
+    MODULES = [{"object_type": "Справочник", "object_name": "Номенклатура", "module_name": m}
+               for m in ("МодульОбъекта", "МодульМенеджера", "МодульФормы_ФормаЭлемента")]
+
+    def setUp(self):
+        super().setUp()
+        self.patch(srv, "_name_index",
+                   lambda collection, fields: self.MODULES if collection == srv.COLLECTION_MODULES else [])
+
+    @staticmethod
+    def fn(query, object_type=None, object_name=None, module_type=None, module_name=None):
+        return {"object_type": object_type, "module_type": module_type, "module_name": module_name}
+
+    def run_filters(self, *args, **kwargs):
+        """(значення параметрів, з якими викликано б інструмент; помилка)."""
+        args, kwargs, err = srv._normalize_filters(self.fn, args, kwargs)
+        return self.fn(*args, **kwargs), err
+
+    def test_synonyms_normalized(self):
+        got, err = self.run_filters("q", "Справочники", module_type="ManagerModule")
+        self.assertIsNone(err)
+        self.assertEqual(got, {"object_type": "Справочник", "module_type": "МодульМенеджера", "module_name": None})
+
+    def test_english_and_yo(self):
+        got, err = self.run_filters("q", object_type="Отчёт")
+        self.assertIsNone(err)
+        self.assertEqual(got["object_type"], "Отчет")
+        got, _ = self.run_filters("q", object_type="Catalog", module_name="objectmodule")
+        self.assertEqual((got["object_type"], got["module_name"]), ("Справочник", "МодульОбъекта"))
+
+    def test_unknown_type_error(self):
+        _, err = self.run_filters("q", object_type="Таблица")
+        self.assertTrue(err.startswith("❌ Неизвестный тип объекта «Таблица»"), err)
+
+    def test_unknown_module_error(self):
+        _, err = self.run_filters("q", module_type="МодульФормы")
+        self.assertIn("❌ Модуля «МодульФормы» нет", err)
+        self.assertIn("МодульФормы_ФормаЭлемента", err)
+
+    def test_module_checked_against_object(self):
+        """Задано об'єкт - модуль перевіряється серед модулів саме цього об'єкта, з їх переліком."""
+        _, err = self.run_filters("q", "Справочник", "Номенклатура", module_name="МодульНабораЗаписей")
+        self.assertEqual(err, "❌ Модуль 'МодульНабораЗаписей' не найден в Справочник.Номенклатура. Доступные модули: "
+                              "МодульМенеджера, МодульОбъекта, МодульФормы_ФормаЭлемента")
+        got, err = self.run_filters("q", "Catalog", "Номенклатура", module_name="ManagerModule")
+        self.assertIsNone(err)
+        self.assertEqual(got["module_name"], "МодульМенеджера")
+
+    def test_object_without_modules_left_to_tool(self):
+        """Об'єкта немає в індексі модулів - модуль не перевіряється, «не найден» скаже сам інструмент."""
+        _, err = self.run_filters("q", "Документ", "НетТакого", module_name="МодульОбъекта")
+        self.assertIsNone(err)
+
+    def test_empty_values_untouched(self):
+        got, err = self.run_filters("q", None, "", module_name="")
+        self.assertIsNone(err)
+        self.assertEqual(got, {"object_type": None, "module_type": None, "module_name": ""})
+
+    def test_index_unavailable_module_passes(self):
+        def broken(collection, fields):
+            raise RuntimeError("qdrant down")
+        self.patch(srv, "_name_index", broken)
+        got, err = self.run_filters("q", module_name="Будь-що")
+        self.assertIsNone(err)
+        self.assertEqual(got["module_name"], "Будь-що")
+
+
 if __name__ == "__main__":
     unittest.main()

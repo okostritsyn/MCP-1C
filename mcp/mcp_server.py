@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 from pydantic import BaseModel, Field
 from datetime import datetime, timezone
 import functools
+import inspect
 import logging
 import math
 import re
@@ -82,11 +83,66 @@ def cap_response(text: str, limit: int = MAX_RESPONSE_CHARS) -> str:
 
 
 def tool(fn):
-    """Регистрация MCP-инструмента с ограничением размера ответа (MAX_RESPONSE_CHARS)."""
+    """Регистрация MCP-инструмента с ограничением размера ответа (MAX_RESPONSE_CHARS) и нормализацией фильтров
+    вида объекта и модуля (_normalize_filters)."""
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        return cap_response(fn(*args, **kwargs))
+        args, kwargs, error = _normalize_filters(fn, args, kwargs)
+        return error if error else cap_response(fn(*args, **kwargs))
     return mcp.tool(wrapper)
+
+
+_TYPE_FILTER_PARAMS = ("object_type",)
+_MODULE_FILTER_PARAMS = ("module_type", "module_name")
+
+
+def _index_modules() -> List[Dict[str, Any]]:
+    """Модули индекса (вид, объект, имя) для проверки фильтра; индекс недоступен - пусто (без проверки)."""
+    try:
+        return _name_index(COLLECTION_MODULES, ["object_type", "object_name", "module_name"])
+    except Exception:
+        return []
+
+
+def _module_filter_error(module: str, object_type: str | None, object_name: str | None) -> str | None:
+    """Модуля нет у заданного объекта - ошибка с его модулями (объекта нет в индексе - решает сам инструмент);
+    объект не задан - модуля нет ни у одного объекта."""
+    modules = _index_modules()
+    if object_type and object_name:
+        own = sorted({m.get("module_name") for m in modules
+                      if m.get("object_type") == object_type and m.get("object_name") == object_name})
+        if not own or module in own:
+            return None
+        return (f"❌ Модуль '{module}' не найден в {object_type}.{object_name}. "
+                f"Доступные модули: {', '.join(own)}")
+    return names.module_name_error(module, {m.get("module_name") for m in modules})
+
+
+def _normalize_filters(fn, args: tuple, kwargs: dict) -> tuple:
+    """Аудит API 09.12, п.1: синонимы вида объекта («Справочники», «Catalog», «Отчёт») и модуля («ManagerModule»)
+    -> имена из индекса; неизвестное значение -> текст ошибки с допустимыми вместо пустой выдачи «не найден»,
+    неотличимой от «объекта нет». Возвращает (args, kwargs, ошибка или None)."""
+    try:
+        bound = inspect.signature(fn).bind_partial(*args, **kwargs)
+    except TypeError:
+        return args, kwargs, None   # ошибку параметров покажет сам вызов
+    values = bound.arguments
+    for param in _TYPE_FILTER_PARAMS:
+        value = values.get(param)
+        if isinstance(value, str) and value.strip():
+            canon = names.normalize_object_type(value)
+            if canon is None:
+                return args, kwargs, names.object_type_error(value)
+            values[param] = canon
+    for param in _MODULE_FILTER_PARAMS:
+        value = values.get(param)
+        if isinstance(value, str) and value.strip():
+            module = names.normalize_module_name(value)
+            error = _module_filter_error(module, values.get("object_type"), values.get("object_name"))
+            if error:
+                return args, kwargs, error
+            values[param] = module
+    return bound.args, bound.kwargs, None
 
 
 # ========================================
@@ -410,6 +466,7 @@ from tools import standards_tools
 from tools import spec_tools
 from tools import config_files
 from tools import sql_tools
+from tools import names
 from tools import template_tools
 
 # SQL-объекты базы (коллекция COLLECTION_SQL от INIT/sql_loader): SQL_INDEX=auto - если коллекция есть и не пуста.
@@ -2719,9 +2776,11 @@ def search_1c_code(query: str, object_type: str | None = None, object_name: str 
 
     Args:
         query: Текст для поиска в коде
-        object_type: Фильтр по типу объекта
+        object_type: Фильтр по типу объекта (Справочник, Документ, ОбщийМодуль ...; синонимы Справочники,
+            Catalog, Отчёт приводятся к имени из индекса, неизвестный тип - ошибка с перечнем допустимых)
         object_name: Фильтр по имени объекта
-        module_type: Фильтр по типу модуля
+        module_type: Фильтр по имени модуля: МодульОбъекта, МодульМенеджера, Модуль (общий модуль),
+            МодульНабораЗаписей, МодульФормы_<ИмяФормы> ... (ManagerModule, ObjectModule тоже принимаются)
         limit: Максимальное количество результатов
     
     Returns:
@@ -2837,9 +2896,11 @@ def search_1c_procedures(query: str, object_type: str | None = None, object_name
 
     Args:
         query: Описание или название процедуры/функции
-        object_type: Фильтр по типу объекта
+        object_type: Фильтр по типу объекта (Справочник, Документ, ОбщийМодуль ...; синонимы Справочники,
+            Catalog, Отчёт приводятся к имени из индекса, неизвестный тип - ошибка с перечнем допустимых)
         object_name: Фильтр по имени объекта
-        module_type: Фильтр по типу модуля
+        module_type: Фильтр по имени модуля: МодульОбъекта, МодульМенеджера, Модуль (общий модуль),
+            МодульНабораЗаписей, МодульФормы_<ИмяФормы> ... (ManagerModule, ObjectModule тоже принимаются)
         limit: Максимальное количество результатов
     
     Returns:

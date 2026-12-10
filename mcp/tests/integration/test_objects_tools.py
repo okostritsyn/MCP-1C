@@ -135,11 +135,15 @@ class SearchObjectsTest(ToolTestCase):
         self.assertNotIn("по имени/синониму:", text)
         self.assertIn('search_help("ЗзЗнеизвестныйОбъектЖжЖ")', text)
 
-    def test_unknown_type_not_found(self):
-        """Неіснуючий тип - «ничего не найдено» з підказками, без винятку."""
+    def test_unknown_type_is_error(self):
+        """Аудит API 09.12, п.1: неіснуючий тип - помилка з переліком допустимих, а не «ничего не найдено»
+        (агент робив висновок «такого немає»); синоніми типу (множина, англійське, «ё») - як канонічне ім'я."""
         text = self.call_ok("search_1c_objects", query="Номенклатура", object_type="НетТакогоТипа")
-        self.assertIn("По запросу 'Номенклатура' ничего не найдено", text)
-        self.assertIn("diagnose_database", text)
+        self.assertTrue(text.startswith("❌ Неизвестный тип объекта «НетТакогоТипа»"), text)
+        self.assertNotIn("ничего не найдено", text)
+        for alias in ("Справочники", "Catalog", "catalogs"):
+            self.assertIn("Справочник.Номенклатура",
+                          self.call_ok("search_1c_objects", query="Номенклатура", object_type=alias), alias)
 
     def test_exact_name_of_copy_ranked_first(self):
         """Точний збіг імені копії (запит «Номенклатура_old») - перший результат."""
@@ -206,8 +210,10 @@ class ListMetadataObjectsTest(ToolTestCase):
 
     def test_not_found(self):
         """Неіснуючий тип / фільтр без збігів - «❌» з поясненням."""
+        # аудит API 09.12, п.1: невідомий тип - помилка з допустимими (не «не найдены»)
         text = self.call_ok("list_metadata_objects", object_type="НетТакогоТипа")
-        self.assertTrue(text.startswith("❌ Объекты типа «НетТакогоТипа» не найдены"), text)
+        self.assertTrue(text.startswith("❌ Неизвестный тип объекта «НетТакогоТипа»"), text)
+        self.assertIn("Справочник", text)
         text = self.call_ok("list_metadata_objects", object_type="Справочник", name_filter="ззз")
         self.assertIn("по фильтру «ззз»", text)
         text = self.call_ok("list_metadata_objects", name_filter="ззз")
